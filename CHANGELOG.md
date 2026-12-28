@@ -12,18 +12,25 @@
 - Word: End on a wrapped line shows the caret at the end of that line, not at the start of the next, and Home, End, Up and Down pressed right after typing go where they should (#1044).
 - Word: Shift with Home, End, Up or Down selects to there, with Ctrl to the start or end of the document; before, those keys selected nothing (#725).
 - Word: text typed fast over a selection made just before keeps every letter; each one could replace the one before it.
+- Word: words typed fast no longer paint over each other (#1045).
 - Word: Enter at the end of a heading or title starts body text (the style the document names as next), not another heading (#726).
 - Word: Home > Font has a size box that shows the size of the text and takes any size from 1 to 1638; the button there only ever set 18 pt. Sizes, Grow Font and Shrink Font change the selected text only (#544).
+- Excel: Enter and Tab scroll to the next cell when it is off the screen, and typing goes back to the cell it goes into; a column of values typed past the bottom of the screen went on out of sight.
+- Excel: text typed in the search box of a filter menu stays in the menu. It was also typed into the column's header cell and replaced it, and Tab in the menu moved the active cell.
 - Excel: `save()`, `saveAs()` and Ctrl+S include a cell that is still being typed. Its editor stays open, so a page that saves on a timer does not interrupt anyone (#572).
 - React, Vue, Angular and Svelte: `element` is typed as the viewer element, so `dirty`, `readonly` or `goTo` need no cast, and the docs say when `onChange` fires (#603).
 - Word: Next and Previous Change select the exact text of a change in a numbered paragraph.
 - PowerPoint: rounded corners, block arrows and bent or curved connectors now follow the exact shape saved in the file instead of the default one (#1480, #1267).
 - PowerPoint: bullets in a different font no longer push the lines of a text box or table cell apart, so dense slides take the height they take in PowerPoint (#1478).
 - PowerPoint: Format Painter now also copies a table cell's fill, borders and margins, text outlines, picture bullets and theme effects such as shadows (#1471).
+- PowerPoint: the Shapes gallery draws thin, readable shapes again (they had become thick blobs), and the SmartArt preview, the icon-set previews in Excel and the table style tiles lose the dark outlines around their letters and cells.
+- Dialog buttons follow the theme, with the main one in the accent color, instead of the browser's own gray buttons.
+- PowerPoint: Format Painter paints the table cell you click, all cells you drag over, or the whole table from its frame; a click in a cell was refused (#1471).
 - PowerPoint: the Space Before and Space After buttons work on slides: one press adds 12 pt, the next takes it away (#1471).
 - PowerPoint: table cells that hold line breaks or slide numbers can be formatted and typed in like any other cell, and Shift+Enter in a cell adds a line break (#1269).
 - PowerPoint: with a whole table or several cells selected, Bold, font, size, colour, alignment and bullets apply to every one of them, as one undo step (#1269).
 - PowerPoint: a row added with Tab or Insert Below keeps the text formatting of the row above, and an emptied cell keeps its formatting for the text typed next (#1269).
+- PowerPoint: the font boxes show the real font and size of an empty table cell (a new row, or a cell just emptied), and Increase and Decrease Font Size step from it (#1269).
 - PowerPoint: Bold, Italic, Underline and similar buttons show as pressed for the text the caret is on in a table cell (#1269).
 - PowerPoint: clicking an empty line (an empty paragraph, or the line after a line break) puts the caret on that line, and the caret is drawn there instead of on the line below or above (#1113).
 - PowerPoint: clicking an empty part of a text box places the caret in that box even when text in the box next to it is closer (#1113).

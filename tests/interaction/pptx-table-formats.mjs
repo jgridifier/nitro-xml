@@ -314,6 +314,45 @@ try {
 	});
 	check(painted.count === 2 && painted.second === 'center' && painted.bold >= 700 && painted.plain < 700, `the reopened table does not paint the formats: ${JSON.stringify(painted)}`);
 
+	// ---- Format Painter from a cell onto a cell, and onto the cells dragged over ----
+	const brush = page.locator('.ox .rbn [data-testid="ribbon-command-home.format-painter"]');
+	const armed = (on) => until(async () => (await brush.getAttribute('aria-pressed')) === String(on));
+	const copyFromSecond = async () => {
+		const from = await centre(`${td(1, 0)} .pptxv-table-para:nth-of-type(2) span`);
+		// "second" was clicked just before the deck was saved and opened again: within half a second this press is the second
+		// one of a double-click, which selects the word and shows no caret.
+		await page.waitForTimeout(600);
+		await page.mouse.click(from.x, from.y);
+		check(await until(() => caretIn(1, 0)), `a click in "second" did not put the caret in the cell (its text is selected: ${await highlightIn(1, 0)})`);
+		await brush.click();
+		check(await armed(true), 'Format Painter did not arm with the caret in a cell');
+	};
+	await copyFromSecond();
+	const target = await centre(`${td(0, 1)} span`);
+	await page.mouse.click(target.x, target.y);
+	saved = await savedWhere((x) => has(runNamed(x, 0, 1, 'Value'), 'b="1"'));
+	// Catches: a click in a cell with the brush refused because "it is a table", or painting every cell of it.
+	check(saved.ok, `the brush did not paint the clicked cell: ${view(saved.xml, 0, 1)} ${errors}`);
+	check(!view(saved.xml, 0, 0).includes('b="1"') && !view(saved.xml, 1, 1).includes('b="1"'), 'the brush painted a cell that was not clicked');
+	check(await armed(false), 'the brush stayed armed after painting a cell');
+	await page.keyboard.press('Control+z');
+	saved = await savedWhere((x) => !view(x, 0, 1).includes('b="1"'));
+	check(saved.ok, `one Ctrl+Z did not undo the painted cell: ${view(saved.xml, 0, 1)}`);
+	await copyFromSecond();
+	const first = await centre(`${td(0, 0)} span`);
+	const last = await rect(`${td(0, 1)} span`);
+	await page.mouse.move(first.x, first.y);
+	await page.mouse.down();
+	await page.mouse.move(last.x + last.w / 2, last.y + last.h / 2, { steps: 6 });
+	await page.mouse.up();
+	saved = await savedWhere((x) => has(runNamed(x, 0, 0, 'Name'), 'b="1"') && has(runNamed(x, 0, 1, 'Value'), 'b="1"'));
+	// Catches: the brush dragged over two cells painting only the first one, or part of its text.
+	check(saved.ok, `the brush dragged over two cells: ${view(saved.xml, 0, 0)} ${view(saved.xml, 0, 1)} ${errors}`);
+	check(!view(saved.xml, 1, 1).includes('b="1"'), 'the brush painted a cell outside the drag');
+	await page.keyboard.press('Control+z');
+	saved = await savedWhere((x) => !view(x, 0, 0).includes('b="1"') && !view(x, 0, 1).includes('b="1"'));
+	check(saved.ok, `one Ctrl+Z did not undo the two painted cells: ${view(saved.xml, 0, 0)} ${view(saved.xml, 0, 1)}`);
+
 	check(errors.length === 0, `error events: ${errors}`);
 	check(pageErrors.length === 0, `uncaught page errors: ${pageErrors}`);
 } finally {
@@ -324,4 +363,4 @@ if (failures.length) {
 	console.error('FAIL pptx table formats:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx table formats: caret-word Bold, held Italic for typed text, selection Underline, a Tab-selected cell, the size box, alignment on the caret paragraph only, one undo step per format, and the saved and reopened file');
+console.log('ok pptx table formats: caret-word Bold, held Italic for typed text, selection Underline, a Tab-selected cell, the size box, alignment on the caret paragraph only, one undo step per format, Format Painter onto a cell and over a drag, and the saved and reopened file');

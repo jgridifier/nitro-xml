@@ -1048,9 +1048,8 @@ export function attach(el) {
     lastDownY = e.clientY;
     const detail = e.detail || clickCount;
 
-    // A press on the table's frame, or with Format Painter armed, is on the table and not in a cell's text: no hit.
-    const pressed = hitAt(e.clientX, e.clientY, true);
-    const hit = pressed && pressed.cell && el.hasAttribute("data-painter") ? null : pressed;
+    // A press on the table's frame is on the table and not in a cell's text: no hit.
+    const hit = hitAt(e.clientX, e.clientY, true);
     // Shift+click in another cell of the table the caret is in selects the cells between them as a range (the first one
     // stays the start, so a second Shift+click moves the far corner).
     if (hit && hit.cell && e.shiftKey && !e.ctrlKey && !e.metaKey && editing && caret && twoCellsOfOneTable(caret.shapeId, hit.shapeId)) {
@@ -1191,9 +1190,10 @@ export function attach(el) {
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     });
     // Format Painter armed: a press in a shape's text picks that text (the word under it, or the dragged range) as the paint
-    // target, so the caret is placed like a click there; its border or a non-text area picks the whole shape.
+    // target, so the caret is placed like a click there; its border or a non-text area picks the whole shape. A press in a table cell
+    // picks the word under it with the cell's own look, and a drag over cells picks those cells.
     const brush = el.hasAttribute("data-painter");
-    const edit = brush ? !onBorder && !hit.cell && (!!hit.direct || inText) : !!hit.direct || !!hit.cell || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText));
+    const edit = brush ? !!hit.cell || (!onBorder && (!!hit.direct || inText)) : !!hit.direct || !!hit.cell || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText));
     textDragActive = !!hit.direct || !!hit.cell || (brush && edit); // a drag in a cell selects its text; the table moves by its frame
     anchor = { shapeId: hit.shapeId, offset: hit.offset };
     anchorK = null;

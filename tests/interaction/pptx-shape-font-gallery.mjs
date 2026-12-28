@@ -83,6 +83,9 @@ try {
 		els.map((e) => ({ label: e.getAttribute('aria-label'), title: e.title, paths: e.querySelectorAll('svg path').length, box: e.getBoundingClientRect().toJSON(), bad: e.textContent.trim() !== '' })),
 	);
 	check(tiles.every((t) => t.label && t.title === t.label), 'a tile has no tooltip matching its name');
+	// Catches: the ribbon's line-icon rule reaching the gallery: 5 px strokes that turn every shape into a blob.
+	const fat = await page.evaluate((sel) => [...document.querySelectorAll(`${sel} .sgi svg path`)].filter((p) => getComputedStyle(p).vectorEffect !== 'none').length, GALLERY);
+	check(fat === 0, `${fat} shape icons keep an unscaled stroke`);
 	check(tiles.every((t) => t.paths > 0 && !t.bad), 'a tile has no icon drawn from geometry (or carries text)');
 	const lines = await page.locator(`${GALLERY} [aria-label="Basic Shapes"] button`).evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().y)));
 	const perRow = lines.filter((y) => y === lines[0]).length;

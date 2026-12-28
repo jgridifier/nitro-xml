@@ -12,6 +12,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .ox svg{width:20px;height:20px;fill:none;stroke:var(--ico);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .ox svg *{vector-effect:non-scaling-stroke}
 .ox svg .a{stroke:var(--acc)}
+/* pictures the engine draws (shapes, rule icons, SmartArt, table styles) are not line icons: their strokes are their own */
+.ox :is(.sgi,.cfp,.sa-prev,.tgi) svg{stroke:none;stroke-width:1}
+.ox :is(.sgi,.cfp,.sa-prev,.tgi) svg *{vector-effect:none}
 /* title bar */
 .tb{display:flex;align-items:center;gap:calc(var(--sp) * 0.75);height:40px;padding:0 var(--sp) 0 calc(var(--sp) * 1.25);background:var(--tb);color:var(--tbf)}
 .tb .ib svg,.tb .ib svg .a{stroke:var(--tbf)}
@@ -80,7 +83,10 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .cfd .cfd-chk{display:flex;align-items:center;gap:6px}
 .cfd-h{margin:0;color:var(--mut);font-size:var(--nx-text-xs,11px)}
 .cfd-a{display:flex;justify-content:flex-end;gap:8px}
-.cfd-a button{padding:6px 16px;font:inherit;cursor:pointer}
+.cfd-a button{padding:6px 16px;border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));color:inherit;font:inherit;cursor:pointer}
+.cfd-a button:hover:not(:disabled){background:var(--hov)}
+.cfd-a button[data-a=ok]:not(:disabled){border-color:var(--acc);background:var(--acc);color:var(--acf)}
+.cfd-a button:disabled{opacity:.5;cursor:default}
 .ic-b{width:min(560px,94vw)}
 .ic-list{max-height:min(55vh,24rem);overflow:auto}
 .ic-list h3{margin:8px 0 4px;font-size:var(--t-sm);color:var(--mut)}

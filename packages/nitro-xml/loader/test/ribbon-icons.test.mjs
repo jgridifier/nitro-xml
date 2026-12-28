@@ -72,6 +72,13 @@ describe("icon set and typography consistency (#770)", () => {
     assert.match(RIBBON_CSS, /vector-effect:\s*non-scaling-stroke/);
     assert.match(EMBEDDED_CSS, /vector-effect:\s*non-scaling-stroke/);
 
+    // Catches: the shapes gallery, rule icons, SmartArt preview and table styles drawn with the line icons' strokes: fat blobs
+    // and dark outlines around every shape and letter.
+    for (const rule of [/([^}]*)\{stroke:none;stroke-width:1\}/, /([^}]*)\{vector-effect:none\}/]) {
+      const [, selector = ""] = RIBBON_CSS.match(rule) || [];
+      for (const pictures of [".sgi", ".cfp", ".sa-prev", ".tgi"]) assert.ok(selector.includes(pictures), `${pictures} keeps the icon strokes`);
+    }
+
     for (const badSize of ["10.5px", "11.5px", "12.5px"]) {
       assert.equal(RIBBON_CSS.includes(badSize), false, `ribbon CSS still has off-scale size ${badSize}`);
       assert.equal(EMBEDDED_CSS.includes(badSize), false, `embedded CSS still has off-scale size ${badSize}`);

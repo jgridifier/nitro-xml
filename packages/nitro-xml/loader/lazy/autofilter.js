@@ -564,9 +564,11 @@ export function attach(el) {
   const focusables = () =>
     [...menu.querySelectorAll("button,input,select")].filter((n) => !n.disabled && !n.closest("[hidden]") && n.type !== "hidden");
   menu.addEventListener("keydown", (e) => {
+    // Every key pressed in the menu is the menu's. The sheet behind it took them too: text typed in the search box replaced
+    // the column's header cell, and Tab moved the active cell.
+    e.stopPropagation();
     if (e.key === "Escape") {
       e.preventDefault();
-      e.stopPropagation();
       closeMenu(true);
     } else if (e.key === "Tab") {
       const f = focusables();
@@ -582,7 +584,6 @@ export function attach(el) {
       const t = e.composedPath()[0];
       if (t instanceof HTMLButtonElement) return; // a focused button activates itself
       e.preventDefault();
-      e.stopPropagation();
       if (condBox.contains(t)) condApply.click();
       else void applyOk();
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && listEl.contains(e.composedPath()[0])) {

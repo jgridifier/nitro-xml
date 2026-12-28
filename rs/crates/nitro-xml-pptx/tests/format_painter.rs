@@ -70,6 +70,7 @@ fn catches_a_painted_table_cell_missing_the_fill_borders_and_margins() {
         range: Some((0, 2)),
         word: false,
         cell: Some((1, 1)),
+        cells: None,
     };
     ed.session
         .host
@@ -117,6 +118,7 @@ fn catches_a_painted_text_outline_or_namespaced_attribute_lost() {
         range: Some((0, 6)),
         word: true,
         cell: None,
+        cells: None,
     };
     let saved = paint(&bytes, 0, CaptureScope::Text(Some((2, 2))), 1, word);
     let xml = slide_xml(&saved);

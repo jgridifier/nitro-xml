@@ -623,35 +623,80 @@ mod tests {
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
+    /// The widths a host answers for the requests waiting in `measures`: fixed ones, so runs compare.
+    fn answers(measures: &mut MeasureBatch, strings: &StringTable) -> Vec<f64> {
+        let (_fonts, sizes, texts) = measures.take_requests();
+        sizes
+            .iter()
+            .zip(&texts)
+            .map(|(&size, &t)| match size {
+                -1.0 => 18.0,
+                -2.0 => 14.0,
+                s => {
+                    strings.resolve(t).map_or(0, |x| x.chars().count()) as f64 * f64::from(s) * 0.5
+                }
+            })
+            .collect()
+    }
+
     /// Lay the view out the way `process_frame` does, answering every probe with a deterministic
     /// width, until the whole document is laid out.
     fn settle(state: &mut DocxState) {
-        let mut strings = StringTable::new();
-        let mut measures = MeasureBatch::new();
+        settle_with(state, &mut MeasureBatch::new(), &mut StringTable::new());
+    }
+
+    fn settle_with(state: &mut DocxState, measures: &mut MeasureBatch, strings: &mut StringTable) {
         for _ in 0..200_000 {
             if state.session.layout_complete() {
                 return;
             }
-            state.session.tick_measure(&mut measures, &mut strings);
+            state.session.tick_measure(measures, strings);
             if !measures.is_empty() {
-                let (_fonts, sizes, texts) = measures.take_requests();
-                let widths: Vec<f64> = sizes
-                    .iter()
-                    .zip(&texts)
-                    .map(|(&size, &t)| match size {
-                        -1.0 => 18.0,
-                        -2.0 => 14.0,
-                        s => {
-                            strings.resolve(t).map_or(0, |x| x.chars().count()) as f64
-                                * f64::from(s)
-                                * 0.5
-                        }
-                    })
-                    .collect();
+                let widths = answers(measures, strings);
                 measures.set_results(&widths).expect("widths");
             }
         }
         panic!("layout did not finish");
+    }
+
+    #[test]
+    fn widths_that_arrive_after_the_next_letter_are_not_taken_for_its_word() {
+        // Catches: #1045 "body text" typed fast painting "text" over the end of "body": the width asked for "bod" came
+        // back after the "y", and was kept as the width of "body".
+        let bytes = std::fs::read(root().join("demo/samples/notes.docx")).expect("notes.docx");
+        let (mut state, mut full) = (open_edit(&bytes).unwrap(), open_edit(&bytes).unwrap());
+        settle(&mut state);
+        let (mut measures, mut strings) = (MeasureBatch::new(), StringTable::new());
+        let mut late: Option<Vec<f64>> = None;
+        for state in [&mut state, &mut full] {
+            state.set_caret(2, 0);
+        }
+        for key in ["b", "o", "d", "y", " ", "t", "e", "x", "t", " "] {
+            for state in [&mut state, &mut full] {
+                assert_eq!(apply(state, &Op::Key(key)), Ok(true));
+            }
+            state.refresh_view_reporting(&bytes).unwrap();
+            full.refresh_view_full(&bytes).unwrap();
+            state.session.tick_measure(&mut measures, &mut strings);
+            if let Some(widths) = late.take() {
+                measures.set_results(&widths).expect("widths");
+                // The frame of the reply, and that of the next key's message, before the new request leaves.
+                state.session.tick_measure(&mut measures, &mut strings);
+                state.session.tick_measure(&mut measures, &mut strings);
+            }
+            if !measures.is_empty() {
+                late = Some(answers(&mut measures, &strings));
+            }
+        }
+        if let Some(widths) = late.take() {
+            measures.set_results(&widths).expect("widths");
+        }
+        settle_with(&mut state, &mut measures, &mut strings);
+        settle(&mut full);
+        assert_eq!(
+            serde_json::to_value(&state.session.result.pages).unwrap(),
+            serde_json::to_value(&full.session.result.pages).unwrap()
+        );
     }
 
     struct Rng(u64);

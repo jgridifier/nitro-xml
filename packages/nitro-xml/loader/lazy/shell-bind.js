@@ -25,6 +25,9 @@ this.onkeydown = offFrame((e) => {
 if (!this._d) return;
 const q = e.target.classList.contains("q");
 const m = e.ctrlKey || e.metaKey;
+// Typing in a text box or list of a menu or pane over the document is not typing in the document behind it.
+const at = e.composedPath?.()[0];
+if (!m && !e.altKey && at !== this._nxpTa && /^(INPUT|TEXTAREA|SELECT)$/.test(at?.nodeName) && !ch.contains(at)) return;
 let k = (m ? "m" : "") + e.key;
 if (q && e.key == "Enter") k = e.shiftKey ? "qSEnter" : "qEnter";
 else if (q && e.key == "Escape") k = "qEscape";

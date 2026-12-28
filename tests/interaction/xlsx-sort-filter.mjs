@@ -386,9 +386,19 @@ const CHECKS = [
 			for (let i = 0; i < 40; i++) await page.keyboard.press('Tab');
 			const inside = await el(page, (e, sr) => !!sr.activeElement?.closest('.xg-af-menu'));
 			if (!inside) return 'Tab left the filter menu';
+			// Catches: keys pressed in the menu also reaching the sheet: Tab moved the active cell, and text typed in the search box
+			// replaced the header cell.
+			await page.click('[data-testid=autofilter-search]');
+			await page.keyboard.type('80');
+			await until(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=autofilter-search]').value === '80');
+			await cells(page, 'C1'); // answered after every key the sheet might have taken
+			const behind = await el(page, (e, sr) => ({ box: sr.querySelector('.xfb-name')?.value, editing: !!sr.querySelector('.xg-edit, .xfb-editing') }));
+			if (behind.box !== 'C1' || behind.editing) return `keys pressed in the menu reached the sheet: ${JSON.stringify(behind)}`;
 			await page.keyboard.press('Escape');
 			await until(page, () => { const m = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-af-menu'); return !m || m.hidden; });
 			await until(page, gridFocused, undefined, TIMEOUT, 'Escape closes the menu and returns focus to the grid');
+			const header = await cells(page, 'C1');
+			if (header !== 'Sales') return `the header says "${header}" after a search in its menu, want "Sales"`;
 			// A cell below the header does not open a menu.
 			const firstData = (await rowHeaders(page)).find((i) => i > 0);
 			await clickCell(page, firstData, 2);

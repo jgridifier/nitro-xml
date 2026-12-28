@@ -229,6 +229,10 @@ pub struct TableCellModel {
     /// cell the row or column it is in was copied from. Laid over the opened ones in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "typingStyle")]
     pub typing_style: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// What text typed into this empty cell already looks like by the opened file: the run properties it, or the cell it
+    /// was copied from, had. `typing_style` lies over it, and it is never written back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "openedStyle")]
+    pub opened_style: Vec<serde_json::Map<String, serde_json::Value>>,
     /// Fill, edges and margins Format Painter painted; `fill`, `edges` and `margins` above are later choices over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Box<CellLook>>,
@@ -359,6 +363,7 @@ impl TableCellModel {
             edges: Default::default(),
             margins: None,
             typing_style: Vec::new(),
+            opened_style: Vec::new(),
             look: None,
         }
     }
@@ -453,6 +458,7 @@ impl TableModel {
                             edges: Default::default(),
                             margins: None,
                             typing_style: Vec::new(),
+                            opened_style: super::cell_format::opened_empty_style(cell),
                             look: None,
                         })
                         .collect(),
@@ -585,6 +591,7 @@ pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), Edi
                     .into_iter()
                     .collect(),
                 typing_style: super::cell_format::first_style(cell),
+                opened_style: super::cell_format::first_opened_style(cell),
                 row_span: 1,
                 v_merge: false,
                 ..cell.clone()
@@ -614,6 +621,7 @@ fn emptied_copy(from: &TableCellModel) -> TableCellModel {
             .into_iter()
             .collect(),
         typing_style: super::cell_format::first_style(from),
+        opened_style: super::cell_format::first_opened_style(from),
         ..TableCellModel::blank()
     }
 }

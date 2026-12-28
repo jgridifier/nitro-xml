@@ -549,6 +549,36 @@ pub struct Presentation<'a> {
     media_urls: HashMap<String, Option<String>>,
     /// Raw XML of each slide master and layout, kept from the first read for the shape parse.
     template_raw: HashMap<String, String>,
+    /// XML of the slides [`Presentation::install_slide`] replaced, by index.
+    installed_xml: HashMap<usize, String>,
+}
+
+/// The cell at `(row, col)` of the table whose frame has this `p:cNvPr` id and name.
+fn find_cell(
+    el: &Element,
+    frame: (Option<&str>, Option<&str>),
+    at: (usize, usize),
+) -> Option<Element> {
+    if el.local == "graphicFrame" && el.ns.as_deref() == Some(ns::P) {
+        let c_nv_pr = child_path(el, &[("nvGraphicFramePr", ns::P), ("cNvPr", ns::P)]);
+        let own = |key: &str| c_nv_pr.and_then(|n| attr(n, key)).map(str::trim);
+        if own("id") != frame.0 || own("name").filter(|n| !n.is_empty()) != frame.1 {
+            return None;
+        }
+        let tbl = child_path(
+            el,
+            &[("graphic", ns::A), ("graphicData", ns::A), ("tbl", ns::A)],
+        )?;
+        let row = children_local(tbl, "tr", ns::A).into_iter().nth(at.0)?;
+        return children_local(row, "tc", ns::A)
+            .into_iter()
+            .nth(at.1)
+            .cloned();
+    }
+    el.children.iter().find_map(|n| match n {
+        Node::Element(e) => find_cell(e, frame, at),
+        Node::Text(_) => None,
+    })
 }
 
 impl<'a> Presentation<'a> {
@@ -596,6 +626,7 @@ impl<'a> Presentation<'a> {
             layout_decor: HashMap::new(),
             media_urls: HashMap::new(),
             template_raw: HashMap::new(),
+            installed_xml: HashMap::new(),
         };
 
         pres.presentation_level_styles = Self::load_presentation_default_text_style(&pres_doc.root);
@@ -1363,6 +1394,42 @@ impl<'a> Presentation<'a> {
     /// Replace slide `index` with `slide` from [`Presentation::parse_slide_from_xml`].
     pub fn install_slide(&mut self, index: usize, slide: Slide) {
         self.slides[index] = Some(slide);
+    }
+
+    /// Keep the XML of slides just installed, for [`Presentation::table_cell_xml`].
+    pub fn keep_slide_xml(&mut self, parts: Vec<(usize, String)>) {
+        self.installed_xml.extend(parts);
+    }
+
+    /// The `a:tc` at `(row, col)` of table `id` as the slide shows it, read off the slide's XML when it is asked for.
+    pub fn table_cell_xml(
+        &mut self,
+        index: usize,
+        id: &str,
+        (row, col): (usize, usize),
+    ) -> Result<Option<Element>, Error> {
+        let name = self
+            .slide(index)?
+            .elements
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| (e.shape_id.clone(), e.name.clone()));
+        let Some((shape_id, name)) = name else {
+            return Ok(None);
+        };
+        let raw = match self.installed_xml.get(&index) {
+            Some(raw) => raw.clone(),
+            None => {
+                let path = self.slide_paths[index].clone();
+                self.package.take_text(&path)?.unwrap_or_default()
+            }
+        };
+        let doc = parse_xml_str(&raw)?;
+        Ok(find_cell(
+            &doc.root,
+            (shape_id.as_deref(), name.as_deref()),
+            (row, col),
+        ))
     }
 
     fn parse_slide_xml(&mut self, index: usize, raw: String) -> Result<Slide, Error> {

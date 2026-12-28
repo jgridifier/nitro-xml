@@ -401,6 +401,7 @@ pub fn parse_worksheet_prepared(
         tables,
         data_tables,
         dimension: None,
+        fitted: Default::default(),
         ignored_errors: crate::error_check::read_ignored_errors(
             by_name.get("ignoredErrors").copied(),
         ),
@@ -443,6 +444,7 @@ fn empty_worksheet(
         tables: Vec::new(),
         data_tables: Vec::new(),
         dimension: None,
+        fitted: Default::default(),
         ignored_errors: Vec::new(),
         page_layout: Default::default(),
     }

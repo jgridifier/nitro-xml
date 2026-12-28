@@ -898,6 +898,23 @@ impl XlsxState {
         }
     }
 
+    /// The widths the grid's font paints with changed: rows fitted to wrapped text are shown at the height it needs
+    /// now. Nothing is edited. Returns whether the grid must be painted again.
+    pub(crate) fn refit_shown_rows(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if !nitro_xml_xlsx::edit::autosize::refit_shown(edit.host_mut()) {
+            return false;
+        }
+        for (view, source) in self.sheets.iter_mut().zip(&edit.host().sheets) {
+            if let Some(view) = view {
+                view.fitted = source.fitted.clone();
+            }
+        }
+        true
+    }
+
     /// Copy one sheet's column widths, row heights, hidden lines and default sizes host → viewer, plus every
     /// formula value (hiding rows changes what SUBTOTAL returns), without copying the grid.
     fn sync_layout_from_edit(&mut self, sheet: u32) {
@@ -916,6 +933,7 @@ impl XlsxState {
                 Some(Some(sh)) => {
                     sh.columns = columns;
                     sh.row_info = row_info;
+                    sh.fitted = host_sh.fitted.clone();
                     sh.default_row_height = row_h;
                     sh.default_col_width = col_w;
                 }
@@ -974,6 +992,9 @@ impl XlsxState {
         }
         if sh.columns != host_sh.columns {
             sh.columns = host_sh.columns.clone();
+        }
+        if sh.fitted != host_sh.fitted {
+            sh.fitted = host_sh.fitted.clone();
         }
         // Recalculation can update dependents on any sheet, including spill cells.
         for (index, source) in host.sheets.iter().enumerate() {
@@ -1919,6 +1940,33 @@ impl XlsxState {
 
     pub fn commit_live_edit(&mut self) -> Result<bool, String> {
         self.formula_commit()
+    }
+
+    /// Put a half-typed cell into the document so that a save holds it, and leave the cell editor as it is, caret
+    /// included: a host that saves on a timer must not close it under the user's hands (#572). Text that Enter would
+    /// refuse stays in the editor alone, with no question asked. `true` when the document changed.
+    pub fn commit_for_save(&mut self) -> bool {
+        let Some(open) = self
+            .edit
+            .as_ref()
+            .filter(|edit| {
+                // Text that is still what the cell shows changes nothing, so it makes no undo step either.
+                let cell = edit.cell();
+                cell.is_editing()
+                    && cell.text() != edit.shown_text(cell.sheet(), cell.row(), cell.col())
+            })
+            .map(|edit| edit.cell().clone())
+        else {
+            return false;
+        };
+        let allowed = std::mem::take(&mut self.validation_allow);
+        let written = self.commit_live_edit().unwrap_or(false);
+        self.pending_validation = None;
+        self.validation_allow = allowed;
+        if let Some(edit) = self.edit.as_mut() {
+            *edit.cell_mut() = open;
+        }
+        written
     }
 
     fn editor_key_idle(
@@ -3235,6 +3283,57 @@ mod tests {
         cell.set_buffer("=1+2".into(), 4, 4);
         assert!(x.formula_commit().unwrap());
         assert!(x.pending_validation_json().is_none());
+    }
+
+    #[test]
+    fn a_save_holds_the_cell_being_typed_and_leaves_its_editor_open() {
+        // Catches: save() dropping a half-typed cell (#572), or closing its editor so that the rest of the word
+        // replaces what was typed before the save.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        assert!(!h.commit_for_save(), "a view-only document");
+        h.set_read_only(false);
+        h.xlsx.as_mut().unwrap().formula_focus().unwrap();
+        assert!(!h.commit_for_save(), "nothing typed, no undo step");
+        let at = h.edit_position();
+        let type_in = |h: &mut Handle, text: &str| {
+            let x = h.xlsx.as_mut().unwrap();
+            let n = text.len();
+            x.edit
+                .as_mut()
+                .unwrap()
+                .cell_mut()
+                .set_buffer(text.into(), n, n);
+        };
+        let saved_text = |h: &mut Handle| {
+            let bytes = h.save_document().unwrap();
+            let mut pkg = nitro_xml::opc::opc::Package::open(&bytes).expect("reopen");
+            ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"]
+                .iter()
+                .filter_map(|p| pkg.text(p).unwrap().map(str::to_owned))
+                .collect::<String>()
+        };
+        type_in(&mut h, "half-typed");
+        assert!(h.commit_for_save());
+        assert_ne!(h.edit_position(), at);
+        assert!(saved_text(&mut h).contains("half-typed"));
+        let cell = h.xlsx.as_ref().unwrap().edit.as_ref().unwrap().cell();
+        assert!(cell.is_editing());
+        assert_eq!(cell.text(), "half-typed");
+        assert!(!h.commit_for_save(), "the same text again changes nothing");
+        // What Enter would refuse stays in the editor, unsaved, and asks nothing.
+        type_in(&mut h, "=1+");
+        assert!(!h.commit_for_save());
+        let x = h.xlsx.as_mut().unwrap();
+        assert!(x.pending_validation_json().is_none());
+        assert_eq!(x.edit.as_ref().unwrap().cell().text(), "=1+");
+        type_in(&mut h, "whole");
+        assert!(h.xlsx.as_mut().unwrap().formula_commit().unwrap());
+        assert!(saved_text(&mut h).contains("whole"));
     }
 
     #[test]

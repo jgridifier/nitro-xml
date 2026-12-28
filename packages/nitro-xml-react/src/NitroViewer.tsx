@@ -102,7 +102,7 @@ export type NitroViewerProps = {
   onProgress?: (detail: { phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }) => void;
   /** Everything is loaded (`nitro-load`); `onReady` fires earlier, once the first page/sheet/slide is painted. */
   onLoad?: (el: HTMLElement) => void;
-  /** Fired when `nitro-save` / programmatic save produces bytes. */
+  /** Fired with the saved bytes when the user saves (Save, Ctrl+S). `save()` and `saveAs()` answer their caller instead. */
   onChange?: (bytes: Uint8Array) => void;
   /** Fired when a painted host highlight is clicked (`{ id, range }`, `nitro-highlight-click`). */
   onHighlightClick?: (detail: NitroHighlightClickDetail) => void;
@@ -141,7 +141,7 @@ export type NitroViewerProps = {
 
 export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
-  element: HTMLElement | null;
+  element: import("nitro-xml/loader").NitroViewerElement | null;
   save: () => Promise<Uint8Array>;
   saveAs: () => Promise<import("nitro-xml/loader").NitroSaveResult>;
   applyEdit: (spec: NitroEditCommand | string | object) => Promise<string>;
@@ -525,7 +525,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       };
       return {
         get element() {
-          return elRef.current;
+          return elRef.current as import("nitro-xml/loader").NitroViewerElement | null;
         },
         save: async () => call("save"),
         saveAs: async () => call("saveAs"),

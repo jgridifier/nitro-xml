@@ -21,12 +21,20 @@ pub struct AxisMetrics {
     skipped: i32,
 }
 
+/// The longest an axis gets, in pixels: half of what fits, so positions can be added to.
+const LENGTH_MAX: i32 = i32::MAX / 2;
+/// The largest one row or column: over seven times Excel's tallest row at 400%.
+const SIZE_MAX: i32 = 16_384;
+
 impl AxisMetrics {
     pub fn new(
         default_size: i32,
         count: u32,
         overrides: impl IntoIterator<Item = (u32, i32)>,
     ) -> Self {
+        // Pixel positions are 32-bit: a damaged file's row a billion points high must not run past them.
+        let default_size = default_size.clamp(0, LENGTH_MAX / count.max(1) as i32);
+        let mut room = LENGTH_MAX - default_size * count as i32;
         let mut sorted: Vec<(u32, i32)> = overrides
             .into_iter()
             .filter(|(index, size)| *index < count && *size != default_size)
@@ -40,7 +48,8 @@ impl AxisMetrics {
             if indices.last() == Some(&index) {
                 continue;
             }
-            let size = size.max(0);
+            let size = size.clamp(0, SIZE_MAX).min(default_size + room);
+            room -= size - default_size;
             indices.push(index);
             sizes.push(size);
             prefix.push(delta);
@@ -250,6 +259,20 @@ impl AxisMetrics {
 #[cfg(test)]
 mod tests {
     use super::AxisMetrics;
+
+    #[test]
+    fn sizes_from_a_damaged_file_stay_within_reach() {
+        // Catches: `ht="4294967295"` or `defaultRowHeight="1e308"` running the pixel positions over, which stopped the
+        // whole workbook from opening (#882).
+        for default in [20, 0, -5, i32::MAX] {
+            let rows = (0..200_000).map(|r| (r, if r == 0 { i32::MIN } else { i32::MAX }));
+            let m = AxisMetrics::new(default, 1_048_576, rows);
+            assert!(m.total() > 0);
+            assert!(m.size(1) >= m.size(0));
+            assert!(m.start(200_001) >= m.start(200_000));
+            assert!(m.at(i32::MAX) < 1_048_576);
+        }
+    }
 
     #[test]
     fn deep_hidden_band_is_constant_size_and_starts_at_the_origin() {

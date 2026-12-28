@@ -201,7 +201,6 @@ fn refused_rules_change_nothing() {
             json!({"type":"custom","formula1":"1","allowBlank":"yes"}),
             "allowBlank",
         ),
-        ("D2", json!({"type":"custom","formula1":"1"}), "extension"),
     ];
     for (sqref, spec, want) in cases {
         let msg = refused(set(&mut s, sqref, spec.clone()));
@@ -210,11 +209,6 @@ fn refused_rules_change_nothing() {
             "{spec} on {sqref:?}: wanted {want:?} in {msg:?}"
         );
     }
-    let msg = refused(
-        s.apply_raw("clearDataValidation", json!({"sheet":0,"sqref":"D1"}))
-            .map(|_| ()),
-    );
-    assert!(msg.contains("extension"), "{msg}");
     assert!(s
         .apply_raw("setDataValidation", json!({"sheet":0,"sqref":"A1"}))
         .is_err());
@@ -228,6 +222,23 @@ fn refused_rules_change_nothing() {
         part(&saved, "xl/worksheets/sheet1.xml"),
         part(&bytes, "xl/worksheets/sheet1.xml"),
         "refusals leave the saved sheet untouched"
+    );
+}
+
+#[test]
+fn a_list_on_another_sheet_kept_in_the_extension_can_be_edited() {
+    // Catches: a drop-down list whose items are on another sheet, which Excel 2007 files keep in an extension, refusing
+    // every change ("it cannot be edited here"), or saved in both places once changed.
+    let ext = "<extLst><ext uri=\"{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\"><x14:dataValidations count=\"1\"><x14:dataValidation type=\"list\" allowBlank=\"1\"><x14:formula1><xm:f>Other!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>D1:D5</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>";
+    let bytes = workbook(&format!("{CARRIED}{ext}"));
+    let mut s = EditorSession::open(&bytes).expect("open");
+    set(&mut s, "D2", json!({"type":"custom","formula1":"1"})).expect("edit");
+    let saved = s.save(&bytes).expect("save");
+    let xml = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(!xml.contains("x14:dataValidation"), "{xml}");
+    assert!(
+        xml.contains("sqref=\"D1 D3:D5\"><formula1>Other!$A$1:$A$3</formula1>"),
+        "{xml}"
     );
 }
 

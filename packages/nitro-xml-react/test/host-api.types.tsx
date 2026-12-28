@@ -37,3 +37,12 @@ export function EditorWithLinks({ file }: { file: File }): React.ReactElement {
     />
   );
 }
+
+// Catches: #603 — `ref.current.element` typed as a bare HTMLElement, so `dirty`, `readonly` or `theme` needed a cast.
+export function elementMembers(handle: NitroViewerHandle): boolean {
+  const el = handle.element;
+  if (!el) return false;
+  el.readonly = false;
+  void el.getSelection();
+  return el.dirty;
+}

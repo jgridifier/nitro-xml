@@ -11,7 +11,7 @@ fn polar(cx: f64, cy: f64, r: f64, angle: f64) -> (f64, f64) {
     (cx + r * angle.sin(), cy - r * angle.cos())
 }
 
-fn slice_path(cx: f64, cy: f64, r: f64, inner: f64, a0: f64, a1: f64) -> String {
+pub(super) fn slice_path(cx: f64, cy: f64, r: f64, inner: f64, a0: f64, a1: f64) -> String {
     let sweep = a1 - a0;
     if sweep >= std::f64::consts::PI * 2.0 - 1e-9 {
         let mid = a0 + std::f64::consts::PI;

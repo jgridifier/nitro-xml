@@ -209,7 +209,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroLoad = new EventEmitter<HTMLElement>();
   /** Open, paint, and save failures, including typed security limits. */
   @Output() nitroError = new EventEmitter<NitroViewerError>();
-  /** Fired when `nitro-save` produces bytes. */
+  /** Fired with the saved bytes when the user saves (Save, Ctrl+S). `save()` and `saveAs()` answer their caller instead. */
   @Output() nitroChange = new EventEmitter<Uint8Array>();
   /** Debounced `nitro-edit`: which range/paragraph/shape changed. */
   @Output() nitroEdit = new EventEmitter<NitroEditEvent>();
@@ -249,8 +249,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   private sync: { update: (s: object) => void; dispose: () => void } | null = null;
 
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
-  get element(): HTMLElement | null {
-    return this.el;
+  get element(): import("nitro-xml/loader").NitroViewerElement | null {
+    return this.el as HTMLElement | null as import("nitro-xml/loader").NitroViewerElement | null;
   }
 
   ngOnChanges(changes: SimpleChanges): void {

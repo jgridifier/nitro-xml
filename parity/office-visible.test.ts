@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Catches: the docx oracle input fix (#1390) unwrapping too much (a smart tag inside a hyperlink,
-// a content control in a table cell, which the Rust reader does not flatten either) or too little
-// (leaving a smart tag, inline content control or block-level content control for the reference to drop).
+// Catches: the docx oracle input fix (#1390) unwrapping too much (a smart tag inside a hyperlink) or too
+// little (leaving a smart tag, a content control in a line, around paragraphs or in a table for the
+// reference to drop).
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -35,9 +35,17 @@ test('block-level content controls and custom XML are unwrapped to their paragra
 	);
 });
 
+test('content controls around a row, a cell or a cell paragraph are unwrapped', () => {
+	const sdt = (inner: string) => `<w:sdt><w:sdtPr/><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+	const cell = '<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>';
+	const table = (row: string) => `<w:tbl>${row}</w:tbl>`;
+	const plain = table(`<w:tr>${cell}</w:tr>`);
+	expect(unwrap(table(sdt(`<w:tr>${cell}</w:tr>`)))).toBe(plain);
+	expect(unwrap(table(`<w:tr>${sdt(cell)}</w:tr>`))).toBe(plain);
+	expect(unwrap(table('<w:tr><w:tc>' + sdt('<w:p><w:r><w:t>x</w:t></w:r></w:p>') + '</w:tc></w:tr>'))).toBe(plain);
+});
+
 test('wrappers outside paragraph runs and story blocks are left alone (negative control)', () => {
-	const inCell = '<w:tbl><w:tr><w:tc><w:sdt><w:sdtPr/><w:sdtContent><w:p><w:r><w:t>x</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc></w:tr></w:tbl>';
-	expect(unwrap(inCell)).toBe(inCell);
 	const inLink =
 		'<w:p><w:hyperlink w:anchor="a"><w:smartTag w:element="x"><w:r><w:t>y</w:t></w:r></w:smartTag></w:hyperlink></w:p>';
 	expect(unwrap(inLink)).toBe(inLink);

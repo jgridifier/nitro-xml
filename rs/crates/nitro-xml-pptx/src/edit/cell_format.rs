@@ -54,6 +54,9 @@ pub struct CellParaFormat {
     /// The list level (0 to 8) an edit set, when it differs from the opened one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<u8>,
+    /// The whole paragraph format Format Painter painted; the choices above are later ones over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub painted: Option<Box<super::painter::ParaFormat>>,
 }
 
 impl CellParaFormat {
@@ -73,6 +76,7 @@ impl CellParaFormat {
             || self.line_spacing_pct.is_some()
             || self.list.is_some()
             || self.level.is_some()
+            || self.painted.is_some()
     }
 }
 
@@ -102,10 +106,11 @@ pub fn text_len(cell: &TableCellModel) -> usize {
     cell.text.chars().count()
 }
 
-/// The formats the runs of an opened cell carry, as ranges of its flat text. Empty when the runs do not tile the
-/// text (a cell with a line break or a field, which is refused for formatting anyway).
+/// The formats the runs of an opened cell carry, as ranges of its text ([`crate::table::cell_model_text`]). Empty when
+/// the runs do not tile the text.
 pub(crate) fn opened_formats(cell: &crate::table::TableCell) -> Vec<CellFormat> {
-    let total = cell.text.chars().count();
+    let text = cell.model_text.as_ref().unwrap_or(&cell.text);
+    let total = text.chars().count();
     let mut out = Vec::new();
     let mut whole = Map::new();
     if cell.font_bold {
@@ -127,7 +132,11 @@ pub(crate) fn opened_formats(cell: &crate::table::TableCell) -> Vec<CellFormat> 
             pos += 1;
             continue;
         }
-        let len = run.text.chars().count();
+        let len = if run.is_field {
+            usize::from(!run.text.is_empty())
+        } else {
+            run.text.chars().count()
+        };
         let mut style = Map::new();
         if run.bold {
             style.insert("bold".into(), Value::Bool(true));
@@ -190,8 +199,28 @@ pub(crate) fn opened_paragraph_formats(cell: &crate::table::TableCell) -> Vec<Ce
         .collect()
 }
 
+/// The formats an edit set on the first character of the cell (or on the empty cell): what the first text typed into a
+/// copy of it, or into it once emptied, takes.
+pub(super) fn first_style(cell: &TableCellModel) -> Vec<Map<String, Value>> {
+    if cell.text.is_empty() {
+        return cell.typing_style.clone();
+    }
+    cell.formats
+        .iter()
+        .filter(|f| !f.opened && f.from == 0 && f.to > 0)
+        .map(|f| f.style.clone())
+        .collect()
+}
+
 /// The cell's formats as patches, in order, ready to lay over a run.
 fn layers(cell: &TableCellModel) -> Vec<(usize, usize, Value)> {
+    if cell.text.is_empty() {
+        return cell
+            .typing_style
+            .iter()
+            .map(|s| (0, 1, Value::Object(s.clone())))
+            .collect();
+    }
     cell.formats
         .iter()
         .map(|f| (f.from, f.to, Value::Object(f.style.clone())))
@@ -286,6 +315,29 @@ pub fn shown_fonts(
     fonts
 }
 
+/// Whether text command `command` (`home.bold`, ...) reads as pressed for `from..to` of a cell's text: all of it has the
+/// format, or with no text there what is typed would have it. `None` for a command that is no such toggle.
+pub fn mark_pressed(
+    cell: &TableCellModel,
+    (from, to): (usize, usize),
+    command: &str,
+) -> Option<bool> {
+    let has: fn(&TextSegmentSnap) -> bool = match command {
+        "home.bold" => |s| s.bold,
+        "home.italic" => |s| s.italic,
+        "home.underline" => |s| s.underline,
+        "home.strikethrough" => |s| s.strike,
+        "home.superscript" => |s| s.baseline == Some(super::text::BASELINE_SUPERSCRIPT),
+        "home.subscript" => |s| s.baseline == Some(super::text::BASELINE_SUBSCRIPT),
+        _ => return None,
+    };
+    let text = |(i, c): (usize, char)| (from..to).contains(&i) && is_text(c);
+    if cell.text.chars().enumerate().any(text) {
+        return range_all(cell, from, to, has).ok();
+    }
+    Some(has(&style_at(cell, from)))
+}
+
 /// Set the character format `style` on `from..to`. `step` grows or shrinks each run's own size one Office step
 /// instead (a run with no size starts from `default_px`).
 pub fn style_range(
@@ -297,6 +349,17 @@ pub fn style_range(
     default_px: f64,
 ) -> Result<(), String> {
     check_range(cell, from, to)?;
+    if cell.text.is_empty() {
+        // An empty cell holds the format for the text typed into it.
+        let mut style = style.clone();
+        if let Some(step) = step {
+            let now = fold(&layers(cell), 0).font_size.unwrap_or(default_px);
+            let next = step_shape_font_px(Some(now), step == FontStep::Grow);
+            style.insert("fontSize".into(), Value::from(next));
+        }
+        cell.typing_style.push(style);
+        return Ok(());
+    }
     let chars: Vec<char> = cell.text.chars().collect();
     if !chars[from..to].iter().copied().any(is_text) {
         return Err(format!("the range {from}..{to} covers no text"));
@@ -396,6 +459,35 @@ pub fn format_paragraphs(
     Ok(())
 }
 
+/// Format Painter: paragraph `at` of the cell takes the whole paragraph format `para`.
+pub(super) fn paint_paragraph(
+    cell: &mut TableCellModel,
+    at: u32,
+    para: &super::painter::ParaFormat,
+) -> Result<(), String> {
+    let count = paragraph_count(cell);
+    cell.paragraph_formats
+        .resize_with(count, CellParaFormat::default);
+    let p = cell
+        .paragraph_formats
+        .get_mut(at as usize)
+        .ok_or_else(|| format!("the cell has no paragraph {at}"))?;
+    let kind = match para.bullet.as_deref() {
+        Some("bullet") => ListKind::Bullet,
+        Some("numbered") => ListKind::Numbered,
+        _ => ListKind::None,
+    };
+    let level = para.level.unwrap_or(0);
+    *p = CellParaFormat {
+        opened: p.opened,
+        list: (kind != p.opened.kind).then_some(kind),
+        level: (level != p.opened.level).then_some(level),
+        painted: Some(Box::new(para.clone())),
+        ..CellParaFormat::default()
+    };
+    Ok(())
+}
+
 /// A list level moved by `delta` steps, kept within 0..=8.
 fn step_level(level: u8, delta: i32) -> u8 {
     let next = (i32::from(level) + delta).clamp(0, i32::from(MAX_LIST_LEVEL));
@@ -473,9 +565,26 @@ pub fn paragraph_list(cell: &TableCellModel, index: usize) -> ParaList {
 /// paragraph breaks. Characters typed in take the format of the character they follow (the one after at the start of
 /// a paragraph); a paragraph made by Enter takes the format of the one it was split from.
 pub fn rebase(cell: &mut TableCellModel, new_text: &str) {
+    if cell.text.is_empty() && !new_text.is_empty() {
+        let to = new_text.chars().count();
+        for style in std::mem::take(&mut cell.typing_style) {
+            cell.formats.push(CellFormat {
+                from: 0,
+                to,
+                style,
+                opened: false,
+            });
+        }
+        if cell.paragraph_formats.is_empty() {
+            return;
+        }
+    } else if new_text.is_empty() && !cell.text.is_empty() {
+        cell.typing_style = first_style(cell);
+    }
     if cell.formats.is_empty() && cell.paragraph_formats.is_empty() {
         return;
     }
+    let first_typed = cell.text.is_empty();
     let old: Vec<char> = cell.text.chars().collect();
     let new: Vec<char> = new_text.chars().collect();
     let max_common = old.len().min(new.len());
@@ -493,6 +602,12 @@ pub fn rebase(cell: &mut TableCellModel, new_text: &str) {
         pre.checked_sub(1)
     };
     let shift = |at: usize| at - removed_end + pre + inserted;
+    // The formats a first typed text just took are already ranges of the new text.
+    let taken = if first_typed {
+        std::mem::take(&mut cell.formats)
+    } else {
+        Vec::new()
+    };
     let mut next = Vec::with_capacity(cell.formats.len());
     for f in &cell.formats {
         let mut pieces: Vec<(usize, usize)> = Vec::new();
@@ -524,7 +639,7 @@ pub fn rebase(cell: &mut TableCellModel, new_text: &str) {
             }
         }
     }
-    cell.formats = next;
+    cell.formats = if first_typed { taken } else { next };
     if !cell.paragraph_formats.is_empty() {
         let breaks = |s: &[char]| s.iter().filter(|c| **c == '\n').count();
         let split = breaks(&old[..pre]);
@@ -630,12 +745,6 @@ pub(super) fn cell_of(
                 format!("The table has no cell at row {row}, column {col}."),
             )
         })?;
-    if cell.rich_content {
-        return Err(EditError::refused(
-            "table_cell_rich",
-            "This cell has line breaks or fields, which can't be formatted here yet.",
-        ));
-    }
     Ok(cell)
 }
 

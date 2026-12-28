@@ -17,6 +17,7 @@ pub fn chart_svg_options(theme: Option<&Value>, measure_widths: &[f64]) -> Chart
         theme_colors: theme_color_vector(theme),
         theme_fonts: chart_theme_fonts(theme),
         docx_chart_chrome: true,
+        live_plots: true,
         ..Default::default()
     }
 }
@@ -161,6 +162,47 @@ mod tests {
             estimated, measured,
             "canvas widths should change chart label layout vs estimates"
         );
+    }
+
+    #[test]
+    fn a_chart_in_a_document_draws_every_group_axis_and_label() {
+        // Catches: Word pages drawing only the columns of a column and line chart, with no second axis, no data labels, no
+        // axis title, and the bounds and dates of its axes left out (#1106 to #1111).
+        let ser = |i: usize, values: [f64; 2], extra: &str| {
+            format!(
+                "<c:ser><c:idx val=\"{i}\"/><c:order val=\"{i}\"/>{extra}<c:cat><c:numRef><c:f>A</c:f><c:numCache><c:formatCode>mmm-yy</c:formatCode><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>45292</c:v></c:pt><c:pt idx=\"1\"><c:v>45323</c:v></c:pt></c:numCache></c:numRef></c:cat><c:val><c:numLit><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>{}</c:v></c:pt><c:pt idx=\"1\"><c:v>{}</c:v></c:pt></c:numLit></c:val></c:ser>",
+                values[0], values[1]
+            )
+        };
+        let axis = |kind: &str, id: u32, cross: u32, rest: &str| {
+            format!("<c:{kind}><c:axId val=\"{id}\"/><c:scaling>{rest}<c:crossAx val=\"{cross}\"/></c:{kind}>")
+        };
+        let title = "</c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Tonnes</a:t></a:r></a:p></c:rich></c:tx></c:title>";
+        let xml = format!(
+            "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:autoTitleDeleted val=\"1\"/><c:plotArea><c:layout/><c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:lineChart><c:grouping val=\"standard\"/>{}<c:axId val=\"3\"/><c:axId val=\"4\"/></c:lineChart>{}{}{}{}</c:plotArea></c:chart></c:chartSpace>",
+            ser(0, [12.0, 17.0], "<c:dLbls><c:showVal val=\"1\"/></c:dLbls>"),
+            ser(1, [410.0, 520.0], ""),
+            axis("catAx", 1, 2, "</c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/>"),
+            axis("valAx", 2, 1, &format!("<c:max val=\"24\"/>{title}")),
+            axis("catAx", 3, 4, "</c:scaling><c:delete val=\"1\"/><c:axPos val=\"b\"/>"),
+            axis("valAx", 4, 3, "</c:scaling><c:delete val=\"0\"/><c:axPos val=\"r\"/><c:crosses val=\"max\"/>"),
+        );
+        let space = parse_chart_space_xml(&xml).chart_space;
+        let svg = docx_chart_svg(&space, 480, 320, &[], None, None);
+        for (text, what) in [
+            ("17", "a data label"),
+            ("24", "the bound of the first axis"),
+            ("600", "the second axis"),
+            ("Tonnes", "the title of the axis"),
+            ("Feb-24", "a date"),
+        ] {
+            assert!(svg.contains(&format!(">{text}</text>")), "{what}: {svg}");
+        }
+        assert!(svg.contains("stroke-linejoin"), "the line: {svg}");
+        let _ = nitro_xml_opc::opc::notices::take_notices();
+        nitro_xml_render::chart::note_undrawn_shared("word/charts/chart1.xml", &space);
+        let notices = nitro_xml_opc::opc::notices::take_notices();
+        assert!(notices.is_empty(), "nothing is left out: {notices:?}");
     }
 
     #[test]

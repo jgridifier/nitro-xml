@@ -18,8 +18,11 @@ import { THRESHOLDS, PPTX_TILE_GUARD } from './thresholds.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** Largest ceilings an entry may set; past these the case should be informational instead. */
-export const INTENDED_MAX = Object.freeze({ mismatch: 0.1, tile: 1 });
+/**
+ * Largest ceilings an entry may set; past these the case should be informational instead. A page of nothing but two
+ * large charts (docx poi-61745) differs by almost 13% when the charts are drawn as Office draws them.
+ */
+export const INTENDED_MAX = Object.freeze({ mismatch: 0.14, tile: 1 });
 
 function fail(i, msg) {
 	throw new Error(`intended-diffs.json entry ${i}: ${msg}`);

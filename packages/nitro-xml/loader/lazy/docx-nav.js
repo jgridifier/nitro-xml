@@ -10,10 +10,11 @@ const TABS = ['Headings', 'Pages', 'Results'];
 
 /**
  * Mount the navigation pane into an already-created <aside class="nav-pane"> element.
- * @param {{ pane: HTMLElement, el: HTMLElement, act: (op:string, arg?:string)=>Promise<any> }} opts
+ * @param {{ pane: HTMLElement, el: HTMLElement, act: (op:string, arg?:string)=>Promise<any>, back: () => void }} opts
+ *   `back` gives the keyboard back to the document.
  */
 export function mountNavPane(opts) {
-  const { pane, el, act } = opts;
+  const { pane, el, act, back } = opts;
 
   // Build pane structure
   pane.innerHTML = `
@@ -320,6 +321,8 @@ export function mountNavPane(opts) {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       void report(closeFindPane());
+      // As in Word: the keyboard goes back to the text, and Ctrl+S and typing with it.
+      back();
     }
     e.stopPropagation();
   });

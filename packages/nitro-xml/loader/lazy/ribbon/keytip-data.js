@@ -234,6 +234,7 @@ export const CONTROL_TIPS = {
       "home.align-center": "AC",
       "home.align-right": "AR",
       "home.align-justify": "AJ",
+      "home.replace": "R",
     },
     Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B" },
   },

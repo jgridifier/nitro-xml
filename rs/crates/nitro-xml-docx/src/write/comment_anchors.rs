@@ -15,6 +15,7 @@ use nitro_xml_opc::xml::{ns, Element, Node};
 
 use super::element::{make_w, set_w_attr};
 use super::inline::replaceable_inline_indices;
+use crate::body_blocks::kid_paths;
 use crate::edit::host::DocxHost;
 use crate::layout::review_markup::paragraph_refs;
 
@@ -143,26 +144,26 @@ fn paragraph_paths(body: &Element, blocks: &[Value]) -> Result<Vec<Vec<usize>>, 
                 let Some(tbl) = crate::body_blocks::at_path(body, bi) else {
                     return Err("comment anchors: table element missing".into());
                 };
-                let rows: Vec<usize> = child_indices(tbl, "tr");
+                let rows = kid_paths(tbl, "tr");
                 let model_rows = block.get("rows").and_then(|r| r.as_array());
                 let model_rows = model_rows.map_or(&[][..], Vec::as_slice);
                 if rows.len() != model_rows.len() {
                     return Err("comment anchors: table rows do not match the model".into());
                 }
-                for (row, &ri) in model_rows.iter().zip(&rows) {
-                    let Node::Element(tr) = &tbl.children[ri] else {
+                for (row, row_path) in model_rows.iter().zip(&rows) {
+                    let Some(tr) = crate::body_blocks::at_path(tbl, row_path) else {
                         continue;
                     };
-                    let cells = child_indices(tr, "tc");
+                    let cells = kid_paths(tr, "tc");
                     let model_cells = row.as_array().map_or(&[][..], Vec::as_slice);
                     if cells.len() != model_cells.len() {
                         return Err("comment anchors: table cells do not match the model".into());
                     }
-                    for (cell, &ci) in model_cells.iter().zip(&cells) {
-                        let Node::Element(tc) = &tr.children[ci] else {
+                    for (cell, cell_path) in model_cells.iter().zip(&cells) {
+                        let Some(tc) = crate::body_blocks::at_path(tr, cell_path) else {
                             continue;
                         };
-                        let paras = child_indices(tc, "p");
+                        let paras = kid_paths(tc, "p");
                         let model_paras = cell
                             .get("paragraphs")
                             .and_then(|p| p.as_array())
@@ -172,10 +173,14 @@ fn paragraph_paths(body: &Element, blocks: &[Value]) -> Result<Vec<Vec<usize>>, 
                                 "comment anchors: cell paragraphs do not match the model".into()
                             );
                         }
-                        for &pi in &paras {
-                            let mut path = bi.clone();
-                            path.extend([ri, ci, pi]);
-                            out.push(path);
+                        for path in &paras {
+                            out.push(
+                                [bi, row_path, cell_path, path]
+                                    .into_iter()
+                                    .flatten()
+                                    .copied()
+                                    .collect(),
+                            );
                         }
                     }
                 }
@@ -184,14 +189,6 @@ fn paragraph_paths(body: &Element, blocks: &[Value]) -> Result<Vec<Vec<usize>>, 
         }
     }
     Ok(out)
-}
-
-fn child_indices(el: &Element, local: &str) -> Vec<usize> {
-    el.children
-        .iter()
-        .enumerate()
-        .filter_map(|(i, n)| matches!(n, Node::Element(e) if is_w(e, local)).then_some(i))
-        .collect()
 }
 
 fn at_path<'a>(body: &'a mut Element, path: &[usize]) -> Option<&'a mut Element> {

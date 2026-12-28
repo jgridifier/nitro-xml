@@ -44,13 +44,19 @@ pub(crate) fn paragraph_element_for_save(
     paragraph::write_paragraph(block, original, base)
 }
 
+/// What the session changed in the comment list, and the ids its new comments get in the file.
+pub(crate) fn comment_plan(host: &DocxHost) -> comment_parts::CommentPlan {
+    comment_parts::plan(host)
+}
+
 /// `element` (a saved paragraph whose model is `block`) with the markers of the comments `ids` rebuilt
 /// from the model, as the saver rebuilds them around a changed paragraph. Only for comments whose
-/// ranges and references all sit in this one paragraph, and comments the session has not edited.
+/// ranges and references all sit in this one paragraph. `plan` names the comments made in this session.
 pub(crate) fn reanchor_paragraph_comments(
     element: &nitro_xml_opc::xml::Element,
     block: &serde_json::Value,
     ids: &std::collections::HashSet<String>,
+    plan: &comment_parts::CommentPlan,
 ) -> Result<nitro_xml_opc::xml::Element, String> {
     use nitro_xml_opc::xml::{ns, Element, Node};
     let wrap = |local: &str, child: Element| Element {
@@ -65,7 +71,7 @@ pub(crate) fn reanchor_paragraph_comments(
         std::slice::from_ref(block),
         ids,
         &std::collections::HashSet::new(),
-        &|id| id.to_owned(),
+        &|id| plan.xml_id(id),
     )?;
     let Some(Node::Element(mut body)) = root.children.pop() else {
         return Err("w:body lost".into());

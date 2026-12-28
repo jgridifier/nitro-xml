@@ -4,7 +4,9 @@
  * Run: node tests/interaction/docx-format-selection.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
  * Catches: Ctrl+C on a selected word copying nothing or the whole paragraph; Ctrl+B / Ctrl+I after selecting a single word formatting the whole paragraph
- * (the toggle ignored the selection and hit the caret's entire run).
+ * (the toggle ignored the selection and hit the caret's entire run); the ribbon's Font Size being a button that set 18 pt
+ * instead of a box that shows and takes a size (#544); Enter at the end of a heading starting another heading (#726); Home, End,
+ * Shift+Home and Ctrl+Home doing nothing in a paragraph made with Enter (#725).
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -112,6 +114,76 @@ try {
 	await page.waitForTimeout(500);
 	bold = await boldText();
 	check(bold && bold.trim() === 'sample', `one Ctrl+Z should undo the second toggle, got ${JSON.stringify(bold)}`);
+
+	// The ribbon's size box shows the text's size and sets the one typed, on the selection only.
+	const size = page.locator('.ox .rbn input[data-testid="ribbon-command-home.font-size"]');
+	const sized = async (half) => {
+		const xml = await docXml();
+		const runs = [...xml.matchAll(/<w:r(?: [^>]*)?>(.*?)<\/w:r>/gs)].map((m) => m[1]);
+		return runs.filter((r) => r.includes(`<w:sz w:val="${half}"/>`)).map((r) => [...r.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('')).join('|');
+	};
+	await page.mouse.dblclick(word.x, word.y);
+	await page.waitForTimeout(350);
+	const shown = Number(await size.inputValue());
+	check(shown > 0, `the size box should show the text's size, got ${JSON.stringify(await size.inputValue())}`);
+	await size.fill('33.5');
+	await size.press('Enter');
+	await page.waitForTimeout(600);
+	check((await sized(67)) === 'sample', `33.5 typed in the size box should size only "sample", got ${JSON.stringify(await sized(67))}`);
+	check((await size.inputValue()) === '33.5', `the size box should show 33.5, got ${JSON.stringify(await size.inputValue())}`);
+	await page.locator('.ox .rbn [data-testid="ribbon-command-home.grow-font"]').click();
+	await page.waitForTimeout(600);
+	check((await sized(72)) === 'sample', `Grow Font should step only "sample" to 36 pt, got ${JSON.stringify(await sized(72))}`);
+
+	// Enter at the end of a heading, then text: the new paragraph is not a heading.
+	const heading = await page.evaluate(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').includes('What we shipped'));
+		line?.scrollIntoView({ block: 'center' });
+		const r = line?.getBoundingClientRect();
+		return r && { x: r.x + 10, y: r.y + r.height / 2 };
+	});
+	if (!heading) throw new Error('no heading "What we shipped"');
+	await page.mouse.click(heading.x, heading.y);
+	await page.waitForTimeout(350);
+	await page.keyboard.press('End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('Plain text');
+	await page.waitForTimeout(600);
+	const paras = (await docXml()).split('</w:p>');
+	const styleOf = (text) => /<w:pStyle w:val="([^"]+)"/.exec(paras.find((p) => p.includes(text)) || '')?.[1];
+	check(/heading/i.test(styleOf('What we shipped') || ''), `the heading keeps its style, got ${styleOf('What we shipped')}`);
+	check(paras.some((p) => p.includes('Plain text')), 'the text typed after Enter is saved');
+	check(!/heading/i.test(styleOf('Plain text') || ''), `Enter after a heading should start body text, got ${styleOf('Plain text')}`);
+
+	// The navigation keys in that new paragraph: each marker typed after a key shows where the caret went.
+	const textOf = (xml) => xml.split('</w:p>').map((p) => [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join(''));
+	const pressType = async (key, marker) => {
+		await page.keyboard.press(key);
+		await page.keyboard.type(marker);
+	};
+	await pressType('Home', 'H');
+	await pressType('End', 'E');
+	await page.waitForTimeout(400);
+	const near = (texts) => JSON.stringify(texts.slice(texts.indexOf('What we shipped'), texts.indexOf('What we shipped') + 3));
+	let texts = textOf(await docXml());
+	check(texts.includes('HPlain textE'), `Home then H, End then E in a new paragraph should give "HPlain textE", got ${near(texts)}`);
+	await pressType('Shift+Home', 'Solo');
+	await page.waitForTimeout(400);
+	texts = textOf(await docXml());
+	check(texts.includes('Solo'), `Shift+Home then typing should replace the line with "Solo", got ${near(texts)}`);
+	// Shift+Home stops where the line starts and Shift+Up goes on from there: typing replaces both lines' text up to it.
+	await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('Shift+End');
+	await page.keyboard.type('a');
+	await page.keyboard.press('Shift+ArrowUp');
+	await page.keyboard.press('Shift+Home');
+	await page.keyboard.type('Title');
+	await pressType('Control+Home', 'Top');
+	await page.waitForTimeout(400);
+	texts = textOf(await docXml());
+	check(texts.includes('Title') && !texts.includes('What we shipped') && !texts.includes('Sola'), `Shift+Up and Shift+Home should select the line above too, got ${JSON.stringify(texts.slice(0, 12))}`);
+	check((texts.find((t) => t) || '').startsWith('Top'), `Ctrl+Home then typing should land at the document start, got ${JSON.stringify(texts.find((t) => t))}`);
 } finally {
 	await browser.close();
 	server.close();
@@ -120,4 +192,4 @@ if (failures.length) {
 	console.error('FAIL docx format selection:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok docx format selection: Ctrl+B formats and Ctrl+C copies only the selected word');
+console.log('ok docx format selection: Ctrl+B, a size and Grow Font format only the selected word; Enter after a heading starts body text; Home and End work there');

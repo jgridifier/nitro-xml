@@ -82,13 +82,19 @@ pub fn validate_sheet_name(
     None
 }
 
+/// A sheet deleted in this session keeps its id: undo brings it back by it, and the rules journal names it.
 fn next_sheet_id(host: &XlsxHost) -> u32 {
-    host.sheets
+    let mut id = host
+        .sheets
         .iter()
         .map(|s| s.sheet_id)
         .max()
         .unwrap_or(0)
-        .saturating_add(1)
+        .saturating_add(1);
+    while host.cf_log.mentions(id) {
+        id = id.saturating_add(1);
+    }
+    id
 }
 
 fn next_sheet_name(host: &XlsxHost, base: &str) -> String {
@@ -130,6 +136,7 @@ pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         tables: Vec::new(),
         data_tables: Vec::new(),
         dimension: None,
+        fitted: Default::default(),
         ignored_errors: Vec::new(),
         page_layout: Default::default(),
     }
@@ -215,6 +222,8 @@ pub fn add_sheet(
 
 /// Insert `ws` at `index`, shifting sheet-indexed bookkeeping, and make it the active sheet.
 fn insert_sheet_at(host: &mut XlsxHost, index: usize, ws: ActiveWorksheet) {
+    // The id may be one an undone insert gave out.
+    host.cf_log.forget(ws.sheet_id);
     host.sheets.insert(index, ws);
     sync_workbook_stubs(host);
     remap_defined_names(host, |i| {
@@ -275,6 +284,9 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     copy.sheet_id = next_sheet_id(host);
     copy.part_name = None;
     // The copy has no part to carry these from.
+    for rule in &mut copy.data_validations {
+        rule.from_ext = false;
+    }
     copy.page_layout.authored = true;
     copy.page_layout.protection_authored = true;
     for f in copy
@@ -326,6 +338,18 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     }
     if sparklines {
         host.spark_authored.insert(id);
+    }
+    host.cf_record(
+        super::cf_journal::CfEvent::Duplicate {
+            from: src_id,
+            to: id,
+        },
+        Vec::new(),
+    );
+    host.dv_authored.insert(id);
+    host.link_authored.insert(id);
+    if !host.sheets[at].ignored_errors.is_empty() {
+        host.ignored_authored.insert(id);
     }
     super::slicers::copy_sheet(host, src_id, id, &table_ids, &pivot_names);
     Ok(at as u32)
@@ -550,25 +574,6 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
             message: "A workbook must contain at least one visible sheet.".into(),
         });
     }
-    // The conditional formats pasted onto another sheet are saved by replaying the copy over this sheet's own markup.
-    if host.cf_copies.iter().any(|c| c.rect.from == index) {
-        return Err(EditError::refused(
-            "delete_sheet_cf_copied",
-            "You can't delete this sheet yet: conditional formatting copied from it to another sheet in this session would be lost. Save and reopen the file first.",
-        ));
-    }
-    // A cut-paste onto another sheet hands the destination the pieces of this sheet's conditional formats inside the
-    // block; save splits them out of this sheet's own markup, so they are lost with it (#1257).
-    if host
-        .axis_shifts
-        .iter()
-        .any(|rec| rec.rect.is_some_and(|m| m.from == index && m.to != index))
-    {
-        return Err(EditError::refused(
-            "delete_sheet_cf_moved",
-            "You can't delete this sheet yet: cells moved from it to another sheet in this session carry their conditional formatting, which would be lost. Save and reopen the file first.",
-        ));
-    }
     let removed = host.sheets.remove(idx);
     // Charts go with their sheet (undo brings both back from the snapshot).
     host.charts.retain(|c| c.sheet_id != removed.sheet_id);
@@ -639,6 +644,7 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
         }
     });
     host.dirty_sheets.extend(ref_dirty);
+    host.delete_in_rules(removed.sheet_id, &removed.name);
     host.mark_structure_dirty();
     let active = host.workbook.active_sheet as usize;
     if active > idx {
@@ -669,6 +675,8 @@ pub fn rename_sheet(host: &mut XlsxHost, index: u32, name: &str) -> Result<(), E
     let old = std::mem::replace(&mut host.sheets[idx].name, name.to_owned());
     sync_workbook_stubs(host);
     rewrite_formula_refs(host, &old, name);
+    let id = host.sheets[idx].sheet_id;
+    host.rename_in_rules(id, &old, name);
     host.sheet_renames.push((old, name.to_owned()));
     host.mark_structure_dirty();
     Ok(())
@@ -706,14 +714,24 @@ fn rewrite_formula_refs(host: &mut XlsxHost, old: &str, new: &str) {
     super::pivots::rewrite_sources(host, &|f, _| {
         rename_sheet_in_formula(f, old, new).unwrap_or_else(|| f.to_owned())
     });
-    // Sheets with internal hyperlinks re-render so the carried `<hyperlinks>` can follow the rename.
-    let linked: Vec<u32> = host
-        .sheets
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.hyperlinks.iter().any(|h| h.location.is_some()))
-        .map(|(i, _)| i as u32)
-        .collect();
+    // Links to a place in the workbook follow; their sheets re-render so the carried `<hyperlinks>` can too.
+    let mut linked: Vec<u32> = Vec::new();
+    for (i, sheet) in host.sheets.iter_mut().enumerate() {
+        let mut any = false;
+        for place in sheet
+            .hyperlinks
+            .iter_mut()
+            .filter_map(|h| h.location.as_mut())
+        {
+            any = true;
+            if let Some(next) = rename_sheet_in_formula(place, old, new) {
+                *place = next;
+            }
+        }
+        if any {
+            linked.push(i as u32);
+        }
+    }
     host.dirty_sheets.extend(linked);
 }
 

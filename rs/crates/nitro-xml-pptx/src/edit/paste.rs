@@ -495,12 +495,14 @@ fn paste_into_cell(
     }
     // A cell is flat text: a line break and a paragraph break are both a new line.
     let insert = pasted.lines.join("\n").replace(LINE_BREAK, "\n");
-    cell.text = chars[..from]
+    let text: String = chars[..from]
         .iter()
         .copied()
         .chain(insert.chars())
         .chain(chars[to..].iter().copied())
         .collect();
+    super::cell_format::rebase(cell, &text);
+    cell.text = text;
     el.table_authored = true;
     Ok(())
 }

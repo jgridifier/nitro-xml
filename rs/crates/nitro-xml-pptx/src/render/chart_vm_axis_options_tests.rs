@@ -178,3 +178,14 @@ fn category_axis_follows_value_axis_crosses_at() {
         "horizontal bar crossing is not ported"
     );
 }
+
+#[test]
+fn a_line_on_the_plots_edges_is_left_to_the_painter_that_draws_it_there() {
+    // Catches: a line whose axis crosses "on tick marks" drawn half a category in from both edges.
+    let line = |between: &str| {
+        let own = format!("<c:crossBetween val=\"{between}\"/>");
+        draw(&chart("line", DEL0, &own, "", GRID))
+    };
+    assert!(line("between").is_some());
+    assert!(line("midCat").is_none());
+}

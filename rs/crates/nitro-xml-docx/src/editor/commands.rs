@@ -263,10 +263,11 @@ impl DocxCommandSurface {
                     .get("cursor")
                     .and_then(|v| v.as_u64())
                     .map(|n| n as usize);
-                if self
-                    .search
-                    .replace_one(&mut session.host, replacement, cursor)
-                {
+                let search = &mut self.search;
+                let (done, _) = session.batch("Replace", |h| {
+                    Ok(search.replace_one(h, replacement, cursor))
+                })?;
+                if done {
                     schedule_relayout(print_edit);
                 }
                 Ok(())
@@ -276,7 +277,9 @@ impl DocxCommandSurface {
                     .get("replacement")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let n = self.search.replace_all(&mut session.host, replacement);
+                let search = &mut self.search;
+                let (n, _) =
+                    session.batch("Replace All", |h| Ok(search.replace_all(h, replacement)))?;
                 if n > 0 {
                     schedule_relayout(print_edit);
                 }
@@ -1045,7 +1048,10 @@ impl DocxCommandSurface {
             "font-size" | "font-color" => {
                 let mut patch = serde_json::Map::new();
                 let label = if id == "font-size" {
-                    patch.insert("fontSize".into(), json!(18.0));
+                    // `{fontSize}` is the size asked for (the Font Size box, `home.font-size=<pt>`). A bare
+                    // press keeps the old fixed size for hosts that call it so.
+                    let size = args.get("fontSize").and_then(Value::as_f64);
+                    patch.insert("fontSize".into(), json!(size.unwrap_or(18.0)));
                     "font-size"
                 } else {
                     patch.insert("color".into(), json!("C00000"));

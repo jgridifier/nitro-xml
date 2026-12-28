@@ -3,7 +3,7 @@
  * DOCX Home/End on a wrapped paragraph on the built docx-full demo (Chromium), #1044.
  * Run: bun tests/interaction/docx-home-end.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
- * Catches: the caret counting only painted characters while Word layout drops the space each line wraps
+ * Catches: End on a wrapped line drawing the caret at the start of the next one, so a second End went to that line's end; the caret counting only painted characters while Word layout drops the space each line wraps
  * at, so every position after a wrap was one character short: End then typing landed before the
  * paragraph's last character, and Home on line 2 then typing landed before the space on line 1.
  */
@@ -108,7 +108,37 @@ try {
 	await run('End on the last line', 1, ['End'], (t) => t + 'Y');
 	await run('Home on line 2', 1, ['Home'], (t, lines) => insertAt(t, line2Start(t, lines)));
 	await run('End on line 1 (after the space it wraps at)', 0, ['End'], (t, lines) => insertAt(t, line2Start(t, lines)));
+	// The caret is drawn on the line End was pressed on, and a second End stays there.
+	await run('End twice on line 1', 0, ['End', 'End'], (t, lines) => insertAt(t, line2Start(t, lines)));
+	const lines = await open();
+	await page.mouse.click(lines[0].x, lines[0].y);
+	await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
+	await page.keyboard.press('End');
+	await until(
+		([y, x]) => {
+			const b = document.querySelector('nitro-docx').shadowRoot.querySelector('.nxc').getBoundingClientRect();
+			return b.height > 0 && b.top < y && b.bottom > y && b.left > x;
+		},
+		[lines[0].y, lines[0].x + 200],
+		'the caret at the end of line 1 after End',
+	);
 	await run('Home then End on the last line', 1, ['Home', 'End'], (t) => t + 'Y');
+
+	// Enter, Home and a letter typed in one go: the letter starts the new paragraph. Home waits for the line Enter makes.
+	for (let round = 0; round < 3; round++) {
+		const at = await open();
+		const text = await docText();
+		await page.mouse.click(at[1].x, at[1].y);
+		await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
+		const shown = await page.evaluate(() => (document.querySelector('nitro-docx').shadowRoot.textContent || '').split('X').length);
+		await Promise.all([page.keyboard.press('Enter'), page.keyboard.press('Home'), page.keyboard.press('X')]);
+		await until((n) => (document.querySelector('nitro-docx').shadowRoot.textContent || '').split('X').length > n, shown, 'the typed X to paint');
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+		const paras = zipEntries(bytes)['word/document.xml']().toString('utf8').split('</w:p>').map((p) => [...p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => unescape(m[1])).join(''));
+		const i = paras.findIndex((p) => p.includes(MARK));
+		const [head, tail] = [paras[i], paras[i + 1]];
+		check(tail[0] === 'X' && head + tail.slice(1) === text, `Enter, Home, X in one go: saved ${JSON.stringify([head, tail])}`);
+	}
 } finally {
 	await browser.close();
 	server.close();

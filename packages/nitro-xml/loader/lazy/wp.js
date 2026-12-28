@@ -95,7 +95,11 @@ export function patch(WorkerDocument) {
         span.textContent = msg.p < 0 ? "" : `Calculating (${msg.p}%)`;
       }
       // Edits taken during the build were just calculated: paint the values that depend on them.
-      if (msg.r) void this.tick().catch((error) => this.onError?.(error));
+      // The grid an edit painted is older than those values, so the tick must not keep it.
+      if (msg.r) {
+        this._nxPainted = 0;
+        void this.tick().catch((error) => this.onError?.(error));
+      }
       return;
     }
     if (msg && msg.type === "ew") {

@@ -13,6 +13,11 @@ use crate::revisions::run_format_revision;
 use crate::run_properties::parse_direct_run_properties;
 use crate::xml_util::{first_w, get_w, named_mc_choice, named_w, text_content, ElementExt};
 
+/// Whether [`parse_run`] reads this run as a picture, chart or shape.
+pub(crate) fn is_drawing_run(node: &Element) -> bool {
+    named_w(node, "r") && find_drawing(&run_content(node)).is_some()
+}
+
 #[inline(never)]
 pub fn parse_run(node: &Element, revision: Option<Value>, ctx: Option<&DrawingContext>) -> Value {
     let props = first_w(Some(node), "rPr");

@@ -92,6 +92,11 @@ struct DynamicAnchor {
     range: CellRange,
 }
 
+/// The zero-based row of `<row r="…">`: a damaged file's row 0 or 4294967295 is read as the first or the last one.
+fn row_at(r: i64) -> i64 {
+    r.clamp(1, i64::from(crate::address::MAX_ROW) + 1) - 1
+}
+
 fn style_of(ctx: &CellContext<'_>, element: Option<&Element>) -> u32 {
     let s = num_attr(element, "s");
     match s {
@@ -251,7 +256,7 @@ fn read_sheet_data_xml_stream(
                         in_row = true;
                         let r_attr = attr_u32(e, b"r", &mut attr_scratch);
                         row_index = if let Some(r) = r_attr {
-                            r as i64 - 1
+                            row_at(r as i64)
                         } else {
                             row_index + 1
                         };
@@ -939,7 +944,7 @@ fn read_sheet_data_element_with_state(
     for row_el in x_children(sheet_data, "row") {
         let r = num_attr(Some(row_el), "r");
         row_index = if let Some(r) = r {
-            r as i64 - 1
+            row_at(r as i64)
         } else {
             row_index + 1
         };

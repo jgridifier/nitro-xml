@@ -3,19 +3,20 @@
 //!
 //! The painted view is `parse(save(host))`, which `DocxState::refresh_view` computes by zipping the
 //! whole package and opening it again. [`DocxState::refresh_view_incremental`] gives the same
-//! view without the package: when the edit changed only top-level paragraphs, each is written and
-//! parsed on its own (`nitro_xml_docx::view_refresh`). Anything it cannot prove it reproduces
-//! exactly (any other changed state, a table or section, a field, comment, bookmark, picture or
-//! hyperlink in or around the paragraph, a changed paragraph count) declines, and the caller takes
-//! the full path.
+//! view without the package: when the edit changed, added or removed only top-level paragraphs (or
+//! changed a plain table), each is written and parsed on its own (`nitro_xml_docx::view_refresh`).
+//! Anything it cannot prove it reproduces exactly (any other changed state, a section, a field,
+//! bookmark or hyperlink in or around the paragraph, a comment that reaches past it, a changed
+//! picture) declines, and the caller takes the full path.
 
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hasher};
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::view_refresh::{
-    block_comment_ids, plain_block_flags, table_has_context, table_part_refs,
-    view_paragraph_comment_context, view_paragraph_is_context_free, SourceBlocks,
+    block_comment_ids, links_of, marks_of, picture_runs, plain_block_flags, saved_comment_ids,
+    table_has_context, table_part_refs, view_paragraph_comment_context,
+    view_paragraph_is_context_free, SourceBlocks,
 };
 use nitro_xml_docx::Relayout;
 use serde_json::Value;
@@ -237,7 +238,6 @@ impl DocxState {
         {
             return Ok(false);
         }
-        let is_paragraph = |b: &Value| b.get("type").and_then(Value::as_str) == Some("paragraph");
         let mut patches: Vec<(usize, Value)> = Vec::new();
         for (i, (was, now)) in old.blocks.iter().zip(&new.blocks).enumerate() {
             if was == now {
@@ -277,6 +277,9 @@ impl DocxState {
             return Ok(false);
         };
         let host = &edit.session.host;
+        if host.blocks.len() != self.session.model.blocks.len() {
+            return self.refresh_view_spliced();
+        }
         let Some(sync) = self.view_sync.as_mut() else {
             return Ok(false);
         };
@@ -391,7 +394,8 @@ impl DocxState {
                     match source.view_table(host, new, view_id, numbering_part_exists)? {
                         // Whether a table's rows and columns can be edited feeds a document warning.
                         Some(block)
-                            if block.get("structureEditable") == old.get("structureEditable") =>
+                            if block.get("structureEditable") == old.get("structureEditable")
+                                && marks_of(&block) == marks_of(old) =>
                         {
                             patches.push((i, block))
                         }
@@ -403,17 +407,28 @@ impl DocxState {
                 // `word/numbering.xml` on save: only the runs may differ.
                 // Comments in the paragraph are fine when the edit kept the same ones (the source
                 // check proves each lies wholly inside it).
-                let context_free = view_paragraph_comment_context(old)
-                    .is_some_and(|ids| ids == block_comment_ids(new));
-                if !plain[i] || !context_free || !same_but_runs(old, new) {
+                let context_free = match view_paragraph_comment_context(old) {
+                    Some(ids) => ids == saved_comment_ids(host, new),
+                    // An empty paragraph (the one Enter just made) says nothing itself.
+                    None => {
+                        block_comment_ids(new).is_empty()
+                            && nothing_open_before(&model.blocks, plain, i)
+                    }
+                };
+                if !plain[i]
+                    || !context_free
+                    || !same_but_runs(old, new)
+                    || picture_runs(old) != picture_runs(new)
+                    || !links_of(new).iter().all(|l| links_of(old).contains(l))
+                {
                     return Ok(false);
                 }
                 let Some(view_id) = old.get("id").and_then(|v| v.as_str()) else {
                     return Ok(false);
                 };
                 match source.view_paragraph(host, new, view_id, numbering_part_exists)? {
-                    Some(block) => patches.push((i, block)),
-                    None => return Ok(false),
+                    Some(block) if marks_of(&block) == marks_of(old) => patches.push((i, block)),
+                    _ => return Ok(false),
                 }
             }
         }
@@ -434,7 +449,171 @@ impl DocxState {
         }
         Ok(true)
     }
+
+    /// [`Self::refresh_view_incremental`] for an edit that added or removed paragraphs (Enter, joining
+    /// two, a paste of a few, undoing any of them): the blocks before and after the changed stretch
+    /// are the ones the view shows, so only that stretch is parsed again and the rest moves.
+    fn refresh_view_spliced(&mut self) -> Result<bool, String> {
+        let (Some(edit), Some(sync)) = (self.edit.as_ref(), self.view_sync.as_mut()) else {
+            return Ok(false);
+        };
+        let host = &edit.session.host;
+        let model = &self.session.model;
+        if self.session.body_truncated
+            || sync.block_fps.len() != model.blocks.len()
+            || !host.base_blocks_ready
+            || !host.revision_ops.is_empty()
+            || !sync.rewritten
+            || rest_fingerprint(host) != sync.rest_fp
+        {
+            return Ok(false);
+        }
+        let fps: Vec<u64> = host.blocks.iter().map(block_fingerprint).collect();
+        let was = &sync.block_fps;
+        let same = |(a, b): &(&u64, &u64)| a == b;
+        let mut at = fps.iter().zip(was).take_while(same).count();
+        let tail = fps[at..]
+            .iter()
+            .rev()
+            .zip(was[at..].iter().rev())
+            .take_while(same)
+            .count();
+        let mut removed = was.len() - at - tail;
+        let mut inserted = fps.len() - at - tail;
+        let differs: BTreeSet<usize> = (0..fps.len())
+            .filter(|&i| sync.base_fps.get(i) != Some(&fps[i]))
+            .collect();
+        if inserted > MAX_SPLICE || removed > MAX_SPLICE || differs.is_empty() && !sync.other_dirty
+        {
+            return Ok(false);
+        }
+        let numbering_part_exists = model.numbering_catalog.is_some();
+        if sync.plain.is_none() {
+            let Some(xml) = model.source_document_xml.as_deref() else {
+                return Ok(false);
+            };
+            sync.plain = Some(plain_block_flags(xml, numbering_part_exists)?);
+        }
+        if sync.source.is_none() {
+            sync.source = SourceBlocks::from_host(host)?;
+        }
+        let (Some(plain), Some(source)) = (sync.plain.as_mut(), sync.source.as_ref()) else {
+            return Ok(false);
+        };
+        if plain.len() != model.blocks.len() {
+            return Ok(false);
+        }
+        // Nothing outside may be open across the stretch (a comment range, a field). A paragraph with
+        // text shows it; an unchanged one before the stretch is taken in when the stretch has none.
+        let shows_context = |i: usize| {
+            view_paragraph_comment_context(&model.blocks[i]).is_some_and(|c| c.is_empty())
+        };
+        let mut taken_in = 0;
+        while removed == 0 || inserted == 0 || !(at..at + removed).any(shows_context) {
+            if at == 0 || taken_in == MAX_CONTEXT_STEPS {
+                return Ok(false);
+            }
+            at -= 1;
+            removed += 1;
+            inserted += 1;
+            taken_in += 1;
+        }
+        let old = &model.blocks[at..at + removed];
+        let new = &host.blocks[at..at + inserted];
+        if !plain[at..at + removed].iter().all(|p| *p)
+            || old
+                .iter()
+                .chain(new)
+                .any(|b| !is_paragraph(b) || has_field_or_comment(b))
+        {
+            return Ok(false);
+        }
+        // A style or a list the package does not have yet would be added to it on save.
+        let styles = model
+            .paragraph_styles
+            .as_ref()
+            .and_then(|c| c.get("styles"));
+        let known = |b: &Value| {
+            let style = b.get("style");
+            let numbering = b.get("numbering");
+            (style.is_none()
+                || old.iter().any(|o| o.get("style") == style)
+                || style
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| styles.is_some_and(|s| s.get(name).is_some())))
+                && (numbering.is_none() || old.iter().any(|o| o.get("numbering") == numbering))
+        };
+        let pictures = |blocks: &[Value]| -> Vec<Value> {
+            blocks.iter().flat_map(picture_runs).cloned().collect()
+        };
+        if !new.iter().all(known)
+            || pictures(old) != pictures(new)
+            || !new
+                .iter()
+                .flat_map(links_of)
+                .all(|l| old.iter().any(|o| links_of(o).contains(&l)))
+        {
+            return Ok(false);
+        }
+        let mut blocks = Vec::with_capacity(inserted);
+        for (k, block) in new.iter().enumerate() {
+            let id = format!("p{}", at + k);
+            match source.view_paragraph(host, block, &id, numbering_part_exists)? {
+                Some(view) => blocks.push(view),
+                None => return Ok(false),
+            }
+        }
+        let marks = |blocks: &[Value]| -> Vec<Value> { blocks.iter().flat_map(marks_of).collect() };
+        if marks(old) != marks(&blocks) {
+            return Ok(false);
+        }
+        // Everything is proven: commit.
+        host.mark_view_clean();
+        plain.splice(at..at + removed, std::iter::repeat_n(true, inserted));
+        sync.block_fps = fps;
+        sync.differs_from_base = differs;
+        match self.session.splice_paragraph_blocks(at, removed, blocks)? {
+            Relayout::Incremental => self.reset_view_fields_keeping_paint(),
+            Relayout::Full(_) => self.reset_unkept_view_fields(),
+        }
+        Ok(true)
+    }
 }
+
+fn is_paragraph(b: &Value) -> bool {
+    b.get("type").and_then(Value::as_str) == Some("paragraph")
+}
+
+/// Whether some run of the paragraph sits in a field or a comment range.
+fn has_field_or_comment(b: &Value) -> bool {
+    b.get("runs").and_then(Value::as_array).is_some_and(|runs| {
+        runs.iter().any(|r| {
+            ["field", "fieldFlags", "commentIds"]
+                .iter()
+                .any(|k| r.get(k).is_some())
+        })
+    })
+}
+
+/// Whether no field and no comment range is open at the text-less paragraph `i`: a run of plain
+/// paragraphs up to it opens none, and one of them has text that shows it.
+fn nothing_open_before(blocks: &[Value], plain: &[bool], i: usize) -> bool {
+    for j in (i.saturating_sub(MAX_CONTEXT_STEPS)..=i).rev() {
+        if !plain[j] || !is_paragraph(&blocks[j]) || has_field_or_comment(&blocks[j]) {
+            return false;
+        }
+        // Nothing is open at the start of the document either.
+        if j == 0 || view_paragraph_is_context_free(&blocks[j]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Most paragraphs added or removed by one edit that are refreshed on their own.
+const MAX_SPLICE: usize = 200;
+/// Most unchanged paragraphs looked at before the edited ones for one with text.
+const MAX_CONTEXT_STEPS: usize = 16;
 
 #[cfg(test)]
 mod tests {
@@ -889,6 +1068,240 @@ mod tests {
         assert!(quick >= 3, "only {quick} of 4 keys refreshed incrementally");
     }
 
+    /// Runs `ops` on two sessions of `bytes`, checks each refresh against a full one (pages included), and
+    /// returns how many of the refreshes were incremental.
+    fn quick_refreshes(bytes: &[u8], ops: &[Op]) -> Vec<bool> {
+        let (Some(mut inc), Some(mut full)) = (open_edit(bytes), open_edit(bytes)) else {
+            panic!("open");
+        };
+        inc.session.retain_layout_input();
+        settle(&mut inc);
+        let mut quick = Vec::new();
+        for (k, op) in ops.iter().enumerate() {
+            let (a, b) = (apply(&mut inc, op), apply(&mut full, op));
+            assert_eq!(a, b, "step {k} {op:?}");
+            if a != Ok(true) {
+                continue;
+            }
+            quick.push(inc.refresh_view_reporting(bytes) == Ok(true));
+            full.refresh_view_full(bytes).expect("full");
+            settle(&mut inc);
+            settle(&mut full);
+            let (di, df) = (inc.view_dump(), full.view_dump());
+            for part in ["blocks", "sections", "warnings", "paragraphStyles"] {
+                assert_eq!(
+                    di["model"][part], df["model"][part],
+                    "step {k} {op:?}: {part}"
+                );
+            }
+            assert_eq!(
+                di["session"]["pages"], df["session"]["pages"],
+                "step {k} {op:?}: pages"
+            );
+        }
+        quick
+    }
+
+    #[test]
+    fn enter_and_joining_paragraphs_refresh_incrementally() {
+        // Catches: Enter, Backspace at the start of a paragraph and undoing either rebuilding the whole
+        // view (0.45 s on a 300-page contract, and every page painted again), or the quick path leaving
+        // the later paragraphs, list numbers or pages where they were before the edit.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let state = open_edit(&bytes).expect("open");
+        let blocks = &state.edit.as_ref().unwrap().session.host.blocks;
+        let text_len = |b: &Value| {
+            b["runs"].as_array().map_or(0, |r| {
+                r.iter()
+                    .map(|x| x["text"].as_str().map_or(0, str::len))
+                    .sum::<usize>()
+            })
+        };
+        let plain = blocks
+            .iter()
+            .position(|b| {
+                b["type"] == "paragraph"
+                    && b.get("numbering").is_none()
+                    && text_len(b) > 60
+                    && block_comment_ids(b).is_empty()
+            })
+            .expect("a clause");
+        let item = blocks
+            .iter()
+            .position(|b| b["style"].as_str() == Some("ListNumber") && text_len(b) > 10)
+            .expect("a list item");
+        let quick = quick_refreshes(
+            &bytes,
+            &[
+                Op::Caret(plain, 5),
+                Op::Key("x"),
+                Op::Key("Enter"),
+                Op::Key("y"),
+                Op::Key("Backspace"),
+                Op::Key("Backspace"),
+                Op::Caret(plain, 9999),
+                Op::Key("Enter"),
+                Op::Key("Enter"),
+                Op::Key("z"),
+                Op::Caret(item, 4),
+                Op::Key("Enter"),
+                Op::Key("a"),
+                Op::Chrome("edit.undo"),
+                Op::Chrome("edit.undo"),
+                Op::Chrome("edit.redo"),
+            ],
+        );
+        // The first key rebuilds in full: the view is not yet one the host rewrote.
+        assert!(quick[1..].iter().all(|q| *q), "{quick:?}");
+    }
+
+    #[test]
+    fn typing_beside_a_bookmark_or_a_link_refreshes_incrementally() {
+        // Catches: every key in a paragraph with a bookmark, a link or a footnote mark rebuilding the
+        // whole view. Word leaves a bookmark (`_GoBack`) where the last edit was, so the first place
+        // most people type was the slow one: 4.5 s a key on a 12 MB contract.
+        let mut seen = [0usize; 3];
+        for rel in [
+            "fixtures/real/docx/poi-Bug54849.docx",
+            "fixtures/real/docx/poi-form_footnotes.docx",
+            "fixtures/product-test/docx/services_agreement.docx",
+        ] {
+            let bytes = std::fs::read(root().join(rel)).expect(rel);
+            let state = open_edit(&bytes).expect("open");
+            let blocks = &state.edit.as_ref().unwrap().session.host.blocks;
+            for (at, b) in blocks.iter().enumerate() {
+                let runs = b["runs"].as_array().map_or(&[][..], Vec::as_slice);
+                let has = |k: &str| runs.iter().any(|r| r.get(k).is_some());
+                let kind = if has("field") || has("commentIds") {
+                    continue;
+                } else if b.get("bookmarks").is_some() {
+                    0
+                } else if has("link") {
+                    1
+                } else if has("noteReference") {
+                    2
+                } else {
+                    continue;
+                };
+                if seen[kind] > 0 {
+                    continue;
+                }
+                let ops = [Op::Caret(at, 1), Op::Key("x"), Op::Key("y"), Op::Key("z")];
+                let quick = quick_refreshes(&bytes, &ops);
+                if quick.len() == 3 && quick[1..].iter().all(|q| *q) {
+                    seen[kind] += 1;
+                }
+            }
+        }
+        assert!(
+            seen.iter().all(|n| *n > 0),
+            "bookmark, link, note: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn tracked_text_saves_with_the_look_of_the_text_it_follows() {
+        // Catches: text typed with Track Changes on at the end of a clause with a bold lead-in saved
+        // bold (#1461), and a deletion in the middle handing later runs their neighbour's look.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let mut state = open_edit(&bytes).expect("open");
+        let bold = |r: &Value| r.get("bold").and_then(Value::as_bool) == Some(true);
+        let at = state
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks
+            .iter()
+            .position(|b| {
+                b["runs"]
+                    .as_array()
+                    .is_some_and(|r| r.len() >= 2 && bold(&r[0]) && !bold(r.last().unwrap()))
+            })
+            .expect("a clause with a bold lead-in");
+        for op in [
+            Op::Chrome("review.track-on"),
+            Op::Caret(at, 9999),
+            Op::Key("c"),
+            Op::Key("a"),
+            Op::Key("p"),
+            Op::Caret(at, 2),
+            Op::Key("Delete"),
+        ] {
+            apply(&mut state, &op).expect("edit");
+        }
+        let looks = |b: &Value| -> Vec<(String, bool)> {
+            b["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| (r["text"].as_str().unwrap_or("").to_owned(), bold(r)))
+                .collect()
+        };
+        let saved = state.save_bytes(&bytes).expect("save");
+        let again = open_edit(&saved).expect("reopen");
+        let host = |s: &DocxState| looks(&s.edit.as_ref().unwrap().session.host.blocks[at]);
+        assert_eq!(host(&state), host(&again));
+        assert!(host(&again).len() > 4, "{:?}", host(&again));
+    }
+
+    #[test]
+    fn typing_beside_a_picture_refreshes_incrementally() {
+        // Catches: every key in a paragraph that holds a picture rebuilding the whole view (37 ms a key
+        // on two pages, far more on long documents), or the quick path losing or moving the picture.
+        let bytes = std::fs::read(root().join("fixtures/product-test/docx/board_memo.docx"))
+            .expect("fixture");
+        let state = open_edit(&bytes).expect("open");
+        let blocks = &state.edit.as_ref().unwrap().session.host.blocks;
+        let at = blocks
+            .iter()
+            .position(|b| !picture_runs(b).is_empty())
+            .expect("a picture");
+        let quick = quick_refreshes(
+            &bytes,
+            &[
+                Op::Caret(at, 9999),
+                Op::Key("x"),
+                Op::Key("y"),
+                Op::Key("Backspace"),
+                Op::Key("Enter"),
+                Op::Key("z"),
+            ],
+        );
+        assert!(quick[1..].iter().all(|q| *q), "{quick:?}");
+    }
+
+    #[test]
+    fn typing_in_a_paragraph_commented_in_this_session_refreshes_incrementally() {
+        // Catches: every key in the paragraph someone just commented on rebuilding the whole view
+        // (0.4 s a key on a 300-page contract), or the quick path giving the comment another id or place
+        // than the saved file does.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let quick = quick_refreshes(
+            &bytes,
+            &[
+                Op::Comment("add", 3),
+                Op::Caret(3, 1),
+                Op::Key("x"),
+                Op::Key("y"),
+                Op::Key("Backspace"),
+                Op::Caret(3, 20),
+                Op::Key("z"),
+                Op::Comment("reply", 0),
+                Op::Key("w"),
+            ],
+        );
+        // Adding a comment and replying rebuild in full once each.
+        assert_eq!(quick.iter().filter(|q| !**q).count(), 2, "{quick:?}");
+    }
+
     #[test]
     fn incremental_refresh_matches_full_refresh_after_random_edits() {
         // Catches: an incremental view refresh that differs from the save-and-reopen one (stale or
@@ -943,8 +1356,13 @@ mod tests {
             }
         }
         files.sort();
+        // One file, or a few: NITRO_DOCX_REFRESH_ONLY=<part of the path>.
+        let only = std::env::var("NITRO_DOCX_REFRESH_ONLY").unwrap_or_default();
         let (mut inc, mut all) = (0, 0);
         for (n, p) in files.iter().enumerate() {
+            if !p.to_string_lossy().contains(&only) {
+                continue;
+            }
             let bytes = std::fs::read(p).expect("read");
             let (i, a) = compare_script(
                 &p.display().to_string(),

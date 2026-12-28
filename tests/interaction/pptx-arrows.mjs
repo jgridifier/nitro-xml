@@ -87,7 +87,8 @@ try {
 	/** The saved straight connectors (the Arrow and Double Arrow presets): frame, flips and each end's a:headEnd / a:tailEnd. */
 	const savedArrows = async () =>
 		(await slideXml())
-			.split('<p:sp>')
+			// PowerPoint writes a line as a connector.
+			.split(/<p:(?:sp|cxnSp)>/)
 			.filter((sp) => sp.includes('prst="straightConnector1"'))
 			.map((sp) => {
 				const m = /<a:xfrm([^>]*)><a:off x="(-?\d+)" y="(-?\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"/.exec(sp);

@@ -17,10 +17,12 @@ use std::collections::BTreeMap;
 use nitro_xml_render::MeasureBatch;
 use serde_json::Value;
 
+use crate::block_ids::BlockIdShift;
 use crate::layout::{
-    adapt_paragraph_patch, prepare_layout_document_input_with_context, AdaptContext,
-    CachedMeasurer, Convergence, CursorState, LayoutColumnBox, LayoutDocumentInput, LayoutPageBox,
-    LayoutReviewOptions, LayoutSession, PatchDecline, StepKey, StepKind, StepTable, BLOCK_STEP,
+    adapt_paragraph_patch, document_list_labels, prepare_layout_document_input_with_context,
+    AdaptContext, CachedMeasurer, Convergence, CursorState, LayoutColumnBox, LayoutDocumentInput,
+    LayoutPageBox, LayoutReviewOptions, LayoutSession, PatchDecline, StepKey, StepKind, StepTable,
+    BLOCK_STEP,
 };
 
 use super::{PrintSession, StringIntern, BACKGROUND_PAGE_SLICE};
@@ -111,6 +113,11 @@ const REASON_SECTIONS: &str = "columns_or_continuous_section";
 const REASON_NO_INPUT: &str = "layout_input_missing";
 const REASON_NO_RESTART: &str = "no_restart_point";
 const REASON_PAGES: &str = "pages_missing";
+const REASON_LABELS: &str = "list_labels_far_away";
+const REASON_RUNNING: &str = "running_pass_restarts_in_the_edit";
+
+/// Most list items one edit re-adapts because their number changed; past it the whole document is as quick.
+const MAX_RELABELED: usize = 200;
 
 pub(super) fn simple_sections(input: &LayoutDocumentInput) -> bool {
     input.sections.iter().all(|s| {
@@ -229,28 +236,186 @@ impl PrintSession {
         }
     }
 
-    /// Set up a restarted pass for the changed `dirty` model blocks, or say why the whole layout has
-    /// to be redone. Nothing about the layout is changed when it declines.
-    fn begin_restart(&mut self, dirty: &[usize]) -> Result<(), &'static str> {
-        if self.incr.resume.is_none() && !self.layout_complete {
-            return Err(REASON_NOT_COMPLETE);
+    /// Replace the paragraphs `at..at + removed` of a fully parsed model with `blocks` (Enter, joining
+    /// paragraphs, undoing either) and re-lay the document out from there when that is provably the
+    /// same layout as from the start, otherwise from page 1. Both counts are at least one. `blocks`
+    /// carry the ids of their new positions; the ids of the blocks after them move here. Only for
+    /// paragraphs whose replacement changes nothing else the open derives from the body, and never for
+    /// one that ends a section with its own break.
+    pub fn splice_paragraph_blocks(
+        &mut self,
+        at: usize,
+        removed: usize,
+        blocks: Vec<Value>,
+    ) -> Result<Relayout, String> {
+        if self.body_truncated {
+            return Err("cannot patch a truncated body".into());
         }
-        if self.has_floats {
-            return Err(REASON_FLOATS);
+        if removed == 0 || blocks.is_empty() || at + removed > self.model.blocks.len() {
+            return Err(format!("block {at} out of range"));
         }
-        if !self.pages_paint_independently() {
-            return Err(REASON_TOTALS);
+        self.incr.stats.edits += 1;
+        let ready = self.prepare_restart();
+        let shift = BlockIdShift {
+            from: at + removed,
+            removed,
+            inserted: blocks.len(),
+        };
+        let model = &mut self.model;
+        model.source_document_xml = None;
+        let old: Vec<Value> = model.blocks.splice(at..at + removed, blocks).collect();
+        for block in &mut model.blocks[at + shift.inserted..] {
+            shift.apply(block);
         }
-        if self.incr.steps.is_empty() {
-            return Err(REASON_NO_STEPS);
+        let last_id = model.blocks.last().and_then(|b| b.get("id")).cloned();
+        if let Some(sections) = model.sections.as_mut() {
+            sections.iter_mut().for_each(|s| shift.apply(s));
+            // The last section ends with the document, whatever its last block is now.
+            if let (Some(end), Some(id)) = (
+                sections.last_mut().and_then(|s| s.get_mut("endsAtBlockId")),
+                last_id,
+            ) {
+                *end = id;
+            }
         }
-        let has_notes = |n: &Option<Vec<Value>>| n.as_ref().is_some_and(|n| !n.is_empty());
-        if has_notes(&self.model.footnotes) || has_notes(&self.model.endnotes) {
-            return Err(REASON_NOTES);
+        self.blocks_parsed = self.blocks_parsed + shift.inserted - removed;
+        match ready.and_then(|()| self.splice_layout(at, &old, &shift)) {
+            Ok(()) => {
+                self.incr.stats.incremental += 1;
+                Ok(Relayout::Incremental)
+            }
+            Err(reason) => {
+                *self
+                    .incr
+                    .stats
+                    .fallbacks
+                    .entry(reason.to_string())
+                    .or_default() += 1;
+                self.reset_layout();
+                Ok(Relayout::Full(reason))
+            }
         }
-        if dirty.is_empty() {
-            return Ok(());
+    }
+
+    /// Move the layout input, pages, step records and running pass along with the spliced model, then
+    /// restart at the edit. After an error the layout is half moved: the caller forgets it.
+    fn splice_layout(
+        &mut self,
+        at: usize,
+        old: &[Value],
+        shift: &BlockIdShift,
+    ) -> Result<(), &'static str> {
+        let (removed, inserted) = (shift.removed, shift.inserted);
+        let context = self.incr.context.as_mut().ok_or(REASON_NO_INPUT)?;
+        // A list label depends on every numbered paragraph before it: work them out again unless
+        // neither the old nor the new paragraphs can be in a list.
+        let labeled = old
+            .iter()
+            .any(|b| block_id_of(b).is_some_and(|id| context.has_label(id)));
+        let styles: Vec<Option<&Value>> = old.iter().map(|b| b.get("style")).collect();
+        let relabel = self.model.numbering_catalog.is_some()
+            && (labeled
+                || self.model.blocks[at..at + inserted]
+                    .iter()
+                    .any(|b| b.get("numbering").is_some() || !styles.contains(&b.get("style"))));
+        let (section, position) = context
+            .splice(at, removed, inserted)
+            .ok_or(PatchDecline::NoSlot.label())?;
+        let input = self.layout_input.as_mut().ok_or(REASON_NO_INPUT)?;
+        let present = |block: Option<&Value>, key: &str| {
+            block
+                .and_then(|b| b.get(key))
+                .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+        };
+        for (index, s) in input.sections.iter_mut().enumerate().skip(section) {
+            let mut from = 0;
+            if index == section {
+                let replaced = s
+                    .blocks
+                    .get(position..position + removed)
+                    .ok_or(REASON_NO_INPUT)?;
+                for block in replaced {
+                    if present(Some(block), "footnotes") {
+                        return Err(PatchDecline::Notes.label());
+                    }
+                    if present(Some(block), "borders") {
+                        return Err(PatchDecline::Borders.label());
+                    }
+                    if present(Some(block), "floats") {
+                        return Err(PatchDecline::Floats.label());
+                    }
+                }
+                // Bordered paragraphs that now touch share one box.
+                let before = position.checked_sub(1).and_then(|i| s.blocks.get(i));
+                if present(before, "borders")
+                    && present(s.blocks.get(position + removed), "borders")
+                {
+                    return Err(PatchDecline::Borders.label());
+                }
+                s.blocks.splice(
+                    position..position + removed,
+                    std::iter::repeat_n(Value::Null, inserted),
+                );
+                from = position + inserted;
+            }
+            for block in &mut s.blocks[from..] {
+                shift.apply(block);
+            }
         }
+        let shift_page = |page: &mut LayoutPageBox| {
+            for column in &mut page.columns {
+                for block in &mut column.blocks {
+                    shift.apply(block);
+                }
+            }
+        };
+        self.result.pages.iter_mut().for_each(shift_page);
+        self.incr.steps.splice(section, position, removed, inserted);
+        if let Some(resume) = self.incr.resume.as_mut() {
+            let moved = |key: StepKey| -> Option<StepKey> {
+                let (s, b, phase) = key;
+                if s != section || b <= position {
+                    Some(key)
+                } else if b >= position + removed {
+                    Some((s, b - removed + inserted, phase))
+                } else {
+                    None
+                }
+            };
+            resume.start = moved(resume.start).ok_or(REASON_RUNNING)?;
+            resume.after = moved(resume.after).unwrap_or((section, position, BLOCK_STEP));
+            if let Some(id) = resume.block_id.as_mut() {
+                if let Some(new) = shift.shifted(id) {
+                    *id = new;
+                }
+            }
+            if let Some(page) = resume.open_page.as_mut() {
+                shift_page(page);
+            }
+        }
+        let mut dirty: Vec<usize> = (at..at + inserted).collect();
+        if relabel {
+            let changed = context.replace_labels(document_list_labels(&self.model));
+            for id in changed {
+                let index = id
+                    .strip_prefix('p')
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .ok_or(REASON_LABELS)?;
+                if !(at..at + inserted).contains(&index) {
+                    dirty.push(index);
+                }
+            }
+            if dirty.len() > inserted + MAX_RELABELED {
+                return Err(REASON_LABELS);
+            }
+        }
+        self.begin_restart(&dirty)
+    }
+
+    /// Whether an edit can restart the layout in the middle at all, with the layout input in hand
+    /// afterwards. `Err` says why not.
+    fn prepare_restart(&mut self) -> Result<(), &'static str> {
+        self.restart_ready()?;
         // A running pass owns the input: take it back.
         self.end_layout_pass();
         if self.layout_input.is_none() || self.incr.context.is_none() {
@@ -268,6 +433,37 @@ impl PrintSession {
         if !self.incr.simple_sections {
             return Err(REASON_SECTIONS);
         }
+        Ok(())
+    }
+
+    /// The checks of [`Self::prepare_restart`] that need no layout input.
+    fn restart_ready(&self) -> Result<(), &'static str> {
+        if self.incr.resume.is_none() && !self.layout_complete {
+            return Err(REASON_NOT_COMPLETE);
+        }
+        if self.has_floats {
+            return Err(REASON_FLOATS);
+        }
+        if !self.pages_paint_independently() {
+            return Err(REASON_TOTALS);
+        }
+        if self.incr.steps.is_empty() {
+            return Err(REASON_NO_STEPS);
+        }
+        let has_notes = |n: &Option<Vec<Value>>| n.as_ref().is_some_and(|n| !n.is_empty());
+        if has_notes(&self.model.footnotes) || has_notes(&self.model.endnotes) {
+            return Err(REASON_NOTES);
+        }
+        Ok(())
+    }
+
+    /// Set up a restarted pass for the changed `dirty` model blocks, or say why the whole layout has
+    /// to be redone. Nothing about the layout is changed when it declines.
+    fn begin_restart(&mut self, dirty: &[usize]) -> Result<(), &'static str> {
+        if dirty.is_empty() {
+            return self.restart_ready();
+        }
+        self.prepare_restart()?;
         let options = self.review_options();
         let input = self.layout_input.as_ref().ok_or(REASON_NO_INPUT)?;
         let context = self.incr.context.as_ref().ok_or(REASON_NO_INPUT)?;

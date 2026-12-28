@@ -14,6 +14,7 @@ import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
 import { copyOrCut } from "./clipboard-copy.js";
 import { isFrameBox } from "./frame-scope.js";
+import { keyTurns } from "./key-turns.js";
 
 const STYLE =
   ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:var(--nx-caret,#000);" +
@@ -26,10 +27,11 @@ const CHAR_TOGGLES = new Set([
   "home.bold", "home.italic", "home.underline", "home.strikethrough",
   "bold", "italic", "underline", "strike",
 ]);
+const CARET_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
 /** Paragraph styles (gallery tiles and the fixed buttons) apply to every selected paragraph (#928). */
 const isStyleCmd = (id) => /^home\.style-(apply=|normal$|title$|heading-[123]$)/.test(id);
-// A font picked by name (the Font box or its list) goes on the selected characters too.
-const isFontCmd = (id) => typeof id === "string" && id.startsWith("home.font-name=");
+// A font or a size (the two boxes, their lists, Grow Font and Shrink Font) goes on the selected characters too.
+const isFontCmd = (id) => /^home\.(font-(name|size)=|(grow|shrink)-font$)/.test(id);
 
 export function attach(el) {
   if (el._nxc) return;
@@ -65,6 +67,9 @@ export function attach(el) {
   let lastDownY = 0;
   let clickCount = 0;
   let lineStart = false;
+  // The caret was put past the end of a wrapped line (End, a click in the margin): it stands after the space the line
+  // breaks at, which is also where the next line starts, and is drawn at the end of its own line.
+  let lineEnd = false;
   let goalX = null;
   let reveal = false;
 
@@ -131,6 +136,15 @@ export function attach(el) {
     r.setEnd(node, u);
     const b = r.getBoundingClientRect();
     return { x: b.right, top: b.top, h: b.height };
+  };
+
+  let ruler = null;
+  /** The width on screen of a space in the span's font; `h` is the height its text is drawn at (the page can be zoomed). */
+  const spaceWidth = (span, h) => {
+    const cs = getComputedStyle(span);
+    ruler ||= document.createElement("canvas").getContext("2d");
+    ruler.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    return ruler.measureText(" ").width * (h / span.offsetHeight || 1);
   };
 
   /** Ordered unique block ids currently in the DOM. */
@@ -356,7 +370,7 @@ export function attach(el) {
       trail = Number(line.dataset.trail) || 0;
     }
     const shown = pick.start + ci + trail;
-    return { bid, shown, total, lineStart: pick === entries[0] && ci === 0 && first > 0 };
+    return { bid, shown, total, lineStart: pick === entries[0] && ci === 0 && first > 0, lineEnd: trail > 0 };
   };
 
   const lineAt = (x, y) => {
@@ -434,10 +448,14 @@ export function attach(el) {
     let k = list.findIndex((e) => t <= e.start + e.n);
     if (k < 0) k = list.length - 1;
     let e = list[k];
-    // Inside the unpainted space a line wraps at: the end of that line, or the next line's start after Home.
-    if (t < e.start && k > 0) {
+    // In the unpainted space a line wraps at: past the end of that line, no further than its box, as Word draws it; or
+    // the next line's start after Home.
+    if (k > 0 && (t < e.start || (lineEnd && t === e.start && e.start > list[k - 1].start + list[k - 1].n))) {
+      if (lineStart) return boundaryRect(e.s, 0);
       const prev = list[k - 1];
-      return lineStart ? boundaryRect(e.s, 0) : boundaryRect(prev.s, prev.n);
+      const r = boundaryRect(prev.s, prev.n);
+      const x = r.x + (t - prev.start - prev.n) * spaceWidth(prev.s, r.h);
+      return { ...r, x: Math.max(r.x, Math.min(x, prev.s.parentNode.getBoundingClientRect().right)) };
     }
     const next = list[k + 1];
     if (lineStart && next && t === e.start + e.n && next.s.parentNode !== e.s.parentNode) e = next;
@@ -455,6 +473,13 @@ export function attach(el) {
     return !!(host && document.activeElement === host);
   };
 
+  const scrollToCaret = (r) => {
+    const d = dom.getBoundingClientRect();
+    const pad = 24;
+    if (r.top < d.top + pad) dom.scrollTop -= d.top + pad - r.top;
+    else if (r.top + r.h > d.bottom - pad) dom.scrollTop += r.top + r.h - (d.bottom - pad);
+  };
+
   let placeTries = 0;
   const place = (fresh) => {
     if (el.readonly || listeners.signal.aborted) { bar.style.display = "none"; return; }
@@ -464,6 +489,10 @@ export function attach(el) {
     // Hide caret bar during non-collapsed selection (#561 highlight clarity).
     if (anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown)) {
       bar.style.display = "none";
+      if (reveal) {
+        const r = rectOf();
+        if (r && r.h) { reveal = false; scrollToCaret(r); }
+      }
       return;
     }
     if (fresh) placeTries = 0;
@@ -484,9 +513,7 @@ export function attach(el) {
     placeTries = 0;
     if (reveal) {
       reveal = false;
-      const pad = 24;
-      if (r.top < d.top + pad) dom.scrollTop -= d.top + pad - r.top;
-      else if (r.top + r.h > d.bottom - pad) dom.scrollTop += r.top + r.h - (d.bottom - pad);
+      scrollToCaret(r);
       return place(false);
     }
     const vr = v.getBoundingClientRect();
@@ -544,7 +571,7 @@ export function attach(el) {
     const [bid, chars, model] = k;
     const { total } = shownIndex(bid);
     const shown = Math.max(0, total - model) + chars;
-    if (caret && caret.bid !== bid) lineStart = false;
+    if (caret && caret.bid !== bid) lineStart = lineEnd = false;
     caret = { bid, shown };
     updateSel();
     drawHighlights();
@@ -564,6 +591,7 @@ export function attach(el) {
   const commit = (hit) => {
     caret = { bid: hit.bid, shown: hit.shown };
     lineStart = hit.lineStart;
+    lineEnd = !!hit.lineEnd;
     place(true);
     return syncModel(hit);
   };
@@ -588,7 +616,7 @@ export function attach(el) {
     caret = { bid: hit.bid, shown: end };
     caretK = null;
     caretRuns = null;
-    lineStart = false;
+    lineStart = lineEnd = false;
     updateSel();
     place(true);
     drawHighlights();
@@ -656,7 +684,7 @@ export function attach(el) {
         caret = { bid: hit.bid, shown: total };
         caretK = null;
         caretRuns = null;
-        lineStart = false;
+        lineStart = lineEnd = false;
         updateSel();
         place(true);
         drawHighlights();
@@ -723,6 +751,7 @@ export function attach(el) {
       // Update caret (focus) while keeping anchor
       caret = { bid: hit.bid, shown: hit.shown };
       lineStart = hit.lineStart;
+      lineEnd = !!hit.lineEnd;
       place(true);
       drawHighlights();
       updateSel();
@@ -744,6 +773,20 @@ export function attach(el) {
     },
     true,
   );
+
+  // Keys wait while something they must follow is under way: a selection replace or delete, which awaits the engine before
+  // it clears the selection (text replayed by the input proxy arrives as a burst of calls, and must not replace it again),
+  // or a caret move that itself waits for the keys before it (below).
+  const turns = keyTurns();
+  // Keys sent and not yet answered. Home, End, Up and Down read the painted lines, so they wait for the paint of the keys
+  // before them: Home right after Enter went to the line the caret had just left, and the next letter with it (#1044).
+  let keysOut = 0;
+  let lastKey = Promise.resolve();
+  const afterKeys = (work) => {
+    keysOut++;
+    const done = () => void keysOut--;
+    lastKey = work.then(done, done);
+  };
 
   let restoreKey;
   // Saved pre-replace state for single-step undo restoration (#561).
@@ -774,23 +817,22 @@ export function attach(el) {
         requestAnimationFrame(() => d._nxReCaret());
       }
     };
-    // A selection replace / delete awaits the engine before it clears the selection. Keys dispatched meanwhile (text
-    // replayed by the input proxy arrives as a burst of calls) must see the cleared selection, not replace it again.
-    let selectionEdit = null;
-    const holdKeys = () => {
-      let release;
-      const gate = new Promise((r) => (release = r));
-      selectionEdit = gate;
-      return () => {
-        if (selectionEdit === gate) selectionEdit = null;
-        release();
-      };
+    d.editorKey = (ev, mac) => {
+      const turn = turns.next();
+      const sent = sendKey(ev, mac, turn);
+      afterKeys(sent);
+      // A letter typed right after Shift+Home or Shift+arrow replaces what it selects, once the engine has said what.
+      if (ev.shiftKey && CARET_KEYS.includes(ev.key)) {
+        const release = turns.hold(turn);
+        sent.then(release, release);
+      }
+      return sent;
     };
-    d.editorKey = async (ev, mac) => {
-      while (selectionEdit) await selectionEdit;
+    const sendKey = async (ev, mac, turn) => {
+      for (let wait; (wait = turns.ahead(turn)); ) await wait;
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
-      const isShiftArrow = ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
-      const isNavKey = !ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
+      const isShiftArrow = ev.shiftKey && CARET_KEYS.includes(ev.key);
+      const isNavKey = !ev.shiftKey && CARET_KEYS.includes(ev.key);
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";
@@ -829,7 +871,7 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           };
-          const release = holdKeys();
+          const release = turns.hold(turn);
           let cr;
           try {
             cr = await el.shellAction("docx-sel-replace", `${arg}:${ev.key.codePointAt(0)}`);
@@ -856,7 +898,7 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           } : null;
-          const release = holdKeys();
+          const release = turns.hold(turn);
           let dr;
           try {
             dr = await el.shellAction("docx-sel-delete", arg);
@@ -889,7 +931,7 @@ export function attach(el) {
       if (r && r.handled) {
         reveal = true;
         if (!isShiftArrow) goalX = null;
-        lineStart = false;
+        lineStart = lineEnd = false;
         caretK = r.k || null;
         d._nxCaretK = r.k || null;
         d._nxCaretTries = 0;
@@ -915,48 +957,85 @@ export function attach(el) {
     };
   };
 
+  /**
+   * Resolves once the caret's paragraph is on the page with all its text (a layout can come a few frames after its edit):
+   * End over a line still missing its last letter would stop before it. `unpainted` is a paragraph with text the page
+   * never shows, not waited for twice.
+   */
+  let unpainted = null;
+  const paintDue = () => caret && caretK && caretK[0] === caret.bid && caret.bid !== unpainted && shownIndex(caret.bid).total < caretK[2];
+  const caretPainted = async () => {
+    for (let i = 0; i < 30 && (!rectOf() || paintDue()); i++) await new Promise((r) => requestAnimationFrame(r));
+    if (paintDue()) unpainted = caret.bid;
+  };
+
+  /**
+   * Up, Down, Home and End (with Ctrl, the document's) over the painted lines; `extend` (Shift) selects to there.
+   * False when no caret is painted.
+   */
+  const moveCaret = (key, cmd, extend) => {
+    const lines = linesOf(cmd && (key === "Home" || key === "End"));
+    const r = rectOf();
+    if (!r || !lines.length) return false;
+    const cy = r.top + r.h / 2;
+    const atCy = (l) => {
+      const b = l.getBoundingClientRect();
+      return cy >= b.top && cy <= b.bottom;
+    };
+    // Side-by-side cells share a y: the caret's own paragraph decides which line is current.
+    let idx = lines.findIndex((l) => atCy(l) && l.closest("[data-bid]").dataset.bid === caret.bid);
+    if (idx < 0) idx = lines.findIndex(atCy);
+    if (idx < 0) idx = 0;
+    let target;
+    let x = goalX == null ? r.x : goalX;
+    if (key === "ArrowUp") target = lineBeside(lines, idx, x, -1);
+    else if (key === "ArrowDown") target = lineBeside(lines, idx, x, 1);
+    else if (cmd) {
+      target = key === "Home" ? lines[0] : lines[lines.length - 1];
+      x = key === "Home" ? -Infinity : Infinity;
+    } else {
+      target = lines[idx];
+      x = key === "Home" ? -Infinity : Infinity;
+    }
+    const vertical = key === "ArrowUp" || key === "ArrowDown";
+    reveal = true;
+    // Shift keeps the selection's start, or starts one at the caret; a plain key clears it.
+    if (extend) {
+      if (!anchor) { anchor = { bid: caret.bid, shown: caret.shown }; anchorK = caretK; anchorRuns = caretRuns; }
+    } else if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
+    const hit = hitLine(target, x);
+    void commit(hit).then(() => {
+      goalX = vertical ? x : null;
+    });
+    if (extend) { updateSel(); drawHighlights(); }
+    if (vertical) goalX = x;
+    return true;
+  };
+
   listen(v,
     "keydown",
     (e) => {
       if (!editable()) return;
       wrapDoc();
       const nav = ["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key);
-      if (!nav || e.shiftKey || e.altKey || !caret) return;
+      if (!nav || e.altKey || !caret) return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && (e.key === "ArrowUp" || e.key === "ArrowDown")) return;
-      const lines = linesOf(cmd && (e.key === "Home" || e.key === "End"));
-      const r = rectOf();
-      if (!r || !lines.length) return;
-      const cy = r.top + r.h / 2;
-      const atCy = (l) => {
-        const b = l.getBoundingClientRect();
-        return cy >= b.top && cy <= b.bottom;
-      };
-      // Side-by-side cells share a y: the caret's own paragraph decides which line is current.
-      let idx = lines.findIndex((l) => atCy(l) && l.closest("[data-bid]").dataset.bid === caret.bid);
-      if (idx < 0) idx = lines.findIndex(atCy);
-      if (idx < 0) idx = 0;
-      let target;
-      let x = goalX == null ? r.x : goalX;
-      if (e.key === "ArrowUp") target = lineBeside(lines, idx, x, -1);
-      else if (e.key === "ArrowDown") target = lineBeside(lines, idx, x, 1);
-      else if (cmd) {
-        target = e.key === "Home" ? lines[0] : lines[lines.length - 1];
-        x = e.key === "Home" ? -Infinity : Infinity;
-      } else {
-        target = lines[idx];
-        x = e.key === "Home" ? -Infinity : Infinity;
-      }
+      const { key, shiftKey } = e;
+      const wait = keysOut || paintDue();
+      // With no painted caret to start from, the engine moves its own.
+      if (!wait && !moveCaret(key, cmd, shiftKey)) return;
       e.preventDefault();
       e.stopPropagation();
-      const vertical = e.key === "ArrowUp" || e.key === "ArrowDown";
-      reveal = true;
-      // Clear selection on plain nav keys
-      if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
-      void commit(hitLine(target, x)).then(() => {
-        goalX = vertical ? x : null;
-      });
-      if (vertical) goalX = x;
+      if (!wait) return;
+      const release = turns.hold(turns.next());
+      afterKeys(
+        lastKey
+          .then(caretPainted)
+          .then(() => moveCaret(key, cmd, shiftKey))
+          .catch((x) => el._emitError && el._emitError(x))
+          .then(release),
+      );
     },
     true,
   );
@@ -1061,21 +1140,28 @@ export function attach(el) {
   // Spelling squiggles (#685) ride the editable surface; lazy, so no eager bytes.
   void import("./spell.js").then((m) => m.attach(el)).catch((e) => el._emitError && el._emitError(e));
 
-  /** Review Previous / Next (#628): select a tracked change's text. False when its paragraph is not painted. */
-  el._nxSelectRange = async (bid, start, end) => {
+  /** Review Previous / Next (#628) and Find (#1457): select characters `start`..`end` of a paragraph of `chars` characters
+   *  and bring them into view. The painted line can also hold a list number, which the paragraph's own text does not
+   *  count. False when the paragraph is not painted. */
+  el._nxSelectRange = async (bid, start, end, chars) => {
     const { total } = shownIndex(bid);
     if (!total) return false;
-    await selectSpan(bid, Math.min(start, total), Math.min(Math.max(end, start + 1), total), total);
+    const label = Math.max(0, total - chars);
+    const from = Math.min(label + start, total);
+    await selectSpan(bid, from, Math.min(Math.max(label + end, from + 1), total), total);
+    const r = rectOf();
+    const d = dom.getBoundingClientRect();
+    if (r && r.h && (r.top < d.top || r.top + r.h > d.bottom)) dom.scrollTop += r.top - d.top - dom.clientHeight / 3;
     return true;
   };
 
-  /** A paste landed (input-proxy): drop the selection and put the caret after the pasted text. */
+  /** A paste or a Replace landed: drop the selection and put the caret after the new text. */
   el._nxAfterPaste = (k) => {
     preReplaceState = null;
     anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
     reveal = true;
     goalX = null;
-    lineStart = false;
+    lineStart = lineEnd = false;
     const d = el.document;
     caretK = k || null;
     if (d) { d._nxCaretK = caretK; d._nxCaretTries = 0; }

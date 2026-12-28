@@ -103,6 +103,9 @@ pub struct DumpElement {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape_type: Option<String>,
+    /// `a:prstGeom/a:avLst` of the shape: corner radius, arrow head size, where a bent connector turns (paint only).
+    #[serde(skip)]
+    pub shape_adjustments: Option<ShapeAdjustments>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table_row_count: Option<usize>,
     /// Parsed `a:tbl` cells. Not part of the issue-24 dump.
@@ -1025,7 +1028,7 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
     } else {
         None
     };
-    let shape_type = geometry_name(effective_sp_pr.as_ref());
+    let (shape_type, shape_adjustments) = preset_geometry(effective_sp_pr.as_ref());
     let is_plain_rect = shape_type == "rect";
     let has_visible = shape_element_has_visible_style(
         shape,
@@ -1080,7 +1083,8 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
         in_group,
         extras,
     )?;
-    el.sp_effects = crate::edit::shapes::EffectsSnap::of_sp_pr(sp_pr);
+    el.shape_adjustments = shape_adjustments;
+    el.sp_effects = crate::edit::shapes::EffectsSnap::of_shape(shape, sp_pr);
     el.equation = tx_body.and_then(crate::inline_equation::sole_equation);
     if let Some(tx) = tx_body {
         el.editor_text = Some(crate::edit::text::parse_editor_text(tx));
@@ -1251,7 +1255,7 @@ fn parse_shape_with_image_fill(
     } else {
         None
     };
-    let shape_type = geometry_name(effective_sp_pr.as_ref());
+    let (shape_type, shape_adjustments) = preset_geometry(effective_sp_pr.as_ref());
     let c_nv_pr = child_path(shape, &[("nvSpPr", ns::P), ("cNvPr", ns::P)]);
 
     // Parse custom geometry and rotWithShape for image fills
@@ -1312,6 +1316,10 @@ fn parse_shape_with_image_fill(
             ..PaintExtras::default()
         },
     )
+    .map(|el| DumpElement {
+        shape_adjustments,
+        ..el
+    })
 }
 
 fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElement> {
@@ -1339,7 +1347,7 @@ fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElemen
     } else {
         None
     };
-    let shape_type = geometry_name(Some(&effective_sp_pr));
+    let (shape_type, shape_adjustments) = preset_geometry(Some(&effective_sp_pr));
     let c_nv_pr = child_path(pic, &[("nvPicPr", ns::P), ("cNvPr", ns::P)]);
     let fallback = crate::theme::default_scheme_color_map();
     let theme = SchemeTheme {
@@ -1406,6 +1414,10 @@ fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElemen
         false,
         extras,
     )
+    .map(|el| DumpElement {
+        shape_adjustments,
+        ..el
+    })
 }
 
 fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElement> {
@@ -1414,7 +1426,7 @@ fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElem
     let (x, y, w, h, x_emu, y_emu, w_emu, h_emu, rot, flip_h, flip_v) = xfrm_to_box(Some(xfrm));
     let tx_body = child_local(cxn, "txBody", ns::P);
     let text = tx_body.map(|tb| ctx.extract_text(tx_body, None, tb, None));
-    let shape_type = geometry_name(Some(sp_pr));
+    let (shape_type, shape_adjustments) = preset_geometry(Some(sp_pr));
     let c_nv_pr = child_path(cxn, &[("nvCxnSpPr", ns::P), ("cNvPr", ns::P)]);
     let mut el = build_dump(
         "connector",
@@ -1440,7 +1452,8 @@ fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElem
         false,
         shape_paint_extras(cxn, Some(sp_pr), None, tx_body, None, ctx, None),
     )?;
-    el.sp_effects = crate::edit::shapes::EffectsSnap::of_sp_pr(Some(sp_pr));
+    el.shape_adjustments = shape_adjustments;
+    el.sp_effects = crate::edit::shapes::EffectsSnap::of_shape(cxn, Some(sp_pr));
     Some(el)
 }
 
@@ -2158,6 +2171,7 @@ fn build_dump(
         inherited_transform,
         text,
         shape_type,
+        shape_adjustments: None,
         table_row_count,
         table_data: None,
         children: match children {
@@ -2314,8 +2328,16 @@ fn xfrm_to_box(xfrm: Option<&Element>) -> XfrmBox {
     )
 }
 
-fn geometry_name(sp_pr: Option<&Element>) -> String {
-    parse_drawing_geometry(sp_pr).geometry
+/// Values of `a:avLst` guides (`adj`, `adj1`, ...) by name.
+pub type ShapeAdjustments = std::collections::HashMap<String, f64>;
+
+/// The preset name of a shape and the adjustments it states, `None` when it keeps the preset's own.
+fn preset_geometry(sp_pr: Option<&Element>) -> (String, Option<ShapeAdjustments>) {
+    let geom = parse_drawing_geometry(sp_pr);
+    let adjustments = geom
+        .adjustments
+        .map(|a| a.into_iter().map(|(k, v)| (k, v as f64)).collect());
+    (geom.geometry, adjustments)
 }
 
 fn emu_to_px_rounded(emu: i64) -> f64 {

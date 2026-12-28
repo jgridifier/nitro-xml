@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
+use crate::block_ids::BlockIdShift;
 use crate::body::DocumentModel;
 use crate::chart_paint::docx_chart_paint;
 use crate::fields::{date_field_result, field_name, is_field_locked};
@@ -107,6 +108,86 @@ impl AdaptContext {
     pub fn slot(&self, index: usize) -> Option<(usize, usize)> {
         self.slots.get(index).copied().flatten()
     }
+
+    /// Whether the paragraph with this id carries a list label.
+    pub(crate) fn has_label(&self, id: &str) -> bool {
+        self.labels.contains_key(id)
+    }
+
+    /// The ids of the paragraphs whose label differs between the ones kept here and `labels`, which
+    /// replaces them.
+    pub(crate) fn replace_labels(&mut self, labels: BTreeMap<String, Value>) -> Vec<String> {
+        let changed = self
+            .labels
+            .keys()
+            .chain(labels.keys())
+            .filter(|id| self.labels.get(*id) != labels.get(*id))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        self.labels = labels;
+        changed.into_iter().collect()
+    }
+
+    /// The model blocks `at..at + removed` became `inserted` blocks: later blocks, their ids and their
+    /// places in the section move. `None`, with nothing changed, when the replaced blocks do not
+    /// stand side by side in one section's layout; otherwise where the first one stands.
+    pub(crate) fn splice(
+        &mut self,
+        at: usize,
+        removed: usize,
+        inserted: usize,
+    ) -> Option<(usize, usize)> {
+        let (section, position) = self.slot(at)?;
+        if !(0..removed).all(|k| self.slot(at + k) == Some((section, position + k))) {
+            return None;
+        }
+        let moved = |n: usize| n - removed + inserted;
+        self.slots.splice(
+            at..at + removed,
+            (0..inserted).map(|k| Some((section, position + k))),
+        );
+        for slot in self.slots[at + inserted..].iter_mut().flatten() {
+            if slot.0 == section {
+                slot.1 = moved(slot.1);
+            }
+        }
+        let shift = BlockIdShift {
+            from: at + removed,
+            removed,
+            inserted,
+        };
+        self.labels = std::mem::take(&mut self.labels)
+            .into_iter()
+            .map(|(id, label)| (shift.shifted(&id).unwrap_or(id), label))
+            .collect();
+        self.end_markers = std::mem::take(&mut self.end_markers)
+            .into_iter()
+            .map(|id| shift.shifted(&id).unwrap_or(id))
+            .collect();
+        Some((section, position))
+    }
+}
+
+/// The list label of every numbered paragraph, by paragraph id. Upstream `computeListLabels` walks
+/// `flattenParagraphs(model.blocks)` (tables included).
+pub(crate) fn document_list_labels(model: &DocumentModel) -> BTreeMap<String, Value> {
+    if model.numbering_catalog.is_none() {
+        return BTreeMap::new();
+    }
+    let paragraph_props: Vec<crate::styles::ParagraphProps> = flatten_paragraphs(&model.blocks)
+        .into_iter()
+        .map(|b| crate::styles::ParagraphProps {
+            id: b.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+            style: b.get("style").and_then(|v| v.as_str()).map(str::to_string),
+            numbering: paragraph_numbering_from_json(b),
+            direct: b.clone(),
+        })
+        .collect();
+    compute_list_labels(
+        &paragraph_props,
+        model.paragraph_styles.as_ref(),
+        model.numbering_catalog.as_ref(),
+    )
 }
 
 /// What an edit to one paragraph needs from the whole-document adaptation (see `adapt_patch`).
@@ -138,21 +219,7 @@ pub fn adapt_document_model_with_context(
     };
     let now = ADAPT_NOW;
     let theme = model.theme.as_ref();
-    // Upstream `computeListLabels` walks `flattenParagraphs(model.blocks)` (tables included).
-    let paragraph_props: Vec<crate::styles::ParagraphProps> = flatten_paragraphs(&model.blocks)
-        .into_iter()
-        .map(|b| crate::styles::ParagraphProps {
-            id: b.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-            style: b.get("style").and_then(|v| v.as_str()).map(str::to_string),
-            numbering: paragraph_numbering_from_json(b),
-            direct: b.clone(),
-        })
-        .collect();
-    let labels = compute_list_labels(
-        &paragraph_props,
-        catalog.as_ref(),
-        model.numbering_catalog.as_ref(),
-    );
+    let labels = document_list_labels(model);
     let note_label = note_labels(model);
     let between_borders = HashMap::new();
     let mut blocks: Vec<LayoutBlock> = model

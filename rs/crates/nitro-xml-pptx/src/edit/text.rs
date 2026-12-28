@@ -154,6 +154,29 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
     out
 }
 
+/// What text typed at the paragraph end `end` (an `a:endParaRPr`) looks like, as a run of the editor model.
+pub(super) fn end_segment(end: &Element) -> TextSegmentSnap {
+    let a = |local: &str, children: Vec<Node>| Element {
+        ns: Some(ns::A.into()),
+        local: local.to_owned(),
+        attrs: Vec::new(),
+        children,
+    };
+    let mut rpr = end.clone();
+    rpr.local = "rPr".to_owned();
+    let text = a("t", vec![Node::Text("x".into())]);
+    let run = a("r", vec![Node::Element(rpr), Node::Element(text)]);
+    let body = a(
+        "txBody",
+        vec![Node::Element(a("p", vec![Node::Element(run)]))],
+    );
+    let segment = parse_editor_text(&body).segments.into_iter().next();
+    TextSegmentSnap {
+        text: String::new(),
+        ..segment.unwrap_or_default()
+    }
+}
+
 fn paragraph_content_runs(paragraph: &Element) -> Vec<&Element> {
     paragraph
         .children
@@ -270,6 +293,7 @@ fn run_ext(run: Option<&Element>) -> RunExt {
             .filter(|c| c.name != "srgbClr" || !c.children.is_empty()),
         fill_base: None,
         effects: snap("effectLst"),
+        outline: snap("ln"),
     }
 }
 
@@ -291,6 +315,7 @@ fn para_ext_from_ppr(p_pr: Option<&Element>) -> ParaExt {
         bullet_color: one_of(&["buClr", "buClrTx"]),
         bullet_size: one_of(&["buSzPct", "buSzPts", "buSzTx"]),
         bullet_font: one_of(&["buFont", "buFontTx"]),
+        bullet_picture: child_local(p_pr, "buBlip", ns::A).and_then(XmlSnap::from_element_of_slide),
     }
 }
 

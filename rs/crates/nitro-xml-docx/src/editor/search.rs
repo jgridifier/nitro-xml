@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Find/replace over [`DocxHost`] paragraph plain text (#83).
 
-use serde_json::Map;
-
+use crate::edit::find::{find_text, replace_hits, TextHit, TextQuery};
 use crate::edit::host::DocxHost;
-use crate::edit::text::set_paragraph_text;
 
-/// A match inside one top-level paragraph block.
+/// A match inside one paragraph: `block_index` as commands take it ([`DocxHost::cell_path`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchMatch {
     pub block_index: usize,
@@ -137,7 +135,7 @@ impl SearchController {
             .active_match()
             .cloned()
             .expect("active after find_next");
-        if !apply_replacement(host, &m, replacement) {
+        if replace_hits(host, &[hit(&m)], replacement, &mut (0, 0)).replaced == 0 {
             return false;
         }
         self.refresh(host);
@@ -159,13 +157,8 @@ impl SearchController {
         if self.matches.is_empty() {
             return 0;
         }
-        let targets = self.matches.clone();
-        let mut count = 0usize;
-        for m in targets.into_iter().rev() {
-            if apply_replacement(host, &m, replacement) {
-                count += 1;
-            }
-        }
+        let targets: Vec<TextHit> = self.matches.iter().map(hit).collect();
+        let count = replace_hits(host, &targets, replacement, &mut (0, 0)).replaced;
         self.refresh(host);
         self.active_index = -1;
         count
@@ -185,87 +178,27 @@ pub fn paragraph_plain_text(block: &serde_json::Value) -> String {
 }
 
 fn collect_matches(host: &DocxHost, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for (bi, block) in host.blocks.iter().enumerate() {
-        if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
-            continue;
-        }
-        let text = paragraph_plain_text(block);
-        let hay = if case_sensitive {
-            text.clone()
-        } else {
-            text.to_lowercase()
-        };
-        let needle = if case_sensitive {
-            query.to_string()
-        } else {
-            query.to_lowercase()
-        };
-        if needle.is_empty() {
-            continue;
-        }
-        let mut start = 0usize;
-        while let Some(rel) = hay[start..].find(&needle) {
-            let s = start + rel;
-            let e = s + needle.len();
-            if text.is_char_boundary(s) && text.is_char_boundary(e) {
-                out.push(SearchMatch {
-                    block_index: bi,
-                    start: s,
-                    end: e,
-                });
-            }
-            start = s + 1;
-            if start >= hay.len() {
-                break;
-            }
-        }
-    }
-    out
-}
-
-fn run_attrs_at_offset(block: &serde_json::Value, offset: usize) -> Map<String, serde_json::Value> {
-    let mut pos = 0usize;
-    let runs = block
-        .get("runs")
-        .and_then(|r| r.as_array())
-        .cloned()
-        .unwrap_or_default();
-    for run in runs {
-        let t = run.get("text").and_then(|x| x.as_str()).unwrap_or("");
-        let end = pos + t.len();
-        if offset <= end {
-            let mut attrs = Map::new();
-            for key in ["bold", "italic", "fontSize", "color", "underline"] {
-                if let Some(v) = run.get(key) {
-                    attrs.insert(key.into(), v.clone());
-                }
-            }
-            return attrs;
-        }
-        pos = end;
-    }
-    Map::new()
-}
-
-fn apply_replacement(host: &mut DocxHost, m: &SearchMatch, replacement: &str) -> bool {
-    let block = match host.paragraph(m.block_index) {
-        Ok(b) => b.clone(),
-        Err(_) => return false,
+    let q = TextQuery {
+        query: query.to_owned(),
+        match_case: case_sensitive,
+        whole_word: false,
     };
-    let text = paragraph_plain_text(&block);
-    if m.end > text.len() || !text.is_char_boundary(m.start) || !text.is_char_boundary(m.end) {
-        return false;
+    find_text(host, &q)
+        .into_iter()
+        .map(|h| SearchMatch {
+            block_index: h.index,
+            start: h.start,
+            end: h.end,
+        })
+        .collect()
+}
+
+fn hit(m: &SearchMatch) -> TextHit {
+    TextHit {
+        index: m.block_index,
+        start: m.start,
+        end: m.end,
     }
-    let attrs = run_attrs_at_offset(&block, m.start);
-    let mut new_text = String::new();
-    new_text.push_str(&text[..m.start]);
-    new_text.push_str(replacement);
-    new_text.push_str(&text[m.end..]);
-    set_paragraph_text(host, m.block_index, &new_text, &attrs).is_ok()
 }
 
 #[cfg(test)]

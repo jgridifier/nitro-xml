@@ -22,7 +22,7 @@ use super::cells::{arg_u32, parse_style_args};
 use super::host::XlsxHost;
 use super::structure::edit_columns;
 use super::wrap_metrics;
-use crate::model::{ActiveWorksheet, CellAddress, CellRange, RowInfo};
+use crate::model::{ActiveWorksheet, CellAddress, CellRange, FittedRow, RowInfo};
 use crate::sheet_access::CellIndex;
 use crate::styles::style_at;
 use crate::view::cell_paint::css_font;
@@ -260,11 +260,18 @@ fn wrapped_lines(text: &str, inner: f64, font: &FontView) -> u32 {
     lines
 }
 
+/// Points a row needs, and whether that was counted in lines of wrapped text, which the font on screen decides.
+#[derive(Debug, Clone, Copy)]
+struct Need {
+    points: f64,
+    wraps: bool,
+}
+
 struct Computed {
     /// Pixel width each column needs for its numbers.
     widths: BTreeMap<u32, f64>,
-    /// Points each row needs for its cells.
-    heights: BTreeMap<u32, f64>,
+    /// What each row needs for its cells.
+    heights: BTreeMap<u32, Need>,
 }
 
 fn merged(sheet: &ActiveWorksheet, row: u32, col: u32) -> bool {
@@ -345,7 +352,7 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
             *entry = entry.max(need);
         }
     }
-    let mut heights: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut heights: BTreeMap<u32, Need> = BTreeMap::new();
     if plan.rows != RowFit::Off {
         let mut rows: Vec<u32> = cells.iter().map(|c| c.0).collect();
         rows.sort_unstable();
@@ -366,11 +373,15 @@ fn row_need(
     index: &CellIndex,
     row: u32,
     view_of: &dyn Fn(u32, u32) -> CellView,
-) -> f64 {
+) -> Need {
     let mut need = sheet.default_row_height;
     let Some(cols) = index.row_cols(row) else {
-        return need;
+        return Need {
+            points: need,
+            wraps: false,
+        };
     };
+    let mut wraps = false;
     for col in cols.collect::<Vec<_>>() {
         if merged(sheet, row, col) {
             continue;
@@ -395,6 +406,7 @@ fn row_need(
             if inner <= 0.0 {
                 1
             } else {
+                wraps = true;
                 wrapped_lines(&view.text, inner, &view.font)
             }
         } else {
@@ -402,7 +414,74 @@ fn row_need(
         };
         need = need.max(f64::from(lines) * line);
     }
-    need.min(MAX_ROW_HEIGHT_PT)
+    Need {
+        points: need.min(MAX_ROW_HEIGHT_PT),
+        wraps,
+    }
+}
+
+/// The height a fitted row stores: none when it is the sheet's default.
+fn stored_height(points: f64, default: f64) -> Option<f64> {
+    ((points - default).abs() > HEIGHT_TOLERANCE_PT).then_some(points)
+}
+
+/// Remember a row fitted by its wrapped lines, so [`refit_shown`] can look at it again.
+fn note_fit(sheet: &mut ActiveWorksheet, row: u32, need: Need, stored: Option<f64>) {
+    if need.wraps {
+        let fit = FittedRow {
+            stored,
+            shown: None,
+        };
+        sheet.fitted.0.insert(row, fit);
+    } else {
+        sheet.fitted.0.remove(&row);
+    }
+}
+
+/// The font the grid paints with changed its widths (a web font finished loading): show every row this session fitted
+/// by its wrapped lines at the height its text needs now. View state only: no stored height changes. Returns whether
+/// any row is shown at another height than before.
+pub fn refit_shown(host: &mut XlsxHost) -> bool {
+    let mut changed = false;
+    for at in 0..host.sheets.len() {
+        if host.sheets[at].fitted.0.is_empty() {
+            continue;
+        }
+        let sheet = &host.sheets[at];
+        let built;
+        let index: &CellIndex = if sheet.cell_pos.synced_len() == sheet.cells.len() {
+            &sheet.cell_pos
+        } else {
+            built = CellIndex::build(sheet);
+            &built
+        };
+        let all = AllSheetsRef::Dense(&host.sheets);
+        let view_of = |row: u32, col: u32| {
+            cell_view(
+                &host.workbook,
+                sheet,
+                index,
+                row,
+                col,
+                CellViewOptions {
+                    sheet_index: Some(at),
+                    all_sheets: Some(all),
+                    not_in_merge: true,
+                    ..CellViewOptions::default()
+                },
+            )
+        };
+        let default = sheet.default_row_height;
+        let mut next = sheet.fitted.clone();
+        for (row, fit) in &mut next.0 {
+            let need = row_need(sheet, index, *row, &view_of).points;
+            let same = (need - fit.stored.unwrap_or(default)).abs() <= HEIGHT_TOLERANCE_PT;
+            fit.shown = (!same).then_some(need);
+        }
+        changed |= next != sheet.fitted;
+        host.sheets[at].fitted = next;
+    }
+    changed
 }
 
 /// The `autoFitRowHeight` command: `{"sheet": n, "rows": [row, ...], "spans": [[first, last], ...]}` with 0-based
@@ -457,7 +536,7 @@ pub fn autofit_rows(
     rows: &[u32],
     spans: &[(u32, u32)],
 ) -> Result<bool, EditError> {
-    let fits: BTreeMap<u32, f64> = {
+    let fits: BTreeMap<u32, Need> = {
         let sheet = host
             .sheet(sheet_index)
             .map_err(|message| EditError::Other { message })?;
@@ -511,11 +590,8 @@ pub fn autofit_rows(
         }
         let mut info = existing.clone();
         info.custom_height = None;
-        info.height = if (need - default).abs() <= HEIGHT_TOLERANCE_PT {
-            None
-        } else {
-            Some(need)
-        };
+        info.height = stored_height(need.points, default);
+        note_fit(sheet, row, need, info.height);
         if info == existing {
             continue;
         }
@@ -694,8 +770,11 @@ pub fn apply(host: &mut XlsxHost, plan: &AutoSize) -> Result<bool, EditError> {
         if existing.custom_height == Some(true) || existing.hidden == Some(true) {
             continue;
         }
-        let current = existing.height.unwrap_or(default);
-        let diff = need - current;
+        let current = sheet
+            .shown_height(row)
+            .or(existing.height)
+            .unwrap_or(default);
+        let diff = need.points - current;
         let moves = match plan.rows {
             RowFit::Off => false,
             RowFit::Grow => diff > HEIGHT_TOLERANCE_PT,
@@ -705,11 +784,8 @@ pub fn apply(host: &mut XlsxHost, plan: &AutoSize) -> Result<bool, EditError> {
             continue;
         }
         let mut info = existing;
-        info.height = if (need - default).abs() <= HEIGHT_TOLERANCE_PT {
-            None
-        } else {
-            Some(need)
-        };
+        info.height = stored_height(need.points, default);
+        note_fit(sheet, row, need, info.height);
         if info == RowInfo::default() {
             sheet.row_info.remove(&row);
         } else {
@@ -1067,6 +1143,60 @@ mod tests {
         assert_eq!(row_height(&s, ROW), (Some(15.0), Some(true)));
         autofit(&mut s, &[ROW]);
         assert_eq!(row_height(&s, ROW), (Some(26.25), None));
+    }
+
+    #[test]
+    fn catches_a_row_fitted_before_the_font_loaded_keeping_its_height_or_the_refit_being_an_edit() {
+        // Catches: #1316, a row AutoFit in the moment before a web font loads staying at the lines the fallback font
+        // took; the new height being saved, marking the file changed or adding an undo step; and it outliving a
+        // height set by hand or landing on another row once rows are inserted.
+        use crate::edit::wrap_metrics::{set_measured_advances, MeasuredSize};
+        let shown = |s: &EditorSession, row: u32| {
+            crate::view::metrics::create_grid_metrics(sheet(s), Default::default()).row_height(row)
+        };
+        let font = |px: f64| {
+            set_measured_advances(&[MeasuredSize {
+                px: 16.0,
+                regular: vec![px; 95],
+                bold: vec![px; 95],
+            }])
+            .expect("a table");
+        };
+        font(6.0);
+        let mut s = open();
+        type_into(&mut s, "alpha beta gamma delta epsilon zeta eta theta");
+        style(&mut s, json!({"alignment": {"wrapText": true}}));
+        autofit(&mut s, &[ROW]);
+        let (stored, before) = (row_height(&s, ROW), shown(&s, ROW));
+        assert!(!super::refit_shown(s.host_mut()), "the same font again");
+        let saved = s.save(&bytes()).expect("save");
+
+        font(12.0);
+        let steps = s.history_labels().expect("labels").0.len();
+        assert!(super::refit_shown(s.host_mut()));
+        let after = shown(&s, ROW);
+        assert!(after > before, "{after} {before}");
+        assert_eq!(row_height(&s, ROW), stored);
+        assert_eq!(s.history_labels().expect("labels").0.len(), steps);
+        assert_eq!(s.save(&bytes()).expect("save"), saved);
+
+        // Rows above push it down; undo brings both back.
+        s.apply_raw("insertRows", json!({"sheet": 0, "at": 0, "count": 2}))
+            .expect("insert");
+        assert_eq!(shown(&s, ROW + 2), after);
+        assert_ne!(shown(&s, ROW), after);
+        undo(&mut s);
+        assert_eq!(shown(&s, ROW), after);
+        assert_ne!(shown(&s, ROW + 2), after);
+        hand_set(&mut s, &[ROW], 20.0);
+        assert_eq!(shown(&s, ROW), 27);
+        undo(&mut s);
+        assert_eq!(shown(&s, ROW), after);
+        // The next AutoFit stores what was shown.
+        autofit(&mut s, &[ROW]);
+        assert_eq!(shown(&s, ROW), after);
+        assert_ne!(row_height(&s, ROW), stored);
+        assert!(!super::refit_shown(s.host_mut()));
     }
 
     #[test]

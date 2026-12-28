@@ -42,7 +42,7 @@
     <h1>Open Word, Excel and PowerPoint files right in the browser</h1>
     <p class="sub">A viewer and editor for .docx, .xlsx and .pptx that runs on the visitor's device. Nothing is uploaded.</p>
     <div class="cta"><a class="btn primary" href="demo/">Try the demos</a><a class="btn" href="#embed">Embed it</a></div>
-    <p class="fine">Open source, MIT licensed. Works with React, Vue and plain HTML.</p>
+    <p class="fine">Open source, MIT licensed. Works with React, Vue, Angular, Svelte and plain HTML.</p>
     <p class="fine"><a id="pv-editor" href="demo/docx-full.html">Try the full editor &rarr;</a></p>
   </div>
   <div class="card preview" id="preview">
@@ -130,8 +130,7 @@ import { NitroViewer } from &quot;@nitro-xml/vue&quot;;
       <p>The web component is the core. Wrappers map props and events onto it.</p>
       <ul class="chips">
         <li class="chip">React</li><li class="chip">Vue</li>
-        <li class="chip" title="Wrapper planned">Angular <small class="muted">planned</small></li>
-        <li class="chip" title="Wrapper planned">Svelte <small class="muted">planned</small></li>
+        <li class="chip">Angular</li><li class="chip">Svelte</li>
         <li class="chip">Web component</li>
       </ul>
       <ul class="links">
@@ -181,7 +180,14 @@ import { NitroViewer } from &quot;@nitro-xml/vue&quot;;
     if (stage.querySelector("iframe")) return;
     var f = stage.dataset.fmt, fr = document.createElement("iframe");
     fr.title = "Live " + names[f] + " viewer";
-    fr.addEventListener("load", function () { stage.classList.add("live"); });
+    // The picture stays until the document is painted, not only until the page around it has loaded.
+    fr.addEventListener("load", function () {
+      var show = function () { stage.classList.add("live"); };
+      fr.contentWindow.addEventListener("nitro-first-paint", show, { once: true });
+      setTimeout(show, 15000); // a document that never paints says why itself
+      var el = fr.contentDocument.querySelector("nitro-" + f);
+      if (el && el.shadowRoot && el.shadowRoot.querySelector(".dve-print-line, .xg-c, [aria-roledescription=slide]")) show();
+    });
     fr.src = "demo/" + f + "-view.html";
     stage.appendChild(fr);
   }

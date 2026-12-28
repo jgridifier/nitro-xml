@@ -184,3 +184,109 @@ fn joining_out_of_the_control_keeps_the_rest_inside() {
     assert_eq!(shown(&h), ["IntroName", "Address", "Outro"], "{xml}");
     assert_eq!(inside_control(&xml), ["Address"], "{xml}");
 }
+
+#[test]
+fn a_table_whose_cells_span_more_columns_than_its_grid_is_laid_out() {
+    // Catches: a document failing to open because a row spans more columns than `w:tblGrid` lists, or one of its widths
+    // or spans is not a number a table can have (#882).
+    let cell = |span: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:gridSpan w:val="{span}"/></w:tcPr>{}</w:tc>"#,
+            para("In the cell")
+        )
+    };
+    for (grid, span) in [
+        ("1440", "3"),
+        ("abc", "1"),
+        ("1440", "0"),
+        ("1440", "4294967295"),
+    ] {
+        let body = format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="{grid}"/><w:gridCol w:w="1440"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>{}"#,
+            cell(span),
+            cell("1"),
+            para("After")
+        );
+        let laid = nitro_xml_docx::dump::dump_docx_layout(&docx(&body)).expect("lays out");
+        assert!(
+            laid.contains("In the cell") || laid.contains("cell"),
+            "{laid}"
+        );
+    }
+}
+
+/// A table whose second row, one cell and one cell's paragraph each sit in a content control.
+fn wrapped_table() -> String {
+    let cell = |inner: &str| format!("<w:tc><w:tcPr><w:tcW w:w=\"2400\"/></w:tcPr>{inner}</w:tc>");
+    let sdt = |tag: &str, inner: &str| {
+        format!(
+            r#"<w:sdt><w:sdtPr><w:tag w:val="{tag}"/></w:sdtPr><w:sdtContent>{inner}</w:sdtContent></w:sdt>"#
+        )
+    };
+    format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr>{}{}</w:tr>{}</w:tbl>{}<w:sectPr/>"#,
+        para("Intro"),
+        cell(&sdt("in-cell", &para("Client name"))),
+        sdt("cell", &cell(&para("Acme"))),
+        sdt(
+            "row",
+            &format!("<w:tr>{}{}</w:tr>", cell(&para("Fee")), cell(&para("100")))
+        ),
+        para("Outro")
+    )
+}
+
+fn cell_texts(h: &DocxHost) -> Vec<Vec<String>> {
+    let table = h.blocks.iter().find(|b| b["type"] == "table").unwrap();
+    let text = |cell: &Value| -> String {
+        cell["paragraphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["runs"].as_array().unwrap())
+            .filter_map(|r| r["text"].as_str())
+            .collect()
+    };
+    let rows = table["rows"].as_array().unwrap();
+    rows.iter()
+        .map(|r| r.as_array().unwrap().iter().map(text).collect())
+        .collect()
+}
+
+#[test]
+fn text_in_content_controls_inside_a_table_shows_and_saves_in_its_control() {
+    // Catches: a form's filled-in fields missing from the page when their content control sits in a table
+    // cell, around a cell or around a row (#1390), and an edit there dropping the control on save.
+    let bytes = docx(&wrapped_table());
+    let mut h = DocxHost::open(&bytes).unwrap();
+    assert_eq!(cell_texts(&h), [["Client name", "Acme"], ["Fee", "100"]]);
+    let n = h.blocks.len();
+    let mut r = CommandRegistry::new();
+    register_docx_command_registry(&mut r);
+    // The four cell paragraphs are addressed after the top-level blocks.
+    for (k, text) in ["A: ", "B: ", "C: ", "D: "].iter().enumerate() {
+        r.run(
+            "insertText",
+            &mut h,
+            &json!({ "blockIndex": n + k, "offset": 0, "text": text }),
+        )
+        .expect("insertText");
+    }
+    let saved = save_docx(&h, &bytes).expect("save");
+    let again = DocxHost::open(&saved).unwrap();
+    assert_eq!(
+        cell_texts(&again),
+        [["A: Client name", "B: Acme"], ["C: Fee", "D: 100"]]
+    );
+    let xml = Package::open(&saved)
+        .unwrap()
+        .text("word/document.xml")
+        .unwrap()
+        .unwrap()
+        .to_owned();
+    for (tag, held) in [("in-cell", "A: "), ("cell", "B: "), ("row", "C: ")] {
+        let at = xml.find(&format!("w:val=\"{tag}\"")).expect(tag);
+        let end = at + xml[at..].find("</w:sdt>").unwrap();
+        assert!(xml[at..end].contains(held), "{tag}: {}", &xml[at..end]);
+    }
+}

@@ -19,11 +19,8 @@ use crate::table_cell_text::ListKind;
 
 /// Write the authored formats of `cell` onto `tc`. A cell nothing was formatted on is left as it is.
 pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Result<(), String> {
-    if !cell.has_authored_format() {
+    if !cell.has_authored_format() && (cell.typing_style.is_empty() || !cell.text.is_empty()) {
         return Ok(());
-    }
-    if cell.rich_content {
-        return Err("a cell with line breaks or fields cannot be formatted".to_owned());
     }
     if child_ref(tc, "txBody", ns::A).is_none() {
         let mut body = elem(ns::A, "txBody");
@@ -38,6 +35,11 @@ pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Res
         style_runs(body, &chars, f.from, f.to, &f.style)?;
     }
     merge_equal_runs(body);
+    if cell.text.is_empty() {
+        for style in &cell.typing_style {
+            style_empty_paragraphs(body, style)?;
+        }
+    }
     if !cell.paragraph_formats.iter().any(|p| p.is_authored()) {
         return Ok(());
     }
@@ -65,6 +67,9 @@ pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Res
         ));
     }
     for (p, f) in paras.into_iter().zip(&cell.paragraph_formats) {
+        if let Some(painted) = &f.painted {
+            super::slide_xml::write_painted_ppr(p, painted);
+        }
         if f.list.is_some() || f.level.is_some() {
             write_list(p, &list_style_holder, f)?;
         }
@@ -244,8 +249,16 @@ fn style_runs(
                 rebuilt.push(node);
                 continue;
             };
-            if is_a(&run, "br") || is_a(&run, "fld") {
-                return Err("a cell with line breaks or fields cannot be formatted".to_owned());
+            // A line break and a field are one step of the text each, and take the format whole.
+            if is_a(&run, "br") || (is_a(&run, "fld") && !run_text(&run).is_empty()) {
+                let mut run = run;
+                if from <= pos && pos < to {
+                    apply_style(&mut run, style)?;
+                    styled += 1;
+                }
+                pos += 1;
+                rebuilt.push(Node::Element(run));
+                continue;
             }
             if !is_a(&run, "r") {
                 rebuilt.push(Node::Element(run));
@@ -287,6 +300,34 @@ fn style_runs(
         return Err(format!(
             "the format on {from}..{to} reached {styled} of {wanted} characters: the cell's runs do not match its text"
         ));
+    }
+    Ok(())
+}
+
+/// Set `style` on the `a:endParaRPr` of each paragraph of an empty cell, which is what text typed into it takes.
+fn style_empty_paragraphs(body: &mut Element, style: &Map<String, Value>) -> Result<(), String> {
+    for child in &mut body.children {
+        let Node::Element(p) = child else { continue };
+        if !is_a(p, "p") {
+            continue;
+        }
+        let at = p
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if is_a(e, "endParaRPr")));
+        // Styled as a run's properties, then put back under its own name.
+        let mut run = elem(ns::A, "r");
+        if let Some(Node::Element(mut end)) = at.map(|i| p.children.remove(i)) {
+            end.local = "rPr".to_owned();
+            run.children.push(Node::Element(end));
+        }
+        apply_style(&mut run, style)?;
+        if let Some(rpr) = child_ref(&run, "rPr", ns::A) {
+            let mut end = rpr.clone();
+            end.local = "endParaRPr".to_owned();
+            let at = at.unwrap_or(p.children.len());
+            p.children.insert(at, Node::Element(end));
+        }
     }
     Ok(())
 }
@@ -414,6 +455,12 @@ fn apply_style(run: &mut Element, style: &Map<String, Value>) -> Result<(), Stri
         let mut latin = elem(ns::A, "latin");
         set_attr(&mut latin, "typeface", face);
         set_rpr_child(rpr, &["latin"], latin);
+    }
+    // What Format Painter carries that has no field of its own (kerning, underline style, theme colour, outline ...).
+    if let Some(ext) = style.get("ext") {
+        let ext = serde_json::from_value(ext.clone())
+            .map_err(|e| format!("the painted character format is malformed: {e}"))?;
+        super::slide_xml::write_run_ext(run, ext);
     }
     Ok(())
 }

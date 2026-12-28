@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Find & Replace for Excel and PowerPoint (shell ops `fr-xlsx-find`, `fr-xlsx-replace`, `fr-pptx-find`,
-//! `fr-pptx-replace`). The scan runs here, in the engine, so the loader never walks the DOM. Every argument
+//! Find & Replace for Excel, PowerPoint and Word (shell ops `fr-xlsx-find`, `fr-xlsx-replace`, `fr-pptx-find`,
+//! `fr-pptx-replace`, `fr-docx-find`, `fr-docx-replace`). The scan runs here, in the engine, so the loader never walks the DOM. Every argument
 //! is required and typed: a missing, extra or wrong-typed field is refused with `bad_argument`, never
 //! defaulted. Replace is one undo step.
 
+use nitro_xml_docx::edit::find as docx_find;
 use nitro_xml_pptx::edit::find::{find_text, MatchAt, TextQuery, NOTES_TARGET};
 use nitro_xml_xlsx::editor::SelectionTarget;
 use nitro_xml_xlsx::find::{find_cells, step_from, FindHit, FindScope, FindSpec, LookIn};
@@ -245,7 +246,8 @@ impl crate::xlsx::XlsxState {
     }
 }
 
-const PPTX_QUERY: [&str; 3] = ["query", "matchCase", "wholeWord"];
+/// Word and PowerPoint ask the same things of a text search.
+const TEXT_QUERY: [&str; 3] = ["query", "matchCase", "wholeWord"];
 
 fn pptx_query(a: &Args) -> Result<TextQuery, FrErr> {
     Ok(TextQuery {
@@ -253,6 +255,115 @@ fn pptx_query(a: &Args) -> Result<TextQuery, FrErr> {
         match_case: a.flag("matchCase")?,
         whole_word: a.flag("wholeWord")?,
     })
+}
+
+impl crate::docx::DocxState {
+    fn fr_query(a: &Args) -> Result<docx_find::TextQuery, FrErr> {
+        Ok(docx_find::TextQuery {
+            query: a.query()?.to_owned(),
+            match_case: a.flag("matchCase")?,
+            whole_word: a.flag("wholeWord")?,
+        })
+    }
+
+    /// `fr-docx-find`: every match in reading order. `block` and `start` name it to `fr-docx-replace`; `bid` with the
+    /// character range `from`..`to` of `chars` name it to the painted page. `next` is the first one after the caret,
+    /// `here` the one the caret stands right after (where selecting a match leaves it), or null.
+    pub(crate) fn fr_find(&mut self, arg: &str) -> Result<Value, FrErr> {
+        let a = Args::parse(arg, "fr-docx-find", &TEXT_QUERY)?;
+        let q = Self::fr_query(&a)?;
+        let caret = self
+            .caret_paragraph()
+            .map_or((0, 0), |(bi, off, _)| (bi, off));
+        let host = &self
+            .edit
+            .as_ref()
+            .ok_or(("no_document", "no edit session".to_owned()))?
+            .session
+            .host;
+        let hits = docx_find::find_text(host, &q);
+        let mut list: Vec<Value> = Vec::with_capacity(hits.len());
+        // The matches of one paragraph follow each other: its id and text are read once.
+        let mut at = None;
+        let (mut bid, mut text) = (String::new(), String::new());
+        for h in &hits {
+            if at != Some(h.index) {
+                at = Some(h.index);
+                bid = self.view_block_id(h.index);
+                text = host
+                    .block_at(h.index)
+                    .map(crate::docx_edit::paragraph_text)
+                    .unwrap_or_default();
+            }
+            let chars = |to: usize| text.get(..to).map_or(0, |t| t.chars().count());
+            list.push(json!({
+                "block": h.index, "start": h.start, "bid": bid,
+                "from": chars(h.start), "to": chars(h.end), "chars": chars(text.len()),
+            }));
+        }
+        // A cell paragraph is numbered after every block: its place is its table's, then its own.
+        let place = |index: usize, at: usize| (host.top_level_block_of(index), index, at);
+        let after = place(caret.0, caret.1);
+        let next = hits.partition_point(|h| place(h.index, h.start) < after);
+        let here = next
+            .checked_sub(1)
+            .filter(|i| (hits[*i].index, hits[*i].end) == caret);
+        let next = if next < hits.len() { next } else { 0 };
+        Ok(json!({ "total": list.len(), "hits": list, "next": next, "here": here }))
+    }
+
+    /// `fr-docx-replace`: every match (`target` null) or the one at `target`, as one undo step. The caret goes after
+    /// the one replaced, or stays by the text it was beside. The caller redraws.
+    pub(crate) fn fr_replace(&mut self, arg: &str) -> Result<Value, FrErr> {
+        let mut keys = TEXT_QUERY.to_vec();
+        keys.extend(["replacement", "target"]);
+        let a = Args::parse(arg, "fr-docx-replace", &keys)?;
+        let q = Self::fr_query(&a)?;
+        let with = a.string("replacement")?;
+        if with.contains(['\n', '\r']) {
+            return Err(bad("`replacement` must be a single line"));
+        }
+        let only = match a.target("target", &["block", "start"])? {
+            Some(t) => Some((num(&t, "block")? as usize, num(&t, "start")? as usize)),
+            None => None,
+        };
+        self.stamp_track_date();
+        self.typing = None;
+        let edit = self
+            .edit
+            .as_ref()
+            .ok_or(("no_document", "no edit session".to_owned()))?;
+        let mut hits = docx_find::find_text(&edit.session.host, &q);
+        if let Some(at) = only {
+            hits.retain(|h| (h.index, h.start) == at);
+        }
+        if hits.is_empty() {
+            return Ok(json!({ "replacements": 0, "refused": 0 }));
+        }
+        let mut caret = match (&only, hits.first()) {
+            (Some(_), Some(h)) => (h.index, h.end),
+            _ => self
+                .caret_paragraph()
+                .map_or((0, 0), |(bi, off, _)| (bi, off)),
+        };
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or(("no_document", "no edit session".to_owned()))?;
+        let label = if only.is_some() {
+            "Replace"
+        } else {
+            "Replace All"
+        };
+        let (report, _) = edit
+            .session
+            .batch(label, |host| {
+                Ok(docx_find::replace_hits(host, &hits, with, &mut caret))
+            })
+            .map_err(|e| ("edit_failed", e.to_string()))?;
+        self.set_caret(caret.0, caret.1);
+        Ok(json!({ "replacements": report.replaced, "refused": report.refused }))
+    }
 }
 
 impl Handle {
@@ -268,6 +379,8 @@ impl Handle {
             "fr-xlsx-step" => return Some(self.fr_xlsx_step(arg)),
             "fr-pptx-find" => self.fr_pptx(arg, false),
             "fr-pptx-replace" => self.fr_pptx(arg, true),
+            "fr-docx-find" => self.fr_docx(arg, false),
+            "fr-docx-replace" => self.fr_docx(arg, true),
             _ => return None,
         };
         Some(r.map_err(|(code, m)| JsValue::from(OoxmlError::with_code(code, m))))
@@ -363,6 +476,37 @@ impl Handle {
         Ok(payload.to_string())
     }
 
+    fn fr_docx(&mut self, arg: &str, replace: bool) -> Result<String, FrErr> {
+        let op = if replace {
+            "fr-docx-replace"
+        } else {
+            "fr-docx-find"
+        };
+        self.fr_guard()?;
+        let bytes = std::sync::Arc::clone(&self.bytes);
+        let docx = self
+            .docx
+            .as_mut()
+            .ok_or_else(|| ("unsupported_format", format!("{op} is for documents")))?;
+        docx.ensure_edit(&bytes).map_err(|e| ("open_failed", e))?;
+        if !replace {
+            return Ok(json!({ "v": docx.fr_find(arg)? }).to_string());
+        }
+        let fr = docx.fr_replace(arg)?;
+        self.refresh_office_view()
+            .map_err(|_| ("edit_failed", "could not redraw the document".to_owned()))?;
+        self.sync_office_tabs();
+        crate::handle::process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload: Value = serde_json::from_str(&self.chrome_payload(false))
+            .map_err(|e| ("edit_failed", e.to_string()))?;
+        payload["fr"] = fr;
+        if let Some(k) = self.docx.as_mut().and_then(|d| d.caret_json()) {
+            payload["k"] = k;
+        }
+        Ok(payload.to_string())
+    }
+
     fn fr_pptx(&mut self, arg: &str, replace: bool) -> Result<String, FrErr> {
         let op = if replace {
             "fr-pptx-replace"
@@ -384,7 +528,7 @@ impl Handle {
             .as_mut()
             .ok_or(("no_document", "no edit session".to_owned()))?;
         if !replace {
-            let a = Args::parse(arg, op, &PPTX_QUERY)?;
+            let a = Args::parse(arg, op, &TEXT_QUERY)?;
             let q = pptx_query(&a)?;
             let hits = find_text(&edit.session.host, &q);
             let list: Vec<Value> = hits
@@ -399,7 +543,7 @@ impl Handle {
                 .collect();
             return Ok(json!({ "v": { "total": list.len(), "hits": list } }).to_string());
         }
-        let mut keys = PPTX_QUERY.to_vec();
+        let mut keys = TEXT_QUERY.to_vec();
         keys.extend(["replacement", "target"]);
         let a = Args::parse(arg, op, &keys)?;
         let q = pptx_query(&a)?;
@@ -437,7 +581,7 @@ mod tests {
     #[test]
     fn host_args_are_refused_not_defaulted() {
         // Catches: a missing or wrong-typed Find & Replace argument quietly becoming a default (match case off, empty query).
-        let keys = PPTX_QUERY;
+        let keys = TEXT_QUERY;
         let ok = r#"{"query":"a","matchCase":true,"wholeWord":false}"#;
         let a = Args::parse(ok, "t", &keys).unwrap();
         assert_eq!(pptx_query(&a).unwrap().query, "a");
@@ -453,5 +597,70 @@ mod tests {
             let refused = Args::parse(bad, "t", &keys).and_then(|a| pptx_query(&a).map(|_| ()));
             assert_eq!(refused.unwrap_err().0, "bad_argument", "{bad}");
         }
+    }
+
+    #[test]
+    fn a_word_replace_is_one_undo_step_and_names_the_painted_text() {
+        // Catches: Word having no Replace; Replace All taking many undos, or a hit naming the wrong characters.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        let bytes = std::fs::read(path).unwrap();
+        let mut state = crate::docx::DocxState::open(&bytes).unwrap();
+        state.ensure_edit(&bytes).unwrap();
+        let ask = |state: &mut crate::docx::DocxState, query: &str| {
+            state
+                .fr_find(
+                    &json!({ "query": query, "matchCase": false, "wholeWord": true }).to_string(),
+                )
+                .unwrap()
+        };
+        let replace = |state: &mut crate::docx::DocxState, target: Value| {
+            state.fr_replace(
+                &json!({ "query": "page", "matchCase": false, "wholeWord": true, "replacement": "Leaf", "target": target })
+                    .to_string(),
+            )
+        };
+        let found = ask(&mut state, "page");
+        let total = found["total"].as_u64().unwrap();
+        assert!(total >= 10, "{total}");
+        let first = &found["hits"][0];
+        assert_eq!((&first["from"], &first["to"]), (&json!(0), &json!(4)));
+        assert_eq!(first["bid"], json!(state.view_block_id(0)));
+        // Replace takes a match only while it is the one selected: a caret further on is not on it.
+        for (off, here) in [(3, Value::Null), (4, json!(0)), (5, Value::Null)] {
+            state.set_caret(0, off);
+            assert_eq!(ask(&mut state, "page")["here"], here, "caret at {off}");
+        }
+        state.set_caret(0, 0);
+
+        // One at a time, then the rest; two undos bring everything back.
+        let one = replace(
+            &mut state,
+            json!({ "block": first["block"], "start": first["start"] }),
+        );
+        assert_eq!(one.unwrap()["replacements"], json!(1));
+        // The caret is after the new word, so the next match is the next one down.
+        assert_eq!(state.caret_paragraph().map(|c| (c.0, c.1)), Some((0, 4)));
+        let left = ask(&mut state, "page");
+        assert_eq!(
+            (&left["total"], &left["next"]),
+            (&json!(total - 1), &json!(0))
+        );
+        assert_eq!(
+            replace(&mut state, Value::Null).unwrap()["replacements"],
+            json!(total - 1)
+        );
+        assert_eq!(ask(&mut state, "leaf")["total"], json!(total));
+        assert!(state.refresh_view(&bytes).is_ok());
+        let undo = |state: &mut crate::docx::DocxState| {
+            state.edit.as_mut().unwrap().session.undo().unwrap()
+        };
+        assert!(undo(&mut state).is_some());
+        assert_eq!(ask(&mut state, "leaf")["total"], json!(1));
+        assert!(undo(&mut state).is_some());
+        assert_eq!(ask(&mut state, "page")["hits"], found["hits"]);
+        // A target that is no match any more is left alone.
+        let stale = replace(&mut state, json!({ "block": 0, "start": 1 })).unwrap();
+        assert_eq!(stale["replacements"], json!(0));
     }
 }

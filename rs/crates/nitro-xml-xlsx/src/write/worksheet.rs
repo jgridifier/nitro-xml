@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use nitro_xml_opc::xml::ns;
 
-use crate::cf::author::{max_priority, rewrite_blocks, CfOp};
+use crate::edit::cf_journal::ext_xml;
 use crate::edit::shift::{
     rewrite_carried_formulas, rewrite_carried_sqrefs, Axis, BandedShift, FormulaShift,
 };
@@ -84,7 +84,7 @@ const OWNED: &[&str] = &[
 /// Shift log and dynamic-array flag threaded through one worksheet write.
 pub struct SheetWriteExtra<'a> {
     pub shifts: &'a [BandedShift],
-    /// Band shifts of every sheet: references in carried CF / DV formulas follow them.
+    /// The shifts of every sheet: references in carried validation formulas follow them.
     pub formula_shifts: &'a [FormulaShift],
     pub dynamic_cm: u32,
     pub dynamic_used: &'a mut bool,
@@ -94,16 +94,13 @@ pub struct SheetWriteExtra<'a> {
     pub legacy_drawing_rid: Option<&'a str>,
     /// The sheet's last note went and its VML drawing with it: the carried `<legacyDrawing>` is dropped.
     pub drop_legacy_drawing: bool,
-    /// Authored conditional-format edits for this sheet, with the `dxfId` of the first styled one.
-    pub cf_ops: &'a [CfOp],
-    pub cf_first_dxf: usize,
     /// Validations edited this session: the sheet's `<dataValidations>` is regenerated from them.
     pub validations: Option<&'a [crate::model::DataValidation]>,
     /// Tab colour edited this session: `Some(Some("RRGGBB"))` sets, `Some(None)` clears (#684).
     pub tab_color: Option<Option<&'a str>>,
     /// Sheet renames this session: carried `<hyperlinks>` locations follow them.
     pub renames: &'a [(String, String)],
-    /// Conditional formats and hyperlinks after the cut-pastes to another sheet: they replace the carried ones.
+    /// Conditional formats and hyperlinks after the session's edits: they replace the carried ones.
     pub moved_markup: Option<&'a SheetMarkup>,
     /// Sparklines changed this session: they replace the ones in the carried `<extLst>`. `None` keeps those.
     pub sparklines: Option<&'a [crate::model::SparklineGroup]>,
@@ -150,12 +147,6 @@ pub fn worksheet_xml(
     if let Some(src_views) = grouped.get("sheetViews").and_then(|v| v.first()) {
         let views = generated.remove("sheetViews").unwrap_or_default();
         generated.insert("sheetViews", carry_view_attrs(views, src_views));
-    }
-    if !extra.cf_ops.is_empty() {
-        let carried = grouped.remove("conditionalFormatting").unwrap_or_default();
-        let base_priority = source_xml.map(max_priority).unwrap_or(0);
-        let blocks = rewrite_blocks(carried, extra.cf_ops, extra.cf_first_dxf, base_priority)?;
-        grouped.insert("conditionalFormatting".to_owned(), blocks);
     }
     if let Some(color) = extra.tab_color {
         let carried = grouped.remove("sheetPr").unwrap_or_default();
@@ -219,12 +210,16 @@ pub fn worksheet_xml(
             }
         }
     }
-    // The simulation of the moves already applied every shift to these, so they skip the shifts below.
-    let mut final_names: Vec<&str> = Vec::new();
+    // The replay of the journal already applied every shift to the conditional formats, so they skip the shifts below.
+    let mut ext_cf = None;
     if let Some(markup) = extra.moved_markup {
-        if let Some(cf) = &markup.conditional_formats {
-            grouped.insert("conditionalFormatting".to_owned(), cf.clone());
-            final_names.push("conditionalFormatting");
+        grouped.insert(
+            "conditionalFormatting".to_owned(),
+            markup.conditional_formats.clone(),
+        );
+        if let Some(rules) = &markup.ext_conditional_formats {
+            drop_ext(&mut grouped, "conditionalFormattings");
+            ext_cf = Some(ext_xml(rules));
         }
         if let Some(links) = &markup.hyperlinks {
             if links.is_empty() {
@@ -233,6 +228,13 @@ pub fn worksheet_xml(
                 grouped.insert("hyperlinks".to_owned(), vec![links.clone()]);
             }
         }
+    }
+    // Every validation is in the model's list now: none is left for the extension.
+    if extra
+        .validations
+        .is_some_and(|rules| rules.iter().all(|r| !r.from_ext))
+    {
+        drop_ext(&mut grouped, "dataValidations");
     }
     let mut body = String::new();
     for name in ORDER {
@@ -256,13 +258,33 @@ pub fn worksheet_xml(
             body.push_str(&crate::edit::dv::validations_xml(rules));
         } else if let (true, Some(list)) = (*name == "ignoredErrors", extra.ignored_errors) {
             body.push_str(&crate::error_check::ignored_errors_xml(list));
-        } else if let (true, Some(groups), None) =
-            (*name == "extLst", extra.sparklines, grouped.get(*name))
-        {
-            body.push_str(&with_sparklines(None, groups).unwrap_or_default());
+        } else if *name == "extLst" {
+            let carried = grouped.get(*name).and_then(|c| c.first());
+            let followed = carried.map(|chunk| {
+                let kept = if extra.shifts.is_empty() {
+                    chunk.clone()
+                } else {
+                    drop_empty_ext_validations(
+                        rewrite_carried_sqrefs(chunk, extra.shifts).unwrap_or_default(),
+                    )
+                };
+                rewrite_carried_formulas(&kept, &sheet.name, extra.formula_shifts)
+            });
+            let grown = match (&followed, ext_cf.as_deref().filter(|x| !x.is_empty())) {
+                (Some(list), Some(rules)) => list
+                    .rfind("</")
+                    .map(|at| format!("{}{rules}{}", &list[..at], &list[at..])),
+                (None, Some(rules)) => Some(format!("<extLst>{rules}</extLst>")),
+                (_, None) => followed,
+            };
+            let done = match extra.sparklines {
+                Some(groups) => with_sparklines(grown.as_deref(), groups),
+                None => grown,
+            };
+            body.push_str(&done.unwrap_or_default());
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
-                if final_names.contains(name) {
+                if *name == "conditionalFormatting" {
                     body.push_str(chunk);
                     continue;
                 }
@@ -272,28 +294,14 @@ pub fn worksheet_xml(
                     rewrite_carried_sqrefs(chunk, extra.shifts)
                 };
                 let Some(kept) = kept else { continue };
-                if !extra.formula_shifts.is_empty()
-                    && *name == "extLst"
-                    && (kept.contains("<xm:sqref></xm:sqref>") || kept.contains("<xm:sqref/>"))
-                {
-                    return Err(
-                        "An Insert / Delete Cells left an extension conditional format or validation with no cells; it cannot be saved."
-                            .into(),
-                    );
-                }
-                let follows = matches!(
-                    *name,
-                    "conditionalFormatting" | "dataValidations" | "extLst"
-                );
-                let kept = if extra.formula_shifts.is_empty() || !follows {
-                    kept
+                if *name == "dataValidations" && !extra.formula_shifts.is_empty() {
+                    body.push_str(&rewrite_carried_formulas(
+                        &kept,
+                        &sheet.name,
+                        extra.formula_shifts,
+                    ));
                 } else {
-                    rewrite_carried_formulas(&kept, &sheet.name, extra.formula_shifts)
-                };
-                let own = extra.sparklines.filter(|_| *name == "extLst");
-                match own.and_then(|groups| with_sparklines(Some(&kept), groups)) {
-                    Some(xml) => body.push_str(&xml),
-                    None => body.push_str(&kept),
+                    body.push_str(&kept);
                 }
             }
         }
@@ -313,6 +321,56 @@ pub fn worksheet_xml(
         &["x14ac", "xr", "xr2", "xr3"],
     );
     Ok(format!("{XML_HEADER}<worksheet{attrs}>{body}</worksheet>"))
+}
+
+/// Take the extension that holds the element `named` out of the carried `<extLst>`.
+fn drop_ext(grouped: &mut HashMap<String, Vec<String>>, named: &str) {
+    let Some(list) = grouped.get("extLst").and_then(|e| e.first()) else {
+        return;
+    };
+    match without_ext(list, named) {
+        Some(kept) => grouped.insert("extLst".to_owned(), vec![kept]),
+        None => grouped.remove("extLst"),
+    };
+}
+
+/// `ext_lst` without the validations whose cells were all deleted (Excel rejects an empty `xm:sqref`), the list's
+/// `count` put right, and without the list when it is left empty.
+fn drop_empty_ext_validations(ext_lst: String) -> String {
+    const OPEN: &str = "<x14:dataValidation ";
+    const CLOSE: &str = "</x14:dataValidation>";
+    let empty = |x: &str| x.contains("<xm:sqref></xm:sqref>") || x.contains("<xm:sqref/>");
+    if !empty(&ext_lst) || !ext_lst.contains(OPEN) {
+        return ext_lst;
+    }
+    let mut out = String::with_capacity(ext_lst.len());
+    let mut rest = ext_lst.as_str();
+    let mut left = 0usize;
+    while let Some(at) = rest.find(OPEN) {
+        out.push_str(&rest[..at]);
+        let Some(end) = rest[at..].find(CLOSE).map(|e| at + e + CLOSE.len()) else {
+            break;
+        };
+        if !empty(&rest[at..end]) {
+            out.push_str(&rest[at..end]);
+            left += 1;
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    if left == 0 {
+        return without_ext(&out, "dataValidations").unwrap_or_default();
+    }
+    const LIST: &str = "<x14:dataValidations";
+    if let Some(at) = out.find(LIST) {
+        let open_end = out[at..].find('>').map_or(out.len(), |e| at + e);
+        if let Some(value) = out[at..open_end].find(" count=\"").map(|c| at + c + 8) {
+            if let Some(len) = out[value..].find('"') {
+                out.replace_range(value..value + len, &left.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// `sheetPr` with its `tabColor` replaced (or dropped for `None`); other children stay as carried.

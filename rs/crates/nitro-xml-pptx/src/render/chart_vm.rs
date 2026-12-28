@@ -732,6 +732,8 @@ pub fn render(
     }
     if is_line
         && (space.style.is_some()
+            // Points on the plot's edges (`c:crossBetween="midCat"`) are the shared painter's.
+            || val_ax.cross_between.as_deref() == Some("midCat")
             || [cat_ax, val_ax].iter().any(|a| {
                 a.major_tick_mark.as_deref().is_some_and(|m| m != "none")
             })

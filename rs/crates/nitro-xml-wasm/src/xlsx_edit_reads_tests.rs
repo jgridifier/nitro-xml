@@ -629,3 +629,39 @@ fn catches_a_command_that_opens_another_sheet_leaving_the_old_selection() {
     h.shell_action("cmd", "edit.undo").expect("undo");
     assert_eq!(told(&mut h), ("B3".to_owned(), "B3".to_owned()));
 }
+
+#[test]
+fn catches_a_late_web_font_not_telling_the_page_to_paint_the_rows_it_changes() {
+    // Catches: #1316, the table of a web font that loaded after a row was AutoFit reaching the engine but not the rows
+    // on screen, or the page not being told to paint them again; and a paint asked for when no row changes.
+    let mut h = editable();
+    let table = |px: f64| {
+        let adv = vec![px.to_string(); 95].join(",");
+        format!(r#"{{"sizes":[{{"px":16,"regular":[{adv}],"bold":[{adv}]}}]}}"#)
+    };
+    let sent = |h: &mut Handle, px: f64| {
+        h.shell_action("host-font-advances", &table(px))
+            .expect("advances")
+    };
+    assert_eq!(sent(&mut h, 5.0), "{}");
+    edit(
+        &mut h,
+        r#"{"command":"setCellInput","sheet":0,"row":2,"col":0,"text":"alpha beta gamma delta epsilon zeta"}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"formatCells","sheet":0,"range":"A3","patch":{"alignment":{"wrapText":true}}}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"autoFitRowHeight","sheet":0,"rows":[2]}"#,
+    );
+    let height = |h: &Handle| {
+        let sheet = h.xlsx.as_ref().expect("xlsx").sheet_ref(0).expect("sheet");
+        nitro_xml_xlsx::view::metrics::create_grid_metrics(sheet, Default::default()).row_height(2)
+    };
+    let before = height(&h);
+    assert_eq!(sent(&mut h, 11.0), r#"{"refit":true}"#);
+    assert!(height(&h) > before, "{} {before}", height(&h));
+    assert_eq!(sent(&mut h, 11.0), "{}");
+}

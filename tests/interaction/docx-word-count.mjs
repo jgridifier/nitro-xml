@@ -133,7 +133,8 @@ async function run(page, base) {
 	assert(target, 'could not find the "This sample document" line');
 	await page.mouse.click(target.x, target.y);
 	await page.keyboard.press('End');
-	await page.keyboard.type(' one two three');
+	// End is after the space the line wraps at (#1044), so the last word needs one of its own before the next line's.
+	await page.keyboard.type('one two three ');
 	const waitText = async (want, ms = 10_000) => {
 		const end = Date.now() + ms;
 		let t = '';

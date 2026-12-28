@@ -113,8 +113,8 @@ fn xlsx_combo_chart_is_drawn_whole_and_raises_no_notice() {
 }
 
 #[test]
-fn docx_combo_chart_names_the_dropped_line_group() {
-    // Catches: the line half of a bar+line combo vanishing from Print Layout with no notice.
+fn docx_combo_chart_is_drawn_whole_and_raises_no_notice() {
+    // Catches: a notice that the line half of a bar+line combo is left out of the page, now that it is drawn (#1109).
     let src = "fixtures/real/docx/poi-61745.docx";
     let bytes = fixture(src);
     let single = chart_notices(bytes.clone(), "x.docx");
@@ -122,11 +122,7 @@ fn docx_combo_chart_names_the_dropped_line_group() {
     let once = swap_part(&bytes, "word/charts/chart1.xml", &combo_chart());
     let combo = swap_part(&once, "word/charts/chart2.xml", &combo_chart());
     let notices = chart_notices(combo, "x.docx");
-    assert!(!notices.is_empty(), "no notice for the combo chart");
-    assert!(
-        notices.iter().all(|n| n.contains("lineChart")),
-        "{notices:?}"
-    );
+    assert!(notices.is_empty(), "{notices:?}");
 }
 
 #[test]

@@ -1011,6 +1011,7 @@ mod tests {
             tables: Vec::new(),
             data_tables: Vec::new(),
             dimension: None,
+            fitted: Default::default(),
             ignored_errors: Vec::new(),
             page_layout: Default::default(),
         }
@@ -1082,6 +1083,7 @@ mod tests {
             tables: Vec::new(),
             data_tables: Vec::new(),
             dimension: None,
+            fitted: Default::default(),
             ignored_errors: Vec::new(),
             page_layout: Default::default(),
         };

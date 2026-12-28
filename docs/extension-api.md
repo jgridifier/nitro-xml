@@ -123,7 +123,7 @@ All bubble and are composed; `detail` is typed in `NitroElementEventMap` and in 
 | (load) | `nitro-load`, `nitro-loadstart`, `nitro-progress` | see the loader README | load lifecycle |
 | selectionchange | `nitro-selectionchange` | `NitroSelectionChangeDetail` | the selection settled on something new (120 ms after the last pointer or key event). Coarse: xlsx `range`/`ranges`, docx `caret`/`text`, pptx `shapeCount`/`text`. Call `getSelection()` for the full snapshot |
 | contentchange | `nitro-edit` | `NitroEditEvent`: `{ format, kind, target, cause, seq }` | an edit burst finished; says where it landed (sheet and range, paragraph range, slide and shape), never the content. `nitro-change` `{ dirty }` says whether the document is unsaved |
-| save | `nitro-save` | `Uint8Array` | `save()` produced bytes |
+| save | `nitro-save` | `Uint8Array` | Save, Ctrl+S, `download()` or `saveVersion()` produced bytes; a plain `save()` returns them to its caller and fires nothing |
 | error | `nitro-error` (load) and `error` (everything) | `{ code, message }` / `NitroError` | open, paint, save and extension-callback failures |
 | commandexecuted | `nitro-commandexecuted` | `{ id, format, custom, ok }` | after any command ran, from the ribbon, a shortcut, a menu or `executeCommand` |
 | (before) | `nitro-command` | `{ id, format }`, cancelable | before any command; `preventDefault()` stops it |

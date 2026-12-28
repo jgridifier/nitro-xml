@@ -42,7 +42,7 @@ export type NitroCommentChangeDetail = import("nitro-xml/loader").NitroCommentCh
 export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 
 export type NitroViewerHandle = {
-  element: HTMLElement | null;
+  element: import("nitro-xml/loader").NitroViewerElement | null;
   save: () => Promise<Uint8Array>;
   applyEdit: (spec: string | object) => Promise<string>;
   getSelection: () => Promise<Sel | null>;
@@ -378,7 +378,7 @@ export const NitroViewer = defineComponent({
 
     const handle: Omit<NitroViewerHandle, "executeCommand" | "queryCommandState" | "openPane" | "closePane"> = {
       get element() {
-        return el;
+        return el as HTMLElement | null as import("nitro-xml/loader").NitroViewerElement | null;
       },
       save: () => live().save(),
       applyEdit: async (spec) => {

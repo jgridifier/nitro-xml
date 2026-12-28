@@ -9,6 +9,7 @@ pub mod borders;
 pub mod carried;
 pub mod cells;
 pub mod cf_commands;
+pub(crate) mod cf_journal;
 pub mod chart;
 pub mod chart_refs;
 pub mod data_tools;

@@ -210,7 +210,7 @@ impl ParaSpace {
     }
 }
 
-/// A DrawingML element (`a:` namespace, no namespaced attributes) held as data, so Format Painter can carry a colour
+/// A DrawingML element (`a:` namespace) held as data, an attribute of another namespace as `{uri}name`, so Format Painter can carry a colour
 /// with its modifiers, an underline line, an effect list or a spacing without the editor model naming every child.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct XmlSnap {
@@ -222,16 +222,26 @@ pub struct XmlSnap {
 }
 
 impl XmlSnap {
-    /// `None` when the element or a descendant is outside the `a:` namespace, has a namespaced attribute (a picture
-    /// relationship) or holds text: the element is never half-copied.
+    /// `None` when the element or a descendant is outside the `a:` namespace, names a relationship of its slide (a
+    /// picture) or holds text: the element is never half-copied.
     pub fn from_element(el: &Element) -> Option<Self> {
-        if el.ns.as_deref() != Some(ns::A) || el.attrs.iter().any(|a| a.ns.is_some()) {
+        Self::read(el, false)
+    }
+
+    /// The same, relationships included: it can only be written back to the slide it was read from.
+    pub fn from_element_of_slide(el: &Element) -> Option<Self> {
+        Self::read(el, true)
+    }
+
+    fn read(el: &Element, rels: bool) -> Option<Self> {
+        let names_rel = |a: &Attr| a.ns.as_deref() == Some(ns::R);
+        if el.ns.as_deref() != Some(ns::A) || (!rels && el.attrs.iter().any(names_rel)) {
             return None;
         }
         let mut children = Vec::new();
         for child in &el.children {
             match child {
-                Node::Element(c) => children.push(Self::from_element(c)?),
+                Node::Element(c) => children.push(Self::read(c, rels)?),
                 Node::Text(t) if t.trim().is_empty() => {}
                 Node::Text(_) => return None,
             }
@@ -241,7 +251,13 @@ impl XmlSnap {
             attrs: el
                 .attrs
                 .iter()
-                .map(|a| (a.local.clone(), a.value.clone()))
+                .map(|a| {
+                    let name = match a.ns.as_deref() {
+                        Some(uri) => format!("{{{uri}}}{}", a.local),
+                        None => a.local.clone(),
+                    };
+                    (name, a.value.clone())
+                })
                 .collect(),
             children,
         })
@@ -254,10 +270,13 @@ impl XmlSnap {
             attrs: self
                 .attrs
                 .iter()
-                .map(|(name, value)| Attr {
-                    ns: None,
-                    local: name.clone(),
-                    value: value.clone(),
+                .map(|(name, value)| {
+                    let (ns, local) = split_name(name);
+                    Attr {
+                        ns: ns.map(Into::into),
+                        local: local.to_owned(),
+                        value: value.clone(),
+                    }
                 })
                 .collect(),
             children: self
@@ -271,10 +290,25 @@ impl XmlSnap {
     /// Whether every element and attribute name is a plain XML name, so a host's clip cannot write markup of its own.
     pub fn has_plain_names(&self) -> bool {
         let plain = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric());
+        let uri = |u: &str| {
+            !u.is_empty()
+                && u.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-' | '_'))
+        };
         plain(&self.name)
-            && self.attrs.iter().all(|(k, _)| plain(k))
+            && self.attrs.iter().all(|(k, _)| {
+                let (ns, local) = split_name(k);
+                plain(local) && ns.is_none_or(uri)
+            })
             && self.children.iter().all(Self::has_plain_names)
     }
+}
+
+/// The namespace and local name of an [`XmlSnap`] attribute (`{uri}name`, or a plain name).
+fn split_name(name: &str) -> (Option<&str>, &str) {
+    name.strip_prefix('{')
+        .and_then(|rest| rest.split_once('}'))
+        .map_or((None, name), |(uri, local)| (Some(uri), local))
 }
 
 /// Character properties of a run the editor model has no field of its own for, as authored in `a:rPr`.
@@ -304,6 +338,9 @@ pub struct RunExt {
     /// `a:rPr/a:effectLst` (text shadow, glow, reflection).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<XmlSnap>,
+    /// `a:rPr/a:ln`, the outline drawn around the letters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<XmlSnap>,
 }
 
 impl RunExt {
@@ -345,6 +382,9 @@ pub struct ParaExt {
     /// `a:pPr/a:buFont` or `a:buFontTx`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bullet_font: Option<XmlSnap>,
+    /// `a:pPr/a:buBlip`: a picture as the bullet. Its relationship is the slide's, so it is painted on that slide only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bullet_picture: Option<XmlSnap>,
 }
 
 impl ParaExt {
@@ -356,26 +396,37 @@ impl ParaExt {
 /// A shape's own `a:spPr/a:effectLst` (shadow, glow, soft edge, reflection).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub enum EffectsSnap {
-    /// It has none of its own: the theme style's show.
+    /// It has none of its own and names none of the theme's.
     #[default]
     Absent,
     Set(XmlSnap),
+    /// It has none of its own: the theme effects its `p:style/a:effectRef` names show.
+    Theme(XmlSnap),
     /// It refers to a picture, which is not copied.
     Unsupported,
 }
 
+fn child_of<'a>(el: &'a Element, uri: &str, local: &str) -> Option<&'a Element> {
+    el.children.iter().find_map(|n| match n {
+        Node::Element(e) if e.ns.as_deref() == Some(uri) && e.local == local => Some(e),
+        _ => None,
+    })
+}
+
 impl EffectsSnap {
-    pub fn of_sp_pr(sp_pr: Option<&Element>) -> Self {
-        let list = sp_pr.and_then(|p| {
-            p.children.iter().find_map(|n| match n {
-                Node::Element(e) if e.ns.as_deref() == Some(ns::A) && e.local == "effectLst" => {
-                    Some(e)
-                }
-                _ => None,
-            })
-        });
+    /// The effects of a `p:sp` or `p:cxnSp`, given its `p:spPr`.
+    pub fn of_shape(shape: &Element, sp_pr: Option<&Element>) -> Self {
+        let list = sp_pr.and_then(|p| child_of(p, ns::A, "effectLst"));
         match list {
-            None => Self::Absent,
+            None => child_of(shape, ns::P, "style")
+                .and_then(|s| child_of(s, ns::A, "effectRef"))
+                .filter(|r| {
+                    !r.attrs
+                        .iter()
+                        .any(|a| a.local == "idx" && a.value.trim() == "0")
+                })
+                .and_then(XmlSnap::from_element)
+                .map_or(Self::Absent, Self::Theme),
             Some(e) => XmlSnap::from_element(e).map_or(Self::Unsupported, Self::Set),
         }
     }

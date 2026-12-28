@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
-// Find and Replace for editable Excel and PowerPoint (lazy: off the eager budget). Ctrl+F opens the dialog on its
-// Find tab, Ctrl+H on its Replace tab, and the ribbon's Find button opens it too. The dialog only asks questions and
-// shows answers: every scan and every write runs in the engine (`fr-xlsx-*` / `fr-pptx-*` shell ops), so a
+// Find and Replace for editable Excel, PowerPoint and Word (lazy: off the eager budget). Ctrl+F opens the dialog on its
+// Find tab, Ctrl+H on its Replace tab, and the ribbon's Find button opens it too. Word's Ctrl+F stays the Navigation
+// pane (or the find bar without the ribbon); its Replace button and Ctrl+H open this. The dialog only asks questions and
+// shows answers: every scan and every write runs in the engine (`fr-xlsx-*` / `fr-pptx-*` / `fr-docx-*` shell ops), so a
 // 100k-cell sheet never touches the DOM, and Replace All is one undo step. Read-only documents and `mode="view"`
 // keep the find bar (lazy/view/find.js, the Rust bar); this file is not attached to them.
 //   xlsx: Within (sheet / workbook), Search (rows / columns), Look in (formulas / values), Match case,
 //         Match entire cell contents; Find Next, Find All (a list; click a row to go there), Replace, Replace All.
 //   pptx: Match case, Find whole words only; Find Next selects the slide, the shape and the text range;
 //         Replace and Replace All keep the formatting of the replaced text's first run.
+//   docx: the same two options, over the body and its tables; Find Next starts at the caret, and with Track Changes on a
+//         replacement is a tracked deletion and insertion.
 
 const STYLE = `
 .nx-fr{position:absolute;top:8px;right:24px;z-index:50;box-sizing:border-box;width:min(440px,calc(100% - 32px));max-height:calc(100% - 16px);overflow:auto;background:var(--nx-surface-3,var(--bg,var(--nx-bg,#fff)));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,var(--nx-radius-lg,6px));box-shadow:var(--sh4,var(--nx-elev-4,0 8px 24px rgba(0,0,0,.28)));font:var(--t-md,var(--nx-text-md,13px))/1.4 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
@@ -47,18 +50,18 @@ const XLSX_OPTS = `
 <span></span>
 <label><input type="checkbox" data-k="matchCase" data-testid="fr-match-case">Match case</label>
 <label><input type="checkbox" data-k="matchEntire" data-testid="fr-match-entire">Match entire cell contents</label>`;
-const PPTX_OPTS = `
+const TEXT_OPTS = `
 <label><input type="checkbox" data-k="matchCase" data-testid="fr-match-case">Match case</label>
 <label><input type="checkbox" data-k="wholeWord" data-testid="fr-whole-word">Find whole words only</label>`;
 const btn = (act, label, extra = "") => `<button type="button" data-act="${act}" data-testid="fr-${act}"${extra}>${label}</button>`;
 const XLSX_BTNS = btn("replaceAll", "Replace All", " data-r") + btn("replace", "Replace", " data-r") + btn("findAll", "Find All") + btn("findNext", "Find Next", " data-primary") + btn("close", "Close");
-const PPTX_BTNS = btn("replaceAll", "Replace All", " data-r") + btn("replace", "Replace", " data-r") + btn("findNext", "Find Next", " data-primary") + btn("close", "Close");
+const TEXT_BTNS = btn("replaceAll", "Replace All", " data-r") + btn("replace", "Replace", " data-r") + btn("findNext", "Find Next", " data-primary") + btn("close", "Close");
 
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const cpLen = (s) => [...s].length;
 
 export function attach(el) {
-  const fmt = el.localName === "nitro-xlsx" ? "xlsx" : el.localName === "nitro-pptx" ? "pptx" : null;
+  const fmt = el.localName === "nitro-xlsx" ? "xlsx" : el.localName === "nitro-pptx" ? "pptx" : el.localName === "nitro-docx" ? "docx" : null;
   const sr = el.shadowRoot;
   if (!fmt || !sr || el._nxFr) return;
   el._nxFr = 1;
@@ -92,8 +95,8 @@ export function attach(el) {
   const run = async (op, args) => (await inner(op, JSON.stringify(args))).fr;
 
   const xlsxSpec = () => ({ query: o.find, scope: o.within, lookIn: o.lookIn, order: o.order, matchCase: o.matchCase, matchEntire: o.matchEntire });
-  const pptxSpec = () => ({ query: o.find, matchCase: o.matchCase, wholeWord: o.wholeWord });
-  const spec = fmt === "xlsx" ? xlsxSpec : pptxSpec;
+  const textSpec = () => ({ query: o.find, matchCase: o.matchCase, wholeWord: o.wholeWord });
+  const spec = fmt === "xlsx" ? xlsxSpec : textSpec;
 
   const noMatch = () => status("We couldn't find what you were looking for.", 0);
   /** The index of the sheet / slide the document is showing now. */
@@ -197,7 +200,7 @@ export function attach(el) {
   };
   const pptxStep = async (dir, from) => {
     await flushNotes();
-    const r = await ask("fr-pptx-find", pptxSpec());
+    const r = await ask("fr-pptx-find", textSpec());
     if (!r.total) {
       cur = null;
       return noMatch();
@@ -213,7 +216,7 @@ export function attach(el) {
     if (!cur) return pptxStep(1);
     const done = cur;
     await flushNotes();
-    const r = await run("fr-pptx-replace", { ...pptxSpec(), replacement: o.replace, target: { slide: done.slide, shape: done.shape, start: done.start } });
+    const r = await run("fr-pptx-replace", { ...textSpec(), replacement: o.replace, target: { slide: done.slide, shape: done.shape, start: done.start } });
     if (done.notes && el._nxNotesPane) await el._nxNotesPane.refresh();
     if (!r.replacements) return pptxStep(1);
     // Continue after the text just written, so a replacement that contains the query is not found again.
@@ -223,20 +226,65 @@ export function attach(el) {
   };
   const pptxReplaceAll = async () => {
     await flushNotes();
-    const r = await run("fr-pptx-replace", { ...pptxSpec(), replacement: o.replace, target: null });
+    const r = await run("fr-pptx-replace", { ...textSpec(), replacement: o.replace, target: null });
     if (el._nxNotesPane) await el._nxNotesPane.refresh();
     cur = null;
     if (!r.replacements) return status("We couldn't find anything to replace.", 0);
     status(`All done. We made ${plural(r.replacements, "replacement")}.`, r.replacements);
   };
 
-  const ACTIONS = {
-    findNext: () => (fmt === "xlsx" ? xlsxStep("next") : pptxStep(1)),
-    findPrev: () => (fmt === "xlsx" ? xlsxStep("prev") : pptxStep(-1)),
-    findAll: xlsxAll,
-    replace: () => (fmt === "xlsx" ? xlsxReplaceOne() : pptxReplaceOne()),
-    replaceAll: () => (fmt === "xlsx" ? xlsxReplaceAll() : pptxReplaceAll()),
+  // ---- docx ----
+  const sameHit = (a, b) => !!a && !!b && a.block === b.block && a.start === b.start;
+  /** The matches, and the one the last Find Next selected if it still is (the caret is right after it). */
+  const docxFind = async () => {
+    const r = await ask("fr-docx-find", textSpec());
+    const at = r.here == null ? null : r.hits[r.here];
+    return { ...r, here: sameHit(cur, at) ? at : null };
   };
+  const docxStep = async (dir) => {
+    const r = await docxFind();
+    if (!r.total) {
+      cur = null;
+      return noMatch();
+    }
+    cur = r.hits[(dir > 0 ? r.next : r.next - (r.here ? 2 : 1) + 2 * r.total) % r.total];
+    if (!el._nxSelectRange) throw new Error("Selecting found text needs the text editor, which is not attached.");
+    if (!(await el._nxSelectRange(cur.bid, cur.from, cur.to, cur.chars))) throw new Error("The page holding the match is not drawn yet.");
+    status(`${plural(r.total, "match", "matches")} found`, r.total);
+  };
+  const docxReplace = async (target) => {
+    const r = await inner("fr-docx-replace", JSON.stringify({ ...textSpec(), replacement: o.replace, target }));
+    cur = null;
+    if (r.fr.replacements && el._nxAfterPaste) el._nxAfterPaste(r.k);
+    await el._d.tick(); // the new text is painted before the next match is selected in it
+    return r.fr;
+  };
+  const kept = (n) => (n ? ` ${plural(n, "match", "matches")} could not be changed here: accept or reject the tracked changes around ${n === 1 ? "it" : "them"} first.` : "");
+  const docxReplaceOne = async () => {
+    // Like Word: replace the match that is selected, then move on; with none selected, find the next one.
+    const { here } = await docxFind();
+    if (!here) return docxStep(1);
+    const r = await docxReplace({ block: here.block, start: here.start });
+    await docxStep(1);
+    status(r.replacements ? `Replaced 1 occurrence. ${q(".nx-fr-status").textContent}` : kept(r.refused).trim(), r.replacements);
+  };
+  const docxReplaceAll = async () => {
+    const r = await docxReplace(null);
+    if (!r.replacements && !r.refused) return status("We couldn't find anything to replace.", 0);
+    status(`All done. We made ${plural(r.replacements, "replacement")}.${kept(r.refused)}`, r.replacements);
+  };
+
+  const ACTIONS = {
+    xlsx: {
+      findNext: () => xlsxStep("next"),
+      findPrev: () => xlsxStep("prev"),
+      findAll: xlsxAll,
+      replace: xlsxReplaceOne,
+      replaceAll: xlsxReplaceAll,
+    },
+    pptx: { findNext: () => pptxStep(1), findPrev: () => pptxStep(-1), replace: pptxReplaceOne, replaceAll: pptxReplaceAll },
+    docx: { findNext: () => docxStep(1), findPrev: () => docxStep(-1), replace: docxReplaceOne, replaceAll: docxReplaceAll },
+  }[fmt];
 
   function build() {
     const v = sr.querySelector(".v");
@@ -258,8 +306,8 @@ export function attach(el) {
       `<div class="nx-fr-tabs" role="tablist"><button type="button" role="tab" data-tab="find" data-testid="fr-tab-find">Find</button><button type="button" role="tab" data-tab="replace" data-testid="fr-tab-replace">Replace</button><button type="button" class="nx-fr-x" data-act="close" aria-label="Close" data-testid="fr-x">×</button></div>` +
       `<div class="nx-fr-body"><label class="nx-fr-f">Find what:<input type="text" data-k="find" data-testid="fr-find-what" autocomplete="off" spellcheck="false"></label>` +
       `<label class="nx-fr-f" data-r>Replace with:<input type="text" data-k="replace" data-testid="fr-replace-with" autocomplete="off" spellcheck="false"></label>` +
-      `<div class="nx-fr-opts">${fmt === "xlsx" ? XLSX_OPTS : PPTX_OPTS}</div>` +
-      `<div class="nx-fr-btns">${fmt === "xlsx" ? XLSX_BTNS : PPTX_BTNS}</div>` +
+      `<div class="nx-fr-opts">${fmt === "xlsx" ? XLSX_OPTS : TEXT_OPTS}</div>` +
+      `<div class="nx-fr-btns">${fmt === "xlsx" ? XLSX_BTNS : TEXT_BTNS}</div>` +
       `<div class="nx-fr-status" role="status" aria-live="polite" data-testid="fr-status"></div><div class="nx-fr-list" hidden></div></div>`;
     for (const f of panel.querySelectorAll("[data-k]")) {
       const k = f.dataset.k;
@@ -281,6 +329,12 @@ export function attach(el) {
     });
     panel.addEventListener("keydown", (e) => {
       e.stopPropagation();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+        // Save works from the dialog too, as in Office.
+        e.preventDefault();
+        void queue(() => el.shellAction("cmd", "file.save"));
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -354,7 +408,7 @@ export function attach(el) {
     (e) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
-      if (k !== "f" && k !== "h") return;
+      if (k !== "h" && (k !== "f" || fmt === "docx")) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       open(k === "f" ? "find" : "replace");
@@ -364,7 +418,7 @@ export function attach(el) {
 
   // The ribbon's Find button (`find-open` with `dialog`) opens this dialog, not the Rust find bar. In a presentation every
   // way into Find is this dialog (one find UI, one query); the workbook's ribbon search box still uses the bar.
-  el.shellAction = async (op, arg = "") => {
+  if (fmt !== "docx") el.shellAction = async (op, arg = "") => {
     if (op === "find-close" && panel && !panel.hidden) {
       close();
       return inner("ui");

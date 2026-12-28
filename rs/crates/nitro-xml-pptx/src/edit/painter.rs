@@ -14,16 +14,20 @@
 //!   run in it, and the paragraph format of every paragraph it covers: what the source paragraph does not state itself
 //!   is cleared, so the target inherits it. Painting onto part of a paragraph (a word, a
 //!   selection) replaces the character format of those characters only. `lang`, spelling flags and hyperlinks stay
-//!   on the target: they are the text's, not its look. A table cell takes the properties its editor model holds
-//!   (character basics, alignment, line spacing, list).
+//!   on the target: they are the text's, not its look.
+//! * **A table cell** copies its fill, edges and margins too, unless only part of its text is selected; they go onto the
+//!   whole of the painted cell. A shape or text outside a table takes the text formats of such a copy.
 //!
 //! Fill and outline kinds the editor cannot write (gradient, picture, translucent colours) are
 //! [`FillFormat::Keep`] and an absent outline colour: the target keeps its own, by design, not by omission.
 //! Malformed input is refused with a stable `painter_*` code and changes nothing.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
+use nitro_xml_opc::xml::{ns, Element};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::inheritance::child_local;
 use crate::slide::DumpElement;
 
 use super::cell_format::{
@@ -35,6 +39,7 @@ use super::range::{isolate_range, text_len, width};
 use super::shapes::{
     host_mut, BulletInfoSnap, EffectsSnap, ParaExt, ParaSpace, RunExt, TextSegmentSnap, XmlSnap,
 };
+use super::table::{CellLook, CELL_LOOK_PARTS};
 use super::text::{
     drop_own_bullet, has_text_properties, is_content_segment, paragraph_ranges,
     renumber_list_markers, set_element_bullets, set_marker_look, set_paragraph_level, MAX_LEVEL,
@@ -145,7 +150,8 @@ pub struct RunFormat {
 
 /// Paragraph format of one paragraph. A field the source does not author is `None`: it is the list style's, which the
 /// target's own style already supplies.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ParaFormat {
     /// `left`, `center`, `right`, `justify`, ...
     pub align: Option<String>,
@@ -174,6 +180,10 @@ pub struct ParaFormat {
     pub bullet_color: Option<XmlSnap>,
     pub bullet_size: Option<XmlSnap>,
     pub bullet_font: Option<XmlSnap>,
+    /// `a:buBlip`: a picture as the bullet, and the slide part whose relationship it names. On another slide the target
+    /// takes a plain bullet instead.
+    pub bullet_picture: Option<XmlSnap>,
+    pub picture_slide: Option<String>,
 }
 
 // One clip is held per viewer, so the size of a variant costs nothing worth an indirection.
@@ -192,6 +202,8 @@ pub enum FormatClip {
     Text {
         run: RunFormat,
         para: Option<ParaFormat>,
+        /// Copied from a table cell: its fill, edges and margins.
+        cell: Option<CellLook>,
     },
 }
 
@@ -319,6 +331,8 @@ fn para_of_segments(segments: &[TextSegmentSnap], paragraph: usize) -> Option<Pa
         bullet_color: ext.bullet_color.clone(),
         bullet_size: ext.bullet_size.clone(),
         bullet_font: ext.bullet_font.clone(),
+        bullet_picture: ext.bullet_picture.clone(),
+        picture_slide: None,
     })
 }
 
@@ -419,8 +433,12 @@ pub fn capture(el: &DumpElement, scope: CaptureScope) -> Result<FormatClip, Edit
                     None => (None, None),
                 },
             };
-            run.map(|run| FormatClip::Text { run, para })
-                .ok_or_else(no_text)
+            run.map(|run| FormatClip::Text {
+                run,
+                para,
+                cell: None,
+            })
+            .ok_or_else(no_text)
         }
         CaptureScope::Shape => {
             let fill = match el.fill_mode.as_deref() {
@@ -469,55 +487,42 @@ pub fn capture(el: &DumpElement, scope: CaptureScope) -> Result<FormatClip, Edit
     }
 }
 
-/// Snapshot the text at `range` of one table cell (code points of the cell's own text).
-pub fn capture_cell(
-    table: &EditableElement,
-    (row, col): (u32, u32),
-    range: Option<(usize, usize)>,
-) -> Result<FormatClip, EditError> {
-    let cell = super::cell_format::cell_ref(table, row, col).ok_or_else(|| {
-        refuse(
-            "painter_no_selection",
-            format!("The table has no cell at row {row}, column {col}."),
-        )
-    })?;
-    let total = cell_text_len(cell);
+/// Snapshot the text at `range` of one table cell (code points of the cell's own text) and, unless only part of the text
+/// is selected, its fill, edges and margins. `tc` is the cell's `a:tc` as the slide has it now.
+pub fn capture_cell(tc: &Element, range: Option<(usize, usize)>) -> Result<FormatClip, EditError> {
+    let text = child_local(tc, "txBody", ns::A).map(super::text::parse_editor_text);
+    let segments = text.map_or_else(Vec::new, |t| t.segments);
+    let total: usize = segments.iter().map(width).sum();
     let (from, to) = range.unwrap_or((0, total));
     if from > to || to > total {
         return Err(bad(format!(
             "text range {from}..{to} is outside the cell's {total} code points"
         )));
     }
-    if cell.text.chars().all(|c| c == '\n') {
-        return Err(no_text());
-    }
-    let seg = super::cell_format::style_at(cell, from);
-    let spans = cell_spans(&cell.text);
-    let para = if from < to {
-        spans
+    let cell = (from == to || (from, to) == (0, total)).then(|| CellLook::of_cell(tc));
+    // An empty cell has no run: what text typed into it would look like is its paragraph end's.
+    let end = child_local(tc, "txBody", ns::A)
+        .and_then(|b| child_local(b, "p", ns::A))
+        .and_then(|p| child_local(p, "endParaRPr", ns::A));
+    let run = match run_at(&segments, (from, to)) {
+        Some((_, seg)) => run_of_segment(seg),
+        None if segments.iter().all(|s| s.text.is_empty()) => {
+            run_of_segment(&end.map_or_else(TextSegmentSnap::default, super::text::end_segment))
+        }
+        None => return Err(no_text()),
+    };
+    // A cell copied with only a caret in it copies the paragraph the caret is in as well: the whole cell is the source.
+    let paragraph = if from == to {
+        paragraph_spans(&segments)
             .iter()
-            .position(|(s, e)| from <= *s && *e <= to && s < e)
+            .position(|(start, end)| *start <= from && from <= *end)
     } else {
-        None
-    }
-    .and_then(|p| {
-        let f = cell.paragraph_formats.get(p)?;
-        let bullet = match f.kind() {
-            ListKind::None => None,
-            ListKind::Bullet => Some("bullet".to_owned()),
-            ListKind::Numbered => Some("numbered".to_owned()),
-        };
-        let para = ParaFormat {
-            align: f.align.clone(),
-            line_spacing_pct: f.line_spacing_pct,
-            bullet,
-            ..ParaFormat::default()
-        };
-        (para != ParaFormat::default()).then_some(para)
-    });
+        whole_paragraph_at(&segments, (from, to))
+    };
     Ok(FormatClip::Text {
-        run: run_of_segment(&seg),
-        para,
+        run,
+        para: paragraph.and_then(|p| para_of_segments(&segments, p)),
+        cell,
     })
 }
 
@@ -553,6 +558,7 @@ fn para_json(para: &Option<ParaFormat>) -> Value {
             "lineExact": p.line_exact, "firstLine": p.first_line, "bulletChar": p.bullet_char,
             "bulletNumber": p.bullet_number, "bulletColor": p.bullet_color,
             "bulletSize": p.bullet_size, "bulletFont": p.bullet_font,
+            "bulletPicture": p.bullet_picture, "pictureSlide": p.picture_slide,
         }),
     }
 }
@@ -570,9 +576,9 @@ fn end_json(end: &LineEnd) -> Value {
 impl FormatClip {
     pub fn to_json(&self) -> Value {
         match self {
-            Self::Text { run, para } => {
-                json!({ "kind": "text", "run": run_json(run), "para": para_json(para) })
-            }
+            Self::Text { run, para, cell } => json!({
+                "kind": "text", "run": run_json(run), "para": para_json(para), "cell": cell,
+            }),
             Self::Shape {
                 fill,
                 line,
@@ -605,6 +611,7 @@ impl FormatClip {
             "text" => Ok(Self::Text {
                 run: run_from(field(v, "run")?)?,
                 para: para_from(field(v, "para")?)?,
+                cell: cell_from(v)?,
             }),
             "shape" => {
                 let fill = field(v, "fill")?;
@@ -726,14 +733,35 @@ fn run_from(v: &Value) -> Result<RunFormat, EditError> {
     })
 }
 
+fn cell_from(v: &Value) -> Result<Option<CellLook>, EditError> {
+    let Some(value) = v.get("cell").filter(|c| !c.is_null()) else {
+        return Ok(None);
+    };
+    let look: CellLook = serde_json::from_value(value.clone())
+        .map_err(|e| bad(format!("`cell` is not a cell's look: {e}")))?;
+    for part in &look.parts {
+        check_xml("cell", part, CELL_LOOK_PARTS)?;
+    }
+    if look
+        .margins
+        .iter()
+        .any(|(name, _)| !matches!(name.as_str(), "marL" | "marR" | "marT" | "marB"))
+    {
+        return Err(bad("`cell.margins` names a margin a cell does not have"));
+    }
+    Ok(Some(look))
+}
+
 fn effects_from(v: &Value) -> Result<EffectsSnap, EditError> {
     let Some(value) = v.get("effects") else {
         return Ok(EffectsSnap::Unsupported);
     };
     let effects: EffectsSnap = serde_json::from_value(value.clone())
         .map_err(|e| bad(format!("`effects` is not an effect list: {e}")))?;
-    if let EffectsSnap::Set(list) = &effects {
-        check_xml("effects", list, &["effectLst"])?;
+    match &effects {
+        EffectsSnap::Set(list) => check_xml("effects", list, &["effectLst"])?,
+        EffectsSnap::Theme(reference) => check_xml("effects", reference, &["effectRef"])?,
+        EffectsSnap::Absent | EffectsSnap::Unsupported => {}
     }
     Ok(effects)
 }
@@ -780,6 +808,7 @@ fn run_ext_from(v: &Value) -> Result<RunExt, EditError> {
         ("ext.underline_color", &ext.underline_color, COLOURS),
         ("ext.fill", &ext.fill, COLOURS),
         ("ext.effects", &ext.effects, &["effectLst"][..]),
+        ("ext.outline", &ext.outline, &["ln"][..]),
     ] {
         if let Some(xml) = xml {
             check_xml(what, xml, names)?;
@@ -883,6 +912,11 @@ fn para_from(v: &Value) -> Result<Option<ParaFormat>, EditError> {
         bullet_color: opt_xml(v, "bulletColor", &["buClr", "buClrTx"])?,
         bullet_size: opt_xml(v, "bulletSize", &["buSzPct", "buSzPts", "buSzTx"])?,
         bullet_font: opt_xml(v, "bulletFont", &["buFont", "buFontTx"])?,
+        bullet_picture: opt_xml(v, "bulletPicture", &["buBlip"])?,
+        picture_slide: match v.get("pictureSlide") {
+            None => None,
+            Some(_) => opt_str(v, "pictureSlide")?,
+        },
     }))
 }
 
@@ -1094,6 +1128,7 @@ fn set_paragraph_look(seg: &mut TextSegmentSnap, para: &ParaFormat) {
         bullet_color: para.bullet_color.clone(),
         bullet_size: para.bullet_size.clone(),
         bullet_font: para.bullet_font.clone(),
+        bullet_picture: para.bullet_picture.clone(),
     };
 }
 
@@ -1136,6 +1171,9 @@ fn cell_style(run: &RunFormat) -> Map<String, Value> {
     let mut style = Map::new();
     // Everything the cell's run says now goes: the clip's format replaces it.
     style.insert("clear".into(), Value::Bool(true));
+    if !run.ext.is_empty() {
+        style.insert("ext".into(), json!(run.ext));
+    }
     style.insert("bold".into(), Value::Bool(run.bold));
     style.insert("italic".into(), Value::Bool(run.italic));
     style.insert("underline".into(), Value::Bool(run.underline));
@@ -1172,9 +1210,21 @@ fn paint_cell(
     (row, col): (u32, u32),
     run: Option<&RunFormat>,
     para: Option<&ParaFormat>,
+    look: Option<&CellLook>,
     target: &PaintTarget,
 ) -> Result<(), EditError> {
     let default_px = default_font_px(el);
+    if let Some(look) = look {
+        // A click in the cell, or its whole text: the cell is the target. A selection inside it is text only.
+        let total = cell_text_len(cell_of(el, row, col)?);
+        let whole = target.word
+            || target
+                .range
+                .is_none_or(|(from, to)| from == to || (from, to) == (0, total));
+        if let (true, Some(table)) = (whole, el.table.as_mut()) {
+            super::table::paint_cell_look(table, (row as usize, col as usize), look)?;
+        }
+    }
     let cell = cell_of(el, row, col)?;
     let total = cell_text_len(cell);
     let (from, to) = target.range.unwrap_or((0, total));
@@ -1183,7 +1233,8 @@ fn paint_cell(
             "text range {from}..{to} is outside the cell's {total} code points"
         )));
     }
-    if let Some(run) = run {
+    let text_hit = from < to || total == 0;
+    if let Some(run) = run.filter(|_| text_hit) {
         style_range(cell, from, to, &cell_style(run), None, default_px)
             .map_err(|m| refuse("painter_no_text", m))?;
     }
@@ -1191,6 +1242,10 @@ fn paint_cell(
         let spans = cell_spans(&cell.text);
         for p in covered_paragraphs(&spans, target.range, target.word) {
             let p = u32::try_from(p).map_err(|e| bad(e.to_string()))?;
+            if para.complete {
+                super::cell_format::paint_paragraph(cell, p, para).map_err(bad)?;
+                continue;
+            }
             let mut changes = Vec::new();
             if let Some(a) = para.align.as_deref().filter(|a| CELL_ALIGNS.contains(a)) {
                 changes.push(ParaChange::Align(a.to_owned()));
@@ -1223,11 +1278,15 @@ fn paint_element(
     target: &PaintTarget,
 ) -> Result<(), EditError> {
     let (run, para) = match clip {
-        FormatClip::Text { run, para } => (Some(run), para.as_ref()),
+        FormatClip::Text { run, para, .. } => (Some(run), para.as_ref()),
         FormatClip::Shape { run, para, .. } => (run.as_ref(), para.as_ref()),
     };
     if let Some(cell) = target.cell {
-        return paint_cell(el, cell, run, para, target);
+        let look = match clip {
+            FormatClip::Text { cell, .. } => cell.as_ref(),
+            FormatClip::Shape { .. } => None,
+        };
+        return paint_cell(el, cell, run, para, look, target);
     }
     if let FormatClip::Shape {
         fill,
@@ -1263,8 +1322,20 @@ fn paint_element(
             }
         }
     }
-    // Every run is replaced, so an earlier WordArt choice of this session must not be written back over them.
-    if run.is_some() && target.range.is_none() {
+    // An earlier WordArt outline or shadow of this session is the whole text's: it must not be written back over what is
+    // painted. The runs that keep it hold it themselves from here on.
+    if run.is_some() {
+        if target.range.is_some() {
+            let (outline, shadow) = crate::write::slide_xml::text_effect_elements(el);
+            let outline = outline.as_ref().and_then(XmlSnap::from_element);
+            let shadow = shadow.as_ref().and_then(XmlSnap::from_element);
+            for seg in &mut el.text_segments {
+                if is_content_segment(seg) {
+                    seg.ext.outline = outline.clone().or(seg.ext.outline.take());
+                    seg.ext.effects = shadow.clone().or(seg.ext.effects.take());
+                }
+            }
+        }
         el.text_outline = None;
         el.text_shadow = None;
     }
@@ -1302,11 +1373,43 @@ impl PptxHost {
             check_target(&slide.elements[at], clip, target)?;
             targets.push(at);
         }
+        let clip = &on_slide(clip, &slide.path);
         for at in targets {
             paint_element(&mut slide.elements[at], clip, target)?;
         }
         self.touch(slide_index)
             .map_err(|e| bad(format!("paint formatting: {e}")))
+    }
+}
+
+/// The clip as a slide can take it: a picture bullet is a picture of the slide it was copied on, so on another slide the
+/// paragraph takes a plain bullet.
+fn on_slide(clip: &FormatClip, path: &str) -> FormatClip {
+    let mut clip = clip.clone();
+    let (FormatClip::Shape { para, .. } | FormatClip::Text { para, .. }) = &mut clip;
+    if let Some(para) = para.as_mut() {
+        if para.bullet_picture.is_some() && para.picture_slide.as_deref() != Some(path) {
+            para.bullet_picture = None;
+            para.bullet = Some("bullet".to_owned());
+            para.bullet_char = Some("\u{2022}".to_owned());
+        }
+    }
+    clip
+}
+
+impl FormatClip {
+    /// Whether the clip holds a table cell's fill, edges and margins.
+    pub fn has_cell_look(&self) -> bool {
+        matches!(self, Self::Text { cell: Some(_), .. })
+    }
+
+    /// Say which slide part the clip was copied on, for what only that slide can hold.
+    pub fn copied_on(mut self, path: &str) -> Self {
+        let (Self::Shape { para, .. } | Self::Text { para, .. }) = &mut self;
+        if let Some(para) = para.as_mut().filter(|p| p.bullet_picture.is_some()) {
+            para.picture_slide = Some(path.to_owned());
+        }
+        self
     }
 }
 
@@ -1494,7 +1597,7 @@ mod tests {
             r#"<a:p><a:r><a:rPr lang="de-DE" sz="2000" b="1" spc="-150"><a:highlight><a:srgbClr val="FFFF00"/></a:highlight><a:latin typeface="Georgia"/></a:rPr><a:t>Alpha</a:t></a:r></a:p>"#,
         );
         let clip = capture(&dump(&source), CaptureScope::Text(Some((1, 3)))).expect("capture");
-        let FormatClip::Text { run, para } = &clip else {
+        let FormatClip::Text { run, para, .. } = &clip else {
             panic!("text copies as text");
         };
         assert_eq!(run.spacing, Some(-150));
@@ -1685,6 +1788,7 @@ mod tests {
                 ext: RunExt::default(),
             },
             para: None,
+            cell: None,
         };
         ed.select_elements(vec![subtitle.clone()]);
         ed.dispatch_command(
@@ -1736,6 +1840,7 @@ mod tests {
                 ext: RunExt::default(),
             },
             para: None,
+            cell: None,
         };
         ed.dispatch_command(
             "paintShapeFormat",
@@ -2114,6 +2219,7 @@ mod tests {
                 "level": 1, "bullet": "bullet",
             }))
             .expect("para"),
+            cell: None,
         };
         assert_eq!(
             FormatClip::from_json(&good.to_json()).expect("round trip"),

@@ -7,6 +7,7 @@ use nitro_xml_opc::drawingml::{canonical_preset_name, evaluate_preset_shape};
 
 use super::context::{PaintContext, StringIntern};
 use super::dom::set_style;
+use crate::slide::ShapeAdjustments;
 
 /// OOXML default `roundRect` adjustment (16667 / 50000).
 const ROUND_RECT_DEFAULT_ADJ: f64 = 16667.0 / 50000.0;
@@ -26,6 +27,7 @@ pub fn apply_preset_geometry<I: StringIntern>(
     shape_type: &str,
     width: f64,
     height: f64,
+    adjustments: Option<&ShapeAdjustments>,
 ) {
     let normalized = shape_type.to_ascii_lowercase();
     if normalized == "rect" {
@@ -33,7 +35,11 @@ pub fn apply_preset_geometry<I: StringIntern>(
     }
 
     if is_round_rect_family(&normalized) {
-        let radius = round_rect_radius_px(width, height, None);
+        let radius = round_rect_radius_px(
+            width,
+            height,
+            adjustments.and_then(|a| a.get("adj").copied()),
+        );
         if radius > MIN_ROUND_RECT_RADIUS_PX {
             set_style(ctx, id, "border-radius", &format_radius_px(radius));
         }
@@ -52,7 +58,7 @@ pub fn apply_preset_geometry<I: StringIntern>(
 
     // Upstream `getShapeClipPathFromPreset`: evaluator SVG path → `path('…')`
     // (stripedRightArrow needs multi-subpath; static % polygons fill solid).
-    if let Some(clip) = evaluator_path_clip(shape_type, width, height) {
+    if let Some(clip) = evaluator_path_clip(shape_type, width, height, adjustments) {
         set_style(ctx, id, "clip-path", &clip);
         set_style(ctx, id, "overflow", "hidden");
         return;
@@ -66,8 +72,13 @@ pub fn apply_preset_geometry<I: StringIntern>(
 
 /// CSS `clip-path: path('…')` from the ECMA preset evaluator (upstream
 /// `getShapeClipPathFromPreset`).
-fn evaluator_path_clip(shape_type: &str, width: f64, height: f64) -> Option<String> {
-    let d = preset_stroke_outline_path(shape_type, width, height)?;
+fn evaluator_path_clip(
+    shape_type: &str,
+    width: f64,
+    height: f64,
+    adjustments: Option<&ShapeAdjustments>,
+) -> Option<String> {
+    let d = preset_stroke_outline_path(shape_type, width, height, adjustments)?;
     // Escape like upstream: backslashes first, then single quotes.
     let escaped = d.replace('\\', "\\\\").replace('\'', "\\'");
     Some(format!("path('{escaped}')"))
@@ -86,9 +97,9 @@ fn is_round_rect_family(normalized: &str) -> bool {
     )
 }
 
-fn round_rect_radius_px(width: f64, height: f64, adj: Option<i64>) -> f64 {
+fn round_rect_radius_px(width: f64, height: f64, adj: Option<f64>) -> f64 {
     let normalized_adj = adj
-        .map(|a| (a.clamp(0, 50_000) as f64) / 50_000.0)
+        .map(|a| a.clamp(0.0, 50_000.0) / 50_000.0)
         .unwrap_or(ROUND_RECT_DEFAULT_ADJ);
     let short_side = width.max(1.0).min(height.max(1.0));
     short_side * 0.5 * normalized_adj
@@ -104,7 +115,12 @@ fn format_radius_px(v: f64) -> String {
 }
 
 /// Centred stroke overlay path from the OOXML preset evaluator (upstream `outlinePathData`).
-pub fn preset_stroke_outline_path(shape_type: &str, width: f64, height: f64) -> Option<String> {
+pub fn preset_stroke_outline_path(
+    shape_type: &str,
+    width: f64,
+    height: f64,
+    adjustments: Option<&ShapeAdjustments>,
+) -> Option<String> {
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return None;
     }
@@ -112,7 +128,7 @@ pub fn preset_stroke_outline_path(shape_type: &str, width: f64, height: f64) -> 
     if normalized == "rect" || normalized == "line" {
         return None;
     }
-    evaluate_preset_shape(shape_type, width, height, None)
+    evaluate_preset_shape(shape_type, width, height, adjustments)
         .map(|eval| eval.svg_path)
         .filter(|path| !path.is_empty())
 }
@@ -183,12 +199,12 @@ mod tests {
     // Catches: stripedRightArrow fill as solid polygon instead of evaluator multi-subpath path() clip.
     #[test]
     fn striped_arrow_evaluator_path_clip_has_multiple_subpaths() {
-        let d = preset_stroke_outline_path("stripedRightArrow", 330.0, 88.0).expect("path");
+        let d = preset_stroke_outline_path("stripedRightArrow", 330.0, 88.0, None).expect("path");
         assert!(
             d.matches('M').count() >= 3,
             "expected stripe subpaths, got {d}"
         );
-        let clip = evaluator_path_clip("stripedRightArrow", 330.0, 88.0).expect("clip");
+        let clip = evaluator_path_clip("stripedRightArrow", 330.0, 88.0, None).expect("clip");
         assert!(
             clip.starts_with("path('") && clip.ends_with("')"),
             "got {clip}"
@@ -212,7 +228,7 @@ mod tests {
     fn be4aaa_presets_have_clip_polygons() {
         for name in ["pie", "star5", "flowchartdecision", "actionbuttonhome"] {
             assert!(
-                evaluator_path_clip(name, 260.0, 160.0).is_some()
+                evaluator_path_clip(name, 260.0, 160.0, None).is_some()
                     || preset_clip_path(name).is_some(),
                 "missing clip for {name}"
             );

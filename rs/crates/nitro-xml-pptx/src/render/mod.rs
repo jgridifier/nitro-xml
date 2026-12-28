@@ -403,6 +403,7 @@ mod tests {
             fill_image_rot_with_shape: None,
             empty_placeholder: false,
             custom_prompt: None,
+            shape_adjustments: None,
             lock_aspect: None,
         };
         let mut c = ViewIrCollector::default();

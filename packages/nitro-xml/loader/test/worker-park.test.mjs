@@ -223,6 +223,30 @@ describe("worker park / edit coalesce", () => {
     assert.deepEqual(c.ops, [1]);
   });
 
+  it("repaints an xlsx grid an edit painted once its recalculated values arrive", async () => {
+    // Catches: the tick after a background recalculation keeping the grid the edit painted, so the cells that depend
+    // on it showed their old values until the next click.
+    let origTicks = 0;
+    class SheetDoc {
+      _name = "cells.xlsx";
+      _onMessage() {}
+      applyEdit() {}
+      tick() {
+        origTicks++;
+        return Promise.resolve({ ops: [1] });
+      }
+    }
+    patch(SheetDoc);
+    const d = new SheetDoc();
+    d._nxPainted = 1;
+    d._onMessage({ type: "calc", p: -1, r: 0 });
+    await new Promise((r) => setTimeout(r));
+    assert.equal(origTicks, 0, "nothing calculated: the painted grid stays");
+    d._onMessage({ type: "calc", p: -1, r: 1 });
+    await new Promise((r) => setTimeout(r));
+    assert.equal(origTicks, 1);
+  });
+
   it("repaints an xlsx grid after paste when a flushed pointer event arrives", async () => {
     // Catches: #679 — after a paste the grid stops repainting: the click's pointer
     // event is flushed by the coalescer's rAF before the element's tick rAF runs,

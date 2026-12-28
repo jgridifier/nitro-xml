@@ -5,7 +5,9 @@
  *
  * Catches: ArrowUp/ArrowDown in text-edit mode falling through to the shape nudge (the shape moved 8 px while its text was
  * edited and the caret stayed put); the caret not keeping its x (sticky goal) across presses; Up on the first line and Down on
- * the last not going to the start and end; Shift+Down not extending the selection; and Esc then Down no longer nudging.
+ * the last not going to the start and end; Shift+Down not extending the selection; and Esc then Down no longer nudging. Also
+ * a click on an empty paragraph or on the empty line after a trailing line break putting the caret in the nearest line with
+ * text, and the caret of an empty paragraph drawn on the line below it (#1113).
  */
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -26,7 +28,8 @@ cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
 rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
 cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
-// The demo deck with its title rewritten to: "Line one", an empty paragraph, "Line three", "Four" + a trailing a:br, "Five".
+// The demo deck with its title rewritten to: "Line one", an empty paragraph, "Line three", "Four" + a trailing a:br, "Five". At
+// 16 pt all six lines stay inside the title's box: a click below it belongs to the subtitle.
 execFileSync('python3', ['-I', '-c', `
 import sys, zipfile
 src, dst = sys.argv[1:3]
@@ -38,9 +41,9 @@ with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
             s = data.decode()
             a = s.index('<a:p>', s.index('<p:txBody>'))
             b = s.index('</p:txBody>', a)
-            rpr = '<a:rPr sz="2400"/>'
+            rpr = '<a:rPr sz="1600"/>'
             t = lambda x: '<a:r>' + rpr + '<a:t>' + x + '</a:t></a:r>'
-            body = ('<a:p>' + t('Line one') + '</a:p><a:p><a:endParaRPr sz="2400"/></a:p><a:p>' + t('Line three') + '</a:p>'
+            body = ('<a:p>' + t('Line one') + '</a:p><a:p><a:endParaRPr sz="1600"/></a:p><a:p>' + t('Line three') + '</a:p>'
                     + '<a:p>' + t('Four') + '<a:br>' + rpr + '</a:br></a:p><a:p>' + t('Five') + '</a:p>')
             data = (s[:a] + body + s[b:]).encode()
         zout.writestr(item, data)
@@ -225,6 +228,22 @@ try {
 		await page.keyboard.press('ArrowUp');
 		const got = await at(want);
 		check(got === want, `Up: want caret ${want}, got ${got}`);
+	}
+	// A click on each line without text puts the caret there, and draws it there.
+	for (const [what, want] of [['the line after the trailing break', 26], ['the empty paragraph', 9]]) {
+		const line = await page.evaluate((eol) => {
+			const sr = document.querySelector('nitro-pptx').shadowRoot;
+			const br = sr.querySelector('br[data-pptx-eol]');
+			const paras = [...br.closest('.pptxv-para').parentNode.querySelectorAll('.pptxv-para')];
+			const r = (eol ? br : paras[1]).getBoundingClientRect();
+			const p = paras[1].getBoundingClientRect();
+			return { x: p.left + p.width / 2, y: r.top + r.height / 2, top: r.top, bottom: r.bottom };
+		}, want === 26);
+		await page.mouse.click(line.x, line.y);
+		const got = await at(want);
+		check(got === want, `click on ${what}: want caret ${want}, got ${got}`);
+		const drawn = await barAfter((b) => b.top >= line.top - 2 && b.top < line.bottom);
+		check(drawn && drawn.top >= line.top - 2 && drawn.top < line.bottom, `click on ${what}: the caret is drawn at ${drawn?.top}, not in ${line.top}..${line.bottom}`);
 	}
 } finally {
 	await browser.close();

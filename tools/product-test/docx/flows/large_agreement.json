@@ -15,8 +15,7 @@
     },
     {
       "name": "Enter and type a new clause",
-      "type": "\n8.4  Each party will comply with anti-bribery laws.",
-      "slow": "Enter rebuilds the whole view once"
+      "type": "\n8.4  Each party will comply with anti-bribery laws."
     },
     {
       "name": "turn on Track Changes",
@@ -86,8 +85,53 @@
     },
     {
       "name": "type in the clause just commented",
-      "type": " Courts only.",
-      "slow": "a paragraph holding a comment added this session rebuilds the whole view"
+      "type": " Courts only."
+    },
+    {
+      "name": "find a word used on every page",
+      "action": "fr-docx-find",
+      "arg": {
+        "query": "Customer",
+        "matchCase": true,
+        "wholeWord": true
+      }
+    },
+    {
+      "name": "replace all of it, tracked",
+      "action": "fr-docx-replace",
+      "arg": {
+        "query": "Customer",
+        "matchCase": true,
+        "wholeWord": true,
+        "replacement": "Vendor",
+        "target": null
+      }
+    },
+    {
+      "name": "undo the replace",
+      "action": "cmd",
+      "arg": "edit.undo"
+    },
+    {
+      "name": "turn tracking off",
+      "action": "cmd",
+      "arg": "review.track-off"
+    },
+    {
+      "name": "replace all of it",
+      "action": "fr-docx-replace",
+      "arg": {
+        "query": "Customer",
+        "matchCase": true,
+        "wholeWord": true,
+        "replacement": "Vendor",
+        "target": null
+      }
+    },
+    {
+      "name": "undo it again",
+      "action": "cmd",
+      "arg": "edit.undo"
     }
   ]
 }

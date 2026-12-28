@@ -34,7 +34,7 @@ function steps(el) {
     // Notes are shown in a read-only viewer too; New / Edit Note need the editor.
     [X, () => import("./xlsx-notes.js"), "attach", 0],
     [X, () => import("./xlsx-comments.js"), "attach", 0],
-    [(X || P) && E, () => import("./find-replace.js"), "attach", 0],
+    [E, () => import("./find-replace.js"), "attach", 0],
     [1, () => import("./host-ribbon.js"), "attachRibbon", 1],
     [1, () => import("./ext.js"), "attach", 1],
     [1, () => import("./print.js"), "attach", 0],

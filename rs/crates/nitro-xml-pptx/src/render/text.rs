@@ -74,7 +74,7 @@ impl<'a> TextBodyPaint<'a> {
                 el.shape_type.as_deref(),
                 el.width,
                 el.height,
-                None,
+                el.shape_adjustments.as_ref(),
             ),
             presentation_kinsoku: el.presentation_kinsoku,
             font_kern_hundredths: None,
@@ -775,7 +775,7 @@ pub fn paint_text_body<I: StringIntern>(
             if let Some(tab_px) = compute_body_tab_size_px(paragraphs) {
                 set_style(ctx, block, "tab-size", &format_layout_px(tab_px));
             }
-            paint_rich_paragraphs(ctx, block, paragraphs, &paint, size, &stack);
+            paint_rich_paragraphs(ctx, block, paragraphs, &paint, size);
         }
         // Upstream `renderTextShapeElement`: segments exist but none carry a run or bullet
         // (empty paragraph) paints nothing; `element.text` is only the no-segments fallback.
@@ -862,7 +862,6 @@ fn paint_rich_paragraphs<I: StringIntern>(
     paragraphs: &[TextPaintParagraph],
     paint: &TextBodyPaint<'_>,
     size: f64,
-    _stack: &str,
 ) {
     let body_align = paint.layout.and_then(|l| l.text_align);
     // Paragraphs without `a:pPr/@rtl` inherit the shape's resolved direction
@@ -912,6 +911,14 @@ fn paint_rich_paragraphs<I: StringIntern>(
                 "font-size",
                 &format!("{}px", format_px(strut_px)),
             );
+        }
+        // Every line of the paragraph holds the ascent of the paragraph's own font. Where its text is all in a font
+        // other than the box's, the two sit apart and make the line taller than PowerPoint's (#1478).
+        if let Some(face) = sole_run_face(para_model, &para_paint)
+            .filter(|face| !face.eq_ignore_ascii_case(paint.font_family.unwrap_or("")))
+        {
+            let own = substitute_font_family_stack(Some(face));
+            set_style(ctx, para, "font-family", &own);
         }
         if let Some(margin_left) = para_model.margin_left_px {
             set_style(
@@ -978,7 +985,7 @@ fn paint_rich_paragraphs<I: StringIntern>(
             } else {
                 substitute_font_family_stack(bullet_paint.font_family)
             };
-            paint_bullet_marker(
+            let bullet = paint_bullet_marker(
                 ctx,
                 para,
                 marker,
@@ -988,6 +995,14 @@ fn paint_rich_paragraphs<I: StringIntern>(
                 &bullet_stack,
                 para_model.bullet_text_color.as_deref(),
             );
+            // A marker in another font (Arial or Wingdings before Calibri text) must not make the line taller.
+            if bullet_size <= text_size
+                && para_model.bullet_font_family.as_deref().is_some_and(|f| {
+                    !f.eq_ignore_ascii_case(bullet_paint.font_family.unwrap_or(""))
+                })
+            {
+                set_style(ctx, bullet, "line-height", "0");
+            }
         }
         if para_model.runs.is_empty() {
             if let Some(empty_size) = para_model.empty_line_font_size_px {
@@ -1095,12 +1110,27 @@ fn paint_bullet_marker<I: StringIntern>(
     size: f64,
     stack: &str,
     bullet_color: Option<&str>,
-) {
+) -> u32 {
     let bullet = append_bullet_marker(ctx, para, marker, text_indent_px);
     paint_run_typography(ctx, bullet, paint, size, stack);
     if let Some(color) = bullet_color {
         set_style(ctx, bullet, "color", color);
     }
+    bullet
+}
+
+/// The font all the text of a paragraph is in, `None` when it has no text or more than one font.
+fn sole_run_face<'a>(
+    para: &'a TextPaintParagraph,
+    para_paint: &TextBodyPaint<'a>,
+) -> Option<&'a str> {
+    let mut faces = para
+        .runs
+        .iter()
+        .filter(|r| !r.line_break && !r.text.is_empty())
+        .map(|r| r.run_font_family.as_deref().or(para_paint.font_family));
+    let first = faces.next()??;
+    faces.all(|f| f == Some(first)).then_some(first)
 }
 
 /// The span that holds a list marker at the start of a paragraph (shape text and table cells): it hangs in the

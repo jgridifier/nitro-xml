@@ -10,6 +10,8 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::{json, Value};
 
 use super::host::{make_run, CellPath, DocxHost};
+use super::restore_format::{DIRECT_RUN_PROPERTY_KEYS, PARAGRAPH_FORMAT_KEYS};
+use crate::styles::next_paragraph_style;
 
 pub(super) fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
     host.downcast_mut::<DocxHost>()
@@ -469,7 +471,7 @@ pub(crate) fn insert_atom_run(
 
 /// A run that holds something other than text (a picture, a break, a field character, a note
 /// reference, an equation): text never goes inside it.
-fn is_atom_run(run: &Value) -> bool {
+pub(super) fn is_atom_run(run: &Value) -> bool {
     [
         "image",
         "break",
@@ -844,6 +846,64 @@ fn unique_block_id(host: &DocxHost, base: &str) -> String {
     }
 }
 
+/// Enter: [`split_paragraph_runs`], and at the end of a paragraph whose style names a next one (`w:next`, as
+/// headings name Normal) the new paragraph starts in that style, without the formatting set on the old one.
+/// Inside the paragraph both halves keep the style, as in Word.
+pub fn enter_paragraph(
+    host: &mut DocxHost,
+    block_index: usize,
+    offset: usize,
+) -> Result<(), EditError> {
+    let style = host
+        .paragraph(block_index)
+        .ok()
+        .and_then(|block| block.get("style")?.as_str());
+    let next = next_paragraph_style(host.paragraph_styles.as_ref(), style).map(str::to_owned);
+    split_paragraph_runs(host, block_index, offset)?;
+    let Some(next) = next else {
+        return Ok(());
+    };
+    let new_index = match host.cell_path(block_index) {
+        Some(path) => host.cell_index(CellPath {
+            para: path.para + 1,
+            ..path
+        }),
+        None => Some(block_index + 1),
+    };
+    let paragraph = new_index
+        .ok_or_else(|| "the new paragraph is missing".to_owned())
+        .and_then(|i| host.paragraph_mut(i))
+        .map_err(|message| EditError::Other { message })?;
+    let blank = |run: &Value| run_text(run).is_some_and(str::is_empty);
+    let runs = paragraph.get("runs").and_then(Value::as_array);
+    if !runs.is_some_and(|runs| runs.iter().all(blank)) {
+        return Ok(());
+    }
+    let Some(paragraph) = paragraph.as_object_mut() else {
+        return Ok(());
+    };
+    // The direction is the language's, not the heading's.
+    for key in PARAGRAPH_FORMAT_KEYS.iter().filter(|k| **k != "direction") {
+        paragraph.remove(*key);
+    }
+    paragraph.insert("style".into(), json!(next));
+    for run in paragraph
+        .get_mut("runs")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        let language = ["rtl", "language", "eastAsiaLanguage", "bidiLanguage"];
+        for key in DIRECT_RUN_PROPERTY_KEYS {
+            if !language.contains(key) {
+                run.remove(*key);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Split a top-level paragraph at a byte offset, keeping run formatting and paragraph
 /// properties on both halves (Enter).
 pub fn split_paragraph_runs(
@@ -1005,7 +1065,13 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
         Command::stub("splitParagraph", "splitParagraph").with_runner(|host, args| {
             let h = host_mut(host)?;
             let bi = block_index(args)?;
-            split_paragraph_runs(h, bi, usize_arg(args, "offset")?)?;
+            let offset = usize_arg(args, "offset")?;
+            // `enter`: the Enter key, which follows the style's `w:next` at the paragraph's end (#726).
+            if args.get("enter").and_then(Value::as_bool) == Some(true) {
+                enter_paragraph(h, bi, offset)?;
+            } else {
+                split_paragraph_runs(h, bi, offset)?;
+            }
             Ok(text_change(format!("splitParagraph {bi}")))
         }),
     );
@@ -1038,6 +1104,48 @@ pub(super) fn text_change(label: String) -> ChangeSet {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn host_with_styles(blocks: Vec<Value>) -> DocxHost {
+        let mut host = DocxHost::stub(blocks);
+        host.paragraph_styles = Some(json!({ "styles": {
+            "Normal": { "id": "Normal", "isDefault": true, "formatting": {} },
+            "Heading1": { "id": "Heading1", "nextStyle": "Normal", "formatting": {} },
+            "Quote": { "id": "Quote", "formatting": {} },
+            "Broken": { "id": "Broken", "nextStyle": "Gone", "formatting": {} }
+        }}));
+        host
+    }
+
+    #[test]
+    fn enter_at_the_end_of_a_heading_starts_its_next_style() {
+        // Catches: Enter after a heading giving another heading, with the heading's own colour and alignment (#726).
+        let heading = |style: &str| {
+            json!({ "type": "paragraph", "id": "p1", "style": style, "align": "center", "direction": "rtl",
+                "runs": [{ "text": "What we " }, { "text": "shipped", "color": "C00000", "rtl": true }] })
+        };
+        let mut host = host_with_styles(vec![heading("Heading1")]);
+        enter_paragraph(&mut host, 0, 15).unwrap();
+        assert_eq!(host.blocks[0]["style"], "Heading1");
+        let new = &host.blocks[1];
+        assert_eq!(new["style"], "Normal");
+        assert!(new.get("align").is_none(), "{new}");
+        assert_eq!(new["direction"], "rtl");
+        assert_eq!(new["runs"], json!([{ "text": "", "rtl": true }]));
+        // In the middle, and at the start, both halves stay headings.
+        for at in [0, 4] {
+            let mut host = host_with_styles(vec![heading("Heading1")]);
+            enter_paragraph(&mut host, 0, at).unwrap();
+            assert_eq!(host.blocks[1]["style"], "Heading1");
+            assert_eq!(host.blocks[1]["align"], "center");
+        }
+        // No next style, or one the file does not define: the paragraph's own style goes on.
+        for style in ["Quote", "Broken"] {
+            let mut host = host_with_styles(vec![heading(style)]);
+            enter_paragraph(&mut host, 0, 15).unwrap();
+            assert_eq!(host.blocks[1]["style"], style);
+            assert_eq!(host.blocks[1]["align"], "center");
+        }
+    }
 
     #[test]
     fn catches_set_paragraph_text_on_table_block_is_rejected() {

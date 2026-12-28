@@ -204,6 +204,10 @@ fn append_cell_text<I: StringIntern>(
                         "font-family",
                         &substitute_font_family_stack(Some(face)),
                     );
+                    // As in shape text: a marker in another font must not make the line taller.
+                    if marker.size_pct.is_none_or(|pct| pct <= 100.0) {
+                        set_style(ctx, span, "line-height", "0");
+                    }
                 }
                 if let Some(pct) = marker.size_pct {
                     set_style(ctx, span, "font-size", &format!("{pct}%"));
@@ -214,6 +218,9 @@ fn append_cell_text<I: StringIntern>(
             }
             for run in &block.runs {
                 append_run(ctx, div, run, block.exact_spacing);
+            }
+            if block.ends_in_break {
+                append_empty_line(ctx, div);
             }
         }
         return;
@@ -232,7 +239,8 @@ fn append_cell_text<I: StringIntern>(
             }
         }
         Some(runs) => {
-            for run in runs {
+            for (i, run) in runs.iter().enumerate() {
+                let last = runs.get(i + 1).is_none_or(|next| next.is_paragraph_break);
                 if run.is_paragraph_break {
                     let div = create_child(ctx, td, "div");
                     set_attr(ctx, div, "class", "pptxv-table-para-break");
@@ -240,10 +248,20 @@ fn append_cell_text<I: StringIntern>(
                     set_style(ctx, div, "height", "0");
                 } else {
                     append_run(ctx, td, run, false);
+                    if run.is_line_break && last {
+                        append_empty_line(ctx, td);
+                    }
                 }
             }
         }
     }
+}
+
+/// The empty line after a paragraph's trailing line break, as in shape text: HTML draws none after a trailing `<br>`. The
+/// caret code knows it by its attribute and does not count it.
+fn append_empty_line<I: StringIntern>(ctx: &mut PaintContext<'_, I>, parent: u32) {
+    let eol = create_child(ctx, parent, "br");
+    set_attr(ctx, eol, "data-pptx-eol", "");
 }
 
 fn append_run<I: StringIntern>(
@@ -258,6 +276,9 @@ fn append_run<I: StringIntern>(
     }
     let span = create_child(ctx, parent, "span");
     set_attr(ctx, span, "class", "pptxv-table-run");
+    if run.is_field && !run.text.is_empty() {
+        set_attr(ctx, span, "data-pptx-field", "1");
+    }
     set_style(ctx, span, "position", "relative");
     for (k, v) in crate::table_cell_text::run_css(run, exact_spacing) {
         set_style(ctx, span, k, &v);

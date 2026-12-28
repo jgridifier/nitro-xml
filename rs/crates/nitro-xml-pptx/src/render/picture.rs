@@ -130,7 +130,14 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
         }
     } else if let Some(st) = el.shape_type.as_deref() {
         if !st.eq_ignore_ascii_case("rect") && !st.eq_ignore_ascii_case("custom") {
-            super::prst_geom::apply_preset_geometry(ctx, id, st, el.width, el.height);
+            super::prst_geom::apply_preset_geometry(
+                ctx,
+                id,
+                st,
+                el.width,
+                el.height,
+                el.shape_adjustments.as_ref(),
+            );
         }
     }
 

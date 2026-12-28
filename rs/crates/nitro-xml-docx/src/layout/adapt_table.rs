@@ -227,8 +227,13 @@ pub fn adapt_table(
                                 bottom: twips_f64_to_px(side_twips("bottom")),
                                 left: twips_f64_to_px(side_twips("left")),
                             };
-                            let width = grid.as_ref().map(|g| g[start..start + span].iter().sum());
-                            let x_px = grid.as_ref().map(|g| g[..start].iter().sum());
+                            // A row can span more columns than the table's grid has: what lies past it has no width.
+                            let across = |from: usize, to: usize| {
+                                let g = grid.as_ref()?;
+                                Some(g[from.min(g.len())..to.min(g.len())].iter().sum())
+                            };
+                            let width = across(start, start + span);
+                            let x_px = across(0, start);
                             LayoutTableCell {
                                 paragraphs: cell
                                     .get("paragraphs")

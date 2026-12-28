@@ -86,6 +86,58 @@ export const cellParas = (td) => {
   return paras;
 };
 
+/** The painter's empty line after a paragraph's trailing line break (`<br data-pptx-eol>`), or null. */
+export const eolOf = (para) =>
+  para.atomNodes ? para.atomNodes.find((n) => n.hasAttribute("data-pptx-eol")) || null : para.querySelector("br[data-pptx-eol]");
+
+/**
+ * The lines of a text without any text, as `{ offset, node }` in flat-text code points: an empty paragraph, a line break with
+ * nothing before it on its line, and the empty line after a trailing one. No glyph marks them: `node` is what the browser lays
+ * out there. `atomsOf` gives a paragraph's text atoms. A text with nothing in it has none.
+ */
+export const blankLines = (paras, atomsOf) => {
+  const out = [];
+  let at = 0;
+  for (const para of paras) {
+    const atoms = atomsOf(para);
+    if (!atoms.length && paras.length > 1) {
+      const br = para.nodes ? para.nodes[0]?.querySelector?.("br") : para.querySelector("br");
+      out.push({ offset: at, node: br || para });
+    }
+    let lineStart = true;
+    for (const a of atoms) {
+      if (a.br && lineStart) out.push({ offset: at, node: a });
+      const n = [...a.firstChild.data].length;
+      if (n) lineStart = !!a.br;
+      at += n;
+    }
+    const eol = atoms.length ? eolOf(para) : null;
+    if (eol) out.push({ offset: at, node: eol });
+    at += 1;
+  }
+  return out;
+};
+
+/** The one of `lines` ({@link blankLines}) nearest to `y`: `dy` is how far `y` is outside its box, `dc` how far from its middle. */
+export const blankLineNear = (lines, y) => {
+  let best = null;
+  for (const { offset, node } of lines) {
+    const box = node.getBoundingClientRect();
+    if (!box.height) continue;
+    const dy = Math.max(box.top - y, y - box.bottom, 0);
+    const dc = Math.abs(y - (box.top + box.bottom) / 2);
+    if (!best || dy < best.dy || (dy === best.dy && dc < best.dc)) best = { offset, dy, dc };
+  }
+  return best;
+};
+
+/** Whether the press at `y` is on the line `blank` of {@link blankLineNear} rather than on the text line boxed by `r`. */
+export const onBlankLine = (blank, r, y) => {
+  if (!blank) return false;
+  const dy = Math.max(r.top - y, y - r.bottom, 0);
+  return blank.dy < dy || (blank.dy === dy && blank.dc < Math.abs(y - (r.top + r.bottom) / 2));
+};
+
 /** The content box of a cell (its rect inside the padding). */
 const emptyBox = (td) => {
   const r = td.getBoundingClientRect();

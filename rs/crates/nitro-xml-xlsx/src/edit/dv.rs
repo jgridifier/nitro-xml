@@ -4,8 +4,8 @@
 //!
 //! A rule saves as `<dataValidations>` regenerated from the model (see `write::worksheet`), so the model is what
 //! these commands change. No cell is ever covered by two rules: a new rule trims or splits the rules it overlaps.
-//! Rules Excel keeps in `extLst` (x14, a list sourced from another sheet) are not rewritten here; a command whose
-//! range overlaps one is refused.
+//! Rules Excel keeps in `extLst` (x14, a list sourced from another sheet) stay there until a command changes one: then
+//! all of the sheet's rules are saved in its own `<dataValidations>`, which every Excel since 2010 reads.
 //!
 //! The in-cell dropdown flag is Excel's `showDropDown` inverted: `showDropDown="1"` HIDES the arrow. The spec's
 //! `inCellDropdown` is the plain meaning (true shows the arrow); the writer applies the inversion.
@@ -18,6 +18,7 @@ use crate::cf::edit::parse_sqref_strict;
 use crate::model::{CellAddress, CellRange, DataValidation};
 
 use super::cells::host_mut;
+use super::cf_journal::{map_validation, offset, rebased};
 use super::filter::{opt_bool_opt, opt_str, req_u32};
 use super::host::XlsxHost;
 
@@ -319,11 +320,9 @@ fn disjoint(ranges: Vec<CellRange>) -> Vec<CellRange> {
 }
 
 /// The sheet's rules with `cover` taken out of every one of them; a rule left with no cells goes.
-pub(super) fn without(
-    rules: &[DataValidation],
-    cover: &[CellRange],
-) -> Result<Vec<DataValidation>, EditError> {
+pub(super) fn without(rules: &[DataValidation], cover: &[CellRange]) -> Vec<DataValidation> {
     let mut out = Vec::with_capacity(rules.len());
+    let mut ext = false;
     for rule in rules {
         let touched = rule
             .ranges
@@ -333,11 +332,7 @@ pub(super) fn without(
             out.push(rule.clone());
             continue;
         }
-        if rule.from_ext {
-            return Err(refuse(
-                "These cells have a validation Excel keeps in an extension (a list from another sheet); it cannot be edited here.",
-            ));
-        }
+        ext |= rule.from_ext;
         let mut next = rule.clone();
         next.ranges = rule
             .ranges
@@ -349,10 +344,18 @@ pub(super) fn without(
             })
             .collect();
         if !next.ranges.is_empty() {
-            out.push(next);
+            // The formulas are written for the first cell of the area: they are read again at the new one.
+            let by = offset(&rule.ranges, &next.ranges);
+            out.push(map_validation(&next, &|f| rebased(f, by)));
         }
     }
-    Ok(out)
+    if ext {
+        // Excel reads these just as well from the sheet's own list, which is where an edited rule is saved.
+        for rule in &mut out {
+            rule.from_ext = false;
+        }
+    }
+    out
 }
 
 pub(super) fn commit(
@@ -378,7 +381,7 @@ pub(super) fn replace_validations(
     let mut rules = without(
         &h.sheet(sheet).map_err(refuse)?.data_validations,
         std::slice::from_ref(dest),
-    )?;
+    );
     rules.extend(copies);
     commit(h, sheet, rules)
 }
@@ -405,7 +408,7 @@ pub fn set_validation(
     {
         return clear_validation(h, sheet, sqref);
     }
-    let mut rules = without(&h.sheet(sheet).map_err(refuse)?.data_validations, &ranges)?;
+    let mut rules = without(&h.sheet(sheet).map_err(refuse)?.data_validations, &ranges);
     rule.ranges = ranges;
     rules.push(rule);
     commit(h, sheet, rules)
@@ -414,7 +417,7 @@ pub fn set_validation(
 /// `clearDataValidation`: no cell of `sqref` is validated afterwards.
 pub fn clear_validation(h: &mut XlsxHost, sheet: u32, sqref: &str) -> Result<(), EditError> {
     let ranges = parse_sqref_strict(sqref).map_err(refuse)?;
-    let rules = without(&h.sheet(sheet).map_err(refuse)?.data_validations, &ranges)?;
+    let rules = without(&h.sheet(sheet).map_err(refuse)?.data_validations, &ranges);
     commit(h, sheet, rules)
 }
 
@@ -463,7 +466,7 @@ pub fn get_json(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> Result<Value
             .collect::<Vec<_>>()
             .join(" ")),
     );
-    m.insert("editable".into(), json!(!rule.from_ext));
+    m.insert("editable".into(), json!(true));
     Ok(json!({ "rule": Value::Object(m) }))
 }
 

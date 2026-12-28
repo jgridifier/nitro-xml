@@ -2017,11 +2017,21 @@ fn gradient_fill_of(base: &Element, preset: crate::edit::effects::GradientPreset
     grad
 }
 
-/// Format Painter: the shape's own `a:effectLst` becomes the painted one, or goes.
+/// Format Painter: the shape's own `a:effectLst` becomes the painted one, or goes and the theme effects the source's
+/// `a:effectRef` names (or none) show.
 fn apply_effects(shape: &mut Element, effects: &EffectsSnap) {
+    match effects {
+        EffectsSnap::Theme(reference) => set_effect_ref(shape, reference.to_element()),
+        EffectsSnap::Absent if has_child(shape, "style", ns::P) => {
+            let mut none = elem(ns::A, "effectRef");
+            set_attr(&mut none, "idx", "0");
+            set_effect_ref(shape, none);
+        }
+        _ => {}
+    }
     let list = match effects {
         EffectsSnap::Set(list) => Some(list.to_element()),
-        EffectsSnap::Absent => None,
+        EffectsSnap::Absent | EffectsSnap::Theme(_) => None,
         EffectsSnap::Unsupported => return,
     };
     if list.is_none() && child_ref(shape, "spPr", ns::P).is_none() {
@@ -2041,6 +2051,33 @@ fn apply_effects(shape: &mut Element, effects: &EffectsSnap) {
         })
         .unwrap_or(sp_pr.children.len());
     sp_pr.children.insert(at, Node::Element(list));
+}
+
+/// Point the shape's `p:style` at the theme effects `reference` names. A shape without a style gets one that names
+/// nothing else, so its fill, outline and text stay as they are.
+fn set_effect_ref(shape: &mut Element, reference: Element) {
+    if !has_child(shape, "style", ns::P) {
+        let named = |name: &str, idx: &str| {
+            let mut el = elem(ns::A, name);
+            set_attr(&mut el, "idx", idx);
+            Node::Element(el)
+        };
+        let mut style = elem(ns::P, "style");
+        style.children = vec![
+            named("lnRef", "0"),
+            named("fillRef", "0"),
+            named("effectRef", "0"),
+            named("fontRef", "minor"),
+        ];
+        let at = child_index(shape, "spPr", ns::P).map_or(shape.children.len(), |i| i + 1);
+        shape.children.insert(at, Node::Element(style));
+    }
+    if let Some(style) = child_mut(shape, "style", ns::P) {
+        match child_index(style, "effectRef", ns::A) {
+            Some(i) => style.children[i] = Node::Element(reference),
+            None => style.children.push(Node::Element(reference)),
+        }
+    }
 }
 
 /// Shape Effects > Shadow: replace the shadow in the shape's `a:effectLst` (other effects such as glow stay), or for
@@ -2119,15 +2156,8 @@ fn shadow_element(p: &crate::edit::effects::ShadowPreset) -> Element {
     shdw
 }
 
-/// WordArt Styles (#1434): the text outline (`a:ln` first in `a:rPr`) and text shadow (`a:effectLst` after the fill) on
-/// every run, field and paragraph end of the shape's text, so text typed later takes them too.
-fn apply_text_effects(shape: &mut Element, el: &EditableElement) {
-    if el.text_outline.is_none() && el.text_shadow.is_none() {
-        return;
-    }
-    let Some(body) = child_mut(shape, "txBody", ns::P) else {
-        return;
-    };
+/// The `a:ln` and `a:effectLst` of the WordArt outline and shadow an edit set on the shape's whole text.
+pub(crate) fn text_effect_elements(el: &EditableElement) -> (Option<Element>, Option<Element>) {
     let outline = el.text_outline.as_deref().map(|o| {
         let mut ln = elem(ns::A, "ln");
         match o.split_once(':') {
@@ -2146,6 +2176,19 @@ fn apply_text_effects(shape: &mut Element, el: &EditableElement) {
         }
         lst
     });
+    (outline, shadow)
+}
+
+/// WordArt Styles (#1434): the text outline (`a:ln` first in `a:rPr`) and text shadow (`a:effectLst` after the fill) on
+/// every run, field and paragraph end of the shape's text, so text typed later takes them too.
+fn apply_text_effects(shape: &mut Element, el: &EditableElement) {
+    if el.text_outline.is_none() && el.text_shadow.is_none() {
+        return;
+    }
+    let Some(body) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let (outline, shadow) = text_effect_elements(el);
     for para in body.children.iter_mut() {
         let Node::Element(para) = para else { continue };
         if para.local != "p" || para.ns.as_deref() != Some(ns::A) {
@@ -2882,6 +2925,97 @@ fn ppr_child_rank(el: &Element) -> u8 {
     }
 }
 
+/// Write the character properties only Format Painter carries onto a run, over what it has.
+pub(super) fn write_run_ext(run: &mut Element, ext: crate::edit::shapes::RunExt) {
+    let style = TextStyleSnap {
+        underline: ext.underline_style.is_some().then_some(true),
+        ext,
+        ..TextStyleSnap::default()
+    };
+    upsert_rpr(run, &style, None);
+}
+
+/// Make the `a:pPr` of a table cell's paragraph read exactly as Format Painter's `para` states: what it does not state
+/// goes, so the cell's own list style shows again. Tabs and the default run properties stay.
+pub(super) fn write_painted_ppr(p: &mut Element, para: &crate::edit::painter::ParaFormat) {
+    if child_index(p, "pPr", ns::A).is_none() {
+        p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+    }
+    let Some(p_pr) = child_mut(p, "pPr", ns::A) else {
+        return;
+    };
+    for (name, value) in [
+        (
+            "algn",
+            para.align
+                .as_deref()
+                .and_then(ooxml_algn_token)
+                .map(str::to_owned),
+        ),
+        ("marL", para.indent_left_emu.map(|v| v.to_string())),
+        ("indent", para.first_line.map(|v| v.to_string())),
+        ("lvl", para.level.filter(|l| *l > 0).map(|l| l.to_string())),
+    ] {
+        match value {
+            Some(v) => set_attr(p_pr, name, &v),
+            None => remove_attr(p_pr, name),
+        }
+    }
+    p_pr.children
+        .retain(|n| matches!(n, Node::Element(e) if ppr_child_rank(e) > 6));
+    let spacing = |name: &str, attr: i32| {
+        let mut val = elem(ns::A, name);
+        set_attr(&mut val, "val", &attr.to_string());
+        let mut line = elem(ns::A, "lnSpc");
+        line.children.push(Node::Element(val));
+        line
+    };
+    let line = match (para.line_exact, para.line_spacing_pct) {
+        (Some(pts), _) => Some(spacing("spcPts", pts)),
+        (None, Some(pct)) => Some(spacing("spcPct", pct)),
+        (None, None) => None,
+    };
+    let snap = |x: &Option<crate::edit::shapes::XmlSnap>| x.as_ref().map(|x| x.to_element());
+    let marker = match para.bullet.as_deref() {
+        Some("none") => Some(elem(ns::A, "buNone")),
+        Some("bullet") => Some(bullet_marker(&BulletInfoSnap {
+            char: Some(
+                para.bullet_char
+                    .clone()
+                    .unwrap_or_else(|| "\u{2022}".into()),
+            ),
+            ..BulletInfoSnap::default()
+        })),
+        Some("numbered") => {
+            let (scheme, start) = para
+                .bullet_number
+                .clone()
+                .unwrap_or_else(|| ("arabicPeriod".to_owned(), 1));
+            Some(bullet_marker(&BulletInfoSnap {
+                auto_num_type: Some(scheme),
+                auto_num_start_at: Some(start),
+                ..BulletInfoSnap::default()
+            }))
+        }
+        _ => snap(&para.bullet_picture),
+    };
+    let fresh = [
+        line,
+        snap(&para.space_before),
+        snap(&para.space_after),
+        snap(&para.bullet_color),
+        snap(&para.bullet_size),
+        snap(&para.bullet_font),
+        marker,
+    ];
+    p_pr.children
+        .extend(fresh.into_iter().flatten().map(Node::Element));
+    p_pr.children.sort_by_key(|c| match c {
+        Node::Element(e) => ppr_child_rank(e),
+        Node::Text(_) => 0,
+    });
+}
+
 /// Paragraphs Format Painter painted: what the model holds no value for is taken off their `a:pPr`, so it is inherited
 /// again, and the properties only the painter carries are written.
 fn apply_painted_paragraphs(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
@@ -2954,6 +3088,9 @@ fn apply_painted_paragraphs(shape: &mut Element, el: &EditableElement) -> Result
         }
         if bullet.is_none() {
             remove_children(p_pr, ns::A, &["buNone", "buAutoNum", "buChar", "buBlip"]);
+            if let Some(picture) = &ext.bullet_picture {
+                p_pr.children.push(Node::Element(picture.to_element()));
+            }
         }
         p_pr.children.sort_by_key(|c| match c {
             Node::Element(e) => ppr_child_rank(e),
@@ -3473,6 +3610,11 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
             set_rpr_child(rpr, &["uFillTx", "uFill"], fill);
         }
     }
+    if let Some(outline) = style.ext.outline.as_ref() {
+        if style.ext.outline != base.ext.outline {
+            set_rpr_child(rpr, &["ln"], outline.to_element());
+        }
+    }
     if let Some(effects) = style.ext.effects.as_ref() {
         if style.ext.effects != base.ext.effects {
             set_rpr_child(rpr, &["effectLst", "effectDag"], effects.to_element());
@@ -3656,6 +3798,8 @@ fn new_shape_xml(
         // The Selection Pane lists shapes by these names, which are PowerPoint's: TextBox, Oval, Arrow: Right.
         let kind = match tx_box {
             Some("1") => "TextBox",
+            _ if prst == "line" => "Straight Connector",
+            _ if prst == "straightConnector1" => "Straight Arrow Connector",
             _ => crate::edit::shape_gallery::preset_label(prst).unwrap_or("Shape"),
         };
         format!("{kind} {id}")
@@ -3739,10 +3883,44 @@ fn new_shape_xml(
         sp.children.push(Node::Element(office_shape_style()));
     }
     sp.children.push(Node::Element(tx));
+    if ph.is_none() && el.type_ != "text" && is_line_preset(prst) && !has_text(el) {
+        sp = connector_xml(sp);
+    }
     apply_element(&mut sp, el)?;
     // apply_element may rewrite xfrm rot again; new shapes already carry it.
     // A second apply_fill runs when fill_mode is set — new shapes from addShape are.
     Ok(sp)
+}
+
+fn is_line_preset(prst: &str) -> bool {
+    matches!(prst, "line" | "straightConnector1")
+}
+
+fn has_text(el: &EditableElement) -> bool {
+    el.text.as_deref().is_some_and(|t| !t.is_empty())
+        || el.text_segments.iter().any(|s| !s.text.is_empty())
+}
+
+/// The new line `sp` as PowerPoint writes one: a `p:cxnSp`, which holds no text.
+fn connector_xml(mut sp: Element) -> Element {
+    sp.local = "cxnSp".to_owned();
+    sp.children
+        .retain(|c| !matches!(c, Node::Element(e) if e.local == "txBody"));
+    for child in &mut sp.children {
+        let Node::Element(nv) = child else { continue };
+        if nv.local != "nvSpPr" {
+            continue;
+        }
+        nv.local = "nvCxnSpPr".to_owned();
+        for part in &mut nv.children {
+            if let Node::Element(part) = part {
+                if part.local == "cNvSpPr" {
+                    *part = elem(ns::P, "cNvCxnSpPr");
+                }
+            }
+        }
+    }
+    sp
 }
 
 /// The `p:style` Office puts on a shape it inserts: accent 1 fill, an outline of a darker accent 1, no effect, and text in

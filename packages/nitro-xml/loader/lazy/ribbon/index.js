@@ -1060,6 +1060,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.cm) return void commentCommand(it.cm);
       if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
       if (it.nv) return void navToggle();
+      if (it.fr) return void (group(null), o.el._nxFrOpen && o.el._nxFrOpen(it.fr));
       if (it.s) return paneToggle();
       if (it.nt) return void toggleNotes();
       if (it.gl) return void (o.el.toggleAttribute("data-gridlines"), sync());
@@ -1473,7 +1474,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           const r = await act(op, arg);
           return r && (typeof r === "string" ? JSON.parse(r) : r);
         };
-        navController = mountNavPane({ pane: np, el: o.el, act: actNav });
+        navController = mountNavPane({ pane: np, el: o.el, act: actNav, back: () => docFocus.focus() });
       }
       if (openToTab === "Results") navController.focusSearch();
       else if (openToTab) navController.switchTo(openToTab, true);
@@ -1674,13 +1675,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // A presentation's Find is the Find dialog (find-replace.js) however it is opened: the header search box hands what is
   // typed to it (the one query, the one match count) and goes on typing there; Ctrl+F and Ctrl+H reach it from anywhere
   // in the frame (this box, the notes pane, the rail), not only from the slide.
+  // Word's Find is the Navigation pane (above); its Replace is the dialog, so only Ctrl+H opens that there.
   const dialogFind = () => o.format === "pptx" && !!o.el._nxFrOpen;
-  if (o.format === "pptx" && full) {
+  if (o.format !== "xlsx" && full) {
     root.addEventListener(
       "keydown",
       (e) => {
         const k = (e.key || "").toLowerCase();
-        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || (k !== "f" && k !== "h") || !dialogFind()) return;
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !(k === "h" || (k === "f" && dialogFind())) || !o.el._nxFrOpen) return;
         e.preventDefault();
         e.stopPropagation();
         o.el._nxFrOpen(k === "f" ? "find" : "replace");
@@ -1688,6 +1690,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       true,
     );
   }
+  // Save works from the search boxes too, as in Office: they keep their keys from the document, which matches the shortcuts.
+  if (edit && full)
+    root.addEventListener(
+      "keydown",
+      (e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || (e.key || "").toLowerCase() !== "s" || !e.target.closest(".srch, .nav-pane")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        act("cmd", "file.save").catch(fail);
+      },
+      true,
+    );
   // Elsewhere the box drives the Rust find bar: the same find-open / find-query / find-next ops.
   const si = $(".srch input");
   if (si) {
@@ -1712,6 +1726,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         si.value = "";
         opened = false;
         act("find-close");
+        docFocus.focus();
       }
       e.stopPropagation();
     });

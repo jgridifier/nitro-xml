@@ -763,6 +763,29 @@ export function attach(el) {
     true,
   );
 
+  // Keys wait here while something they must follow is under way: a selection replace or delete, which awaits the engine
+  // before it clears the selection (text replayed by the input proxy arrives as a burst of calls, and must not replace it
+  // again), or a caret move that itself waits for the keys before it (below). A key waits for what is held when it comes.
+  let keyGate = null;
+  const holdKeys = () => {
+    let open;
+    const gate = new Promise((r) => (open = r));
+    keyGate = gate;
+    return () => {
+      if (keyGate === gate) keyGate = null;
+      open();
+    };
+  };
+  // Keys sent and not yet answered. Home, End, Up and Down read the painted lines, so they wait for the paint of the keys
+  // before them: Home right after Enter went to the line the caret had just left, and the next letter with it (#1044).
+  let keysOut = 0;
+  let lastKey = Promise.resolve();
+  const afterKeys = (work) => {
+    keysOut++;
+    const done = () => void keysOut--;
+    lastKey = work.then(done, done);
+  };
+
   let restoreKey;
   // Saved pre-replace state for single-step undo restoration (#561).
   let preReplaceState = null;
@@ -792,20 +815,13 @@ export function attach(el) {
         requestAnimationFrame(() => d._nxReCaret());
       }
     };
-    // A selection replace / delete awaits the engine before it clears the selection. Keys dispatched meanwhile (text
-    // replayed by the input proxy arrives as a burst of calls) must see the cleared selection, not replace it again.
-    let selectionEdit = null;
-    const holdKeys = () => {
-      let release;
-      const gate = new Promise((r) => (release = r));
-      selectionEdit = gate;
-      return () => {
-        if (selectionEdit === gate) selectionEdit = null;
-        release();
-      };
+    d.editorKey = (ev, mac) => {
+      const sent = sendKey(ev, mac);
+      afterKeys(sent);
+      return sent;
     };
-    d.editorKey = async (ev, mac) => {
-      while (selectionEdit) await selectionEdit;
+    const sendKey = async (ev, mac) => {
+      if (keyGate) await keyGate;
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
       const isShiftArrow = ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
       const isNavKey = !ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
@@ -933,6 +949,47 @@ export function attach(el) {
     };
   };
 
+  /** Resolves once the caret's paragraph is on the page (a layout can come a few frames after its edit). */
+  const caretPainted = async () => {
+    for (let i = 0; i < 30 && !rectOf(); i++) await new Promise((r) => requestAnimationFrame(r));
+  };
+
+  /** Up, Down, Home and End (with Ctrl, the document's) over the painted lines. False when no caret is painted. */
+  const moveCaret = (key, cmd) => {
+    const lines = linesOf(cmd && (key === "Home" || key === "End"));
+    const r = rectOf();
+    if (!r || !lines.length) return false;
+    const cy = r.top + r.h / 2;
+    const atCy = (l) => {
+      const b = l.getBoundingClientRect();
+      return cy >= b.top && cy <= b.bottom;
+    };
+    // Side-by-side cells share a y: the caret's own paragraph decides which line is current.
+    let idx = lines.findIndex((l) => atCy(l) && l.closest("[data-bid]").dataset.bid === caret.bid);
+    if (idx < 0) idx = lines.findIndex(atCy);
+    if (idx < 0) idx = 0;
+    let target;
+    let x = goalX == null ? r.x : goalX;
+    if (key === "ArrowUp") target = lineBeside(lines, idx, x, -1);
+    else if (key === "ArrowDown") target = lineBeside(lines, idx, x, 1);
+    else if (cmd) {
+      target = key === "Home" ? lines[0] : lines[lines.length - 1];
+      x = key === "Home" ? -Infinity : Infinity;
+    } else {
+      target = lines[idx];
+      x = key === "Home" ? -Infinity : Infinity;
+    }
+    const vertical = key === "ArrowUp" || key === "ArrowDown";
+    reveal = true;
+    // Clear selection on plain nav keys
+    if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
+    void commit(hitLine(target, x)).then(() => {
+      goalX = vertical ? x : null;
+    });
+    if (vertical) goalX = x;
+    return true;
+  };
+
   listen(v,
     "keydown",
     (e) => {
@@ -942,39 +999,20 @@ export function attach(el) {
       if (!nav || e.shiftKey || e.altKey || !caret) return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && (e.key === "ArrowUp" || e.key === "ArrowDown")) return;
-      const lines = linesOf(cmd && (e.key === "Home" || e.key === "End"));
-      const r = rectOf();
-      if (!r || !lines.length) return;
-      const cy = r.top + r.h / 2;
-      const atCy = (l) => {
-        const b = l.getBoundingClientRect();
-        return cy >= b.top && cy <= b.bottom;
-      };
-      // Side-by-side cells share a y: the caret's own paragraph decides which line is current.
-      let idx = lines.findIndex((l) => atCy(l) && l.closest("[data-bid]").dataset.bid === caret.bid);
-      if (idx < 0) idx = lines.findIndex(atCy);
-      if (idx < 0) idx = 0;
-      let target;
-      let x = goalX == null ? r.x : goalX;
-      if (e.key === "ArrowUp") target = lineBeside(lines, idx, x, -1);
-      else if (e.key === "ArrowDown") target = lineBeside(lines, idx, x, 1);
-      else if (cmd) {
-        target = e.key === "Home" ? lines[0] : lines[lines.length - 1];
-        x = e.key === "Home" ? -Infinity : Infinity;
-      } else {
-        target = lines[idx];
-        x = e.key === "Home" ? -Infinity : Infinity;
-      }
+      const { key } = e;
+      // With no painted caret to start from, the engine moves its own.
+      if (!keysOut && !moveCaret(key, cmd)) return;
       e.preventDefault();
       e.stopPropagation();
-      const vertical = e.key === "ArrowUp" || e.key === "ArrowDown";
-      reveal = true;
-      // Clear selection on plain nav keys
-      if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
-      void commit(hitLine(target, x)).then(() => {
-        goalX = vertical ? x : null;
-      });
-      if (vertical) goalX = x;
+      if (!keysOut) return;
+      const release = holdKeys();
+      afterKeys(
+        lastKey
+          .then(caretPainted)
+          .then(() => moveCaret(key, cmd))
+          .catch((x) => el._emitError && el._emitError(x))
+          .then(release),
+      );
     },
     true,
   );

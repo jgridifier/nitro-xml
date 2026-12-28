@@ -123,6 +123,21 @@ try {
 		'the caret at the end of line 1 after End',
 	);
 	await run('Home then End on the last line', 1, ['Home', 'End'], (t) => t + 'Y');
+
+	// Enter, Home and a letter typed in one go: the letter starts the new paragraph. Home waits for the line Enter makes.
+	for (let round = 0; round < 3; round++) {
+		const at = await open();
+		const text = await docText();
+		await page.mouse.click(at[1].x, at[1].y);
+		await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
+		await Promise.all([page.keyboard.press('Enter'), page.keyboard.press('Home'), page.keyboard.press('X')]);
+		await until(() => (document.querySelector('nitro-docx').shadowRoot.textContent || '').split('X').length > 2, null, 'the typed X to paint');
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+		const paras = zipEntries(bytes)['word/document.xml']().toString('utf8').split('</w:p>').map((p) => [...p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => unescape(m[1])).join(''));
+		const i = paras.findIndex((p) => p.includes(MARK));
+		const [head, tail] = [paras[i], paras[i + 1]];
+		check(tail[0] === 'X' && head + tail.slice(1) === text, `Enter, Home, X in one go: saved ${JSON.stringify([head, tail])}`);
+	}
 } finally {
 	await browser.close();
 	server.close();

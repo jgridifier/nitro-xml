@@ -11,6 +11,7 @@
 - Word: Esc in a search box gives the keyboard back to the document, and Ctrl+S saves from the search boxes and the Replace dialog (#1046).
 - Word: End on a wrapped line shows the caret at the end of that line, not at the start of the next, and Home, End, Up and Down pressed right after typing go where they should (#1044).
 - Word: Shift with Home, End, Up or Down selects to there, with Ctrl to the start or end of the document; before, those keys selected nothing (#725).
+- Word: text typed fast over a selection made just before keeps every letter; each one could replace the one before it.
 - Word: Enter at the end of a heading or title starts body text (the style the document names as next), not another heading (#726).
 - Word: Home > Font has a size box that shows the size of the text and takes any size from 1 to 1638; the button there only ever set 18 pt. Sizes, Grow Font and Shrink Font change the selected text only (#544).
 - Excel: `save()`, `saveAs()` and Ctrl+S include a cell that is still being typed. Its editor stays open, so a page that saves on a timer does not interrupt anyone (#572).

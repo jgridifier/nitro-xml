@@ -14,6 +14,7 @@ import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
 import { copyOrCut } from "./clipboard-copy.js";
 import { isFrameBox } from "./frame-scope.js";
+import { keyTurns } from "./key-turns.js";
 
 const STYLE =
   ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:var(--nx-caret,#000);" +
@@ -773,19 +774,10 @@ export function attach(el) {
     true,
   );
 
-  // Keys wait here while something they must follow is under way: a selection replace or delete, which awaits the engine
-  // before it clears the selection (text replayed by the input proxy arrives as a burst of calls, and must not replace it
-  // again), or a caret move that itself waits for the keys before it (below). A key waits for what is held when it comes.
-  let keyGate = null;
-  const holdKeys = () => {
-    let open;
-    const gate = new Promise((r) => (open = r));
-    keyGate = gate;
-    return () => {
-      if (keyGate === gate) keyGate = null;
-      open();
-    };
-  };
+  // Keys wait while something they must follow is under way: a selection replace or delete, which awaits the engine before
+  // it clears the selection (text replayed by the input proxy arrives as a burst of calls, and must not replace it again),
+  // or a caret move that itself waits for the keys before it (below).
+  const turns = keyTurns();
   // Keys sent and not yet answered. Home, End, Up and Down read the painted lines, so they wait for the paint of the keys
   // before them: Home right after Enter went to the line the caret had just left, and the next letter with it (#1044).
   let keysOut = 0;
@@ -826,17 +818,18 @@ export function attach(el) {
       }
     };
     d.editorKey = (ev, mac) => {
-      const sent = sendKey(ev, mac);
+      const turn = turns.next();
+      const sent = sendKey(ev, mac, turn);
       afterKeys(sent);
       // A letter typed right after Shift+Home or Shift+arrow replaces what it selects, once the engine has said what.
       if (ev.shiftKey && CARET_KEYS.includes(ev.key)) {
-        const release = holdKeys();
+        const release = turns.hold(turn);
         sent.then(release, release);
       }
       return sent;
     };
-    const sendKey = async (ev, mac) => {
-      if (keyGate) await keyGate;
+    const sendKey = async (ev, mac, turn) => {
+      for (let wait; (wait = turns.ahead(turn)); ) await wait;
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
       const isShiftArrow = ev.shiftKey && CARET_KEYS.includes(ev.key);
       const isNavKey = !ev.shiftKey && CARET_KEYS.includes(ev.key);
@@ -878,7 +871,7 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           };
-          const release = holdKeys();
+          const release = turns.hold(turn);
           let cr;
           try {
             cr = await el.shellAction("docx-sel-replace", `${arg}:${ev.key.codePointAt(0)}`);
@@ -905,7 +898,7 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           } : null;
-          const release = holdKeys();
+          const release = turns.hold(turn);
           let dr;
           try {
             dr = await el.shellAction("docx-sel-delete", arg);
@@ -1035,7 +1028,7 @@ export function attach(el) {
       e.preventDefault();
       e.stopPropagation();
       if (!wait) return;
-      const release = holdKeys();
+      const release = turns.hold(turns.next());
       afterKeys(
         lastKey
           .then(caretPainted)

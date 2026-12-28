@@ -319,8 +319,11 @@ try {
 	const armed = (on) => until(async () => (await brush.getAttribute('aria-pressed')) === String(on));
 	const copyFromSecond = async () => {
 		const from = await centre(`${td(1, 0)} .pptxv-table-para:nth-of-type(2) span`);
+		// "second" was clicked just before the deck was saved and opened again: within half a second this press is the second
+		// one of a double-click, which selects the word and shows no caret.
+		await page.waitForTimeout(600);
 		await page.mouse.click(from.x, from.y);
-		check(await until(() => caretIn(1, 0)), 'a click in "second" did not put the caret in the cell');
+		check(await until(() => caretIn(1, 0)), `a click in "second" did not put the caret in the cell (its text is selected: ${await highlightIn(1, 0)})`);
 		await brush.click();
 		check(await armed(true), 'Format Painter did not arm with the caret in a cell');
 	};

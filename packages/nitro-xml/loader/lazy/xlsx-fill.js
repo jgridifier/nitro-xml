@@ -197,8 +197,8 @@ export function attach(el) {
       menu.appendChild(item);
     }
     menu.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // a letter pressed here would start an entry in the cell behind the menu
       if (e.key === "Escape") {
-        e.stopPropagation();
         closeMenu();
         btn.focus();
         return;

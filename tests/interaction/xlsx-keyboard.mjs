@@ -42,6 +42,19 @@ const outlineCell = (page) =>
 		const row = hit([...sr.querySelectorAll('.xg-hdr-row .xg-hd')], r.y, 'y');
 		return col && row ? col.textContent.trim() + row.textContent.trim() : null;
 	});
+/** The same for whichever outline shows (the engine's, or the live one the page draws after a key), and only when that cell is whole inside the grid. */
+const outlineInView = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		const shown = [...sr.querySelectorAll('.nx-sel-outline, .xg-outline:not([hidden])')].map((e) => e.getBoundingClientRect()).find((r) => r.width > 0 && r.height > 0);
+		if (!shown) return null;
+		const g = sr.querySelector('.xg-root').getBoundingClientRect();
+		const [x, y] = [shown.x + shown.width / 2, shown.y + shown.height / 2];
+		const col = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => { const b = h.getBoundingClientRect(); return x >= b.left && x < b.right; });
+		const row = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].find((h) => { const b = h.getBoundingClientRect(); return y >= b.top && y < b.bottom; });
+		if (!col || !row) return null;
+		const b = row.getBoundingClientRect();
+		return b.top >= g.top - 1 && b.bottom <= g.bottom + 1 ? col.textContent.trim() + row.textContent.trim() : `${row.textContent.trim()} is cut off`;
+	});
 /** Poll the painted outline every 50 ms until it sits on `want` (or no outline is in view), capped at `ms`. The chrome updates before the grid repaints, so one read can see the previous cell. */
 const paintedOutline = async (page, want, ms = 10000) => {
 	const end = Date.now() + ms;
@@ -453,8 +466,8 @@ const CHECKS = [
 			}
 			const want = `D${row + 6}`;
 			if (!(await until(page, async () => (await nameBox(page)) === want))) return `six values and Enters from D${row}: the Name Box says ${await nameBox(page)}, not ${want}`;
-			const seen = await until(page, async () => (await outlineCell(page)) === want);
-			if (!seen) return `the cell to type in next (${want}) is not on the screen: outline on ${await outlineCell(page)}`;
+			const seen = await until(page, async () => (await outlineInView(page)) === want);
+			if (!seen) return `the cell to type in next (${want}) is not on the screen: outline on ${await outlineInView(page)}`;
 			return null;
 		},
 	},

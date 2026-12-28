@@ -2,7 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::{cell_paragraph, find_cell_paragraph, CellPath, DocxHost};
-use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have};
+use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have, step_font_range};
 use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{is_run_hidden_for_review, save_docx, DocxEditor};
 use serde_json::Value;
@@ -136,6 +136,17 @@ impl DocxState {
                 .as_mut()
                 .ok_or_else(|| "no edit session".to_string())?;
             edit.dispatch_command("font-name", &args)
+                .map_err(edit_err)?;
+            return Ok(OfficeEffect::Applied);
+        }
+        // The Font Size box and its list (#544).
+        if let Some(size) = id.strip_prefix("home.font-size=") {
+            let args = serde_json::json!({ "fontSize": font_size_arg(size)? });
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            edit.dispatch_command("font-size", &args)
                 .map_err(edit_err)?;
             return Ok(OfficeEffect::Applied);
         }
@@ -498,7 +509,7 @@ impl DocxState {
             "Enter" => (
                 "ins",
                 Some(serde_json::json!({
-                    "command": "splitParagraph", "blockIndex": bi, "offset": off,
+                    "command": "splitParagraph", "blockIndex": bi, "offset": off, "enter": true,
                 })),
                 (bi + 1, 0),
             ),
@@ -1150,21 +1161,7 @@ impl DocxState {
         start: (&str, usize, usize),
         end: (&str, usize, usize),
     ) -> Option<serde_json::Value> {
-        // A named font (`home.font-name=<name>`) is set on the selection, not toggled.
-        let font = match cmd.strip_prefix("home.font-name=") {
-            Some(name) => Some(font_name_arg(name).ok()?),
-            None => None,
-        };
-        let key = match font {
-            Some(_) => "fontFamily",
-            None => match canonical_command(cmd) {
-                "bold" => "bold",
-                "italic" => "italic",
-                "underline" => "underline",
-                "strike" => "strike",
-                _ => return None,
-            },
-        };
+        let change = RangeChange::of(cmd)?;
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
         let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
@@ -1181,52 +1178,58 @@ impl DocxState {
             return None; // a selection ending in a table cell: not modelled
         }
         edit.session
-            .batch(
-                match &font {
-                    Some(name) => format!("font {name}"),
-                    None => format!("toggle {key}"),
-                },
-                |host: &mut DocxHost| {
-                    // Slice of each paragraph inside the selection (non-paragraphs are skipped).
-                    let mut slices = Vec::new();
-                    let last = if bi_from == bi_to {
-                        bi_to
-                    } else {
-                        bi_to.min(host.blocks.len().saturating_sub(1))
+            .batch(change.label(), |host: &mut DocxHost| {
+                // Slice of each paragraph inside the selection (non-paragraphs are skipped).
+                let mut slices = Vec::new();
+                let last = if bi_from == bi_to {
+                    bi_to
+                } else {
+                    bi_to.min(host.blocks.len().saturating_sub(1))
+                };
+                for bi in bi_from..=last {
+                    let Some(block) = host.block_at(bi) else {
+                        continue;
                     };
-                    for bi in bi_from..=last {
-                        let Some(block) = host.block_at(bi) else {
-                            continue;
-                        };
-                        if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
-                            continue;
-                        }
-                        let len = paragraph_text(block).len();
-                        let a = if bi == bi_from { off_from.min(len) } else { 0 };
-                        let b = if bi == bi_to { off_to.min(len) } else { len };
-                        if a < b {
-                            slices.push((bi, a, b));
-                        }
+                    if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
+                        continue;
                     }
-                    let mut patch = serde_json::Map::new();
-                    if let Some(name) = &font {
-                        patch.insert(key.into(), serde_json::json!(name));
-                    } else {
+                    let len = paragraph_text(block).len();
+                    let a = if bi == bi_from { off_from.min(len) } else { 0 };
+                    let b = if bi == bi_to { off_to.min(len) } else { len };
+                    if a < b {
+                        slices.push((bi, a, b));
+                    }
+                }
+                let mut patch = serde_json::Map::new();
+                match &change {
+                    RangeChange::Font(name) => {
+                        patch.insert("fontFamily".into(), serde_json::json!(name));
+                    }
+                    RangeChange::Size(pt) => {
+                        patch.insert("fontSize".into(), serde_json::json!(pt));
+                    }
+                    RangeChange::Step(grow) => {
+                        for (bi, a, b) in slices {
+                            step_font_range(host, bi, a, b, *grow)?;
+                        }
+                        return Ok(());
+                    }
+                    RangeChange::Toggle(key) => {
                         // Word: if the whole selection already has it, turn it off; otherwise on.
                         let on = !slices
                             .iter()
                             .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
-                        patch.insert(key.into(), serde_json::json!(on));
+                        patch.insert((*key).into(), serde_json::json!(on));
+                        if *key == "underline" {
+                            patch.insert("underlineStyle".into(), serde_json::json!(""));
+                        }
                     }
-                    if key == "underline" {
-                        patch.insert("underlineStyle".into(), serde_json::json!(""));
-                    }
-                    for (bi, a, b) in slices {
-                        format_text_range(host, bi, a, b, &patch)?;
-                    }
-                    Ok(())
-                },
-            )
+                }
+                for (bi, a, b) in slices {
+                    format_text_range(host, bi, a, b, &patch)?;
+                }
+                Ok(())
+            })
             .ok()?;
         self.caret_json()
     }
@@ -1955,12 +1958,72 @@ impl DocxState {
         // The caret paragraph's style rides the same chrome refresh as the toggles above; the
         // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
         // The Font box shows the caret run's font from here (`data-pfont`, as PowerPoint and Excel do).
+        let (font, pt) = edit.caret_font();
         format!(
-            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\"></span>",
+            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"></span>",
             esc(&edit.caret_style_id()),
-            esc(&edit.caret_font_family())
+            esc(&font),
+            pt
         )
     }
+}
+
+/// What a character command does to the selected text.
+enum RangeChange {
+    /// `home.font-name=<name>`: set, not toggled.
+    Font(String),
+    /// `home.font-size=<pt>`.
+    Size(f64),
+    /// Grow Font (`true`) and Shrink Font.
+    Step(bool),
+    /// Bold, italic, underline, strikethrough, by their run key.
+    Toggle(&'static str),
+}
+
+impl RangeChange {
+    fn of(cmd: &str) -> Option<Self> {
+        if let Some(name) = cmd.strip_prefix("home.font-name=") {
+            return font_name_arg(name).ok().map(Self::Font);
+        }
+        if let Some(size) = cmd.strip_prefix("home.font-size=") {
+            return font_size_arg(size).ok().map(Self::Size);
+        }
+        Some(match canonical_command(cmd) {
+            "grow-font" => Self::Step(true),
+            "shrink-font" => Self::Step(false),
+            "bold" => Self::Toggle("bold"),
+            "italic" => Self::Toggle("italic"),
+            "underline" => Self::Toggle("underline"),
+            "strike" => Self::Toggle("strike"),
+            _ => return None,
+        })
+    }
+
+    /// The name of the undo step.
+    fn label(&self) -> String {
+        match self {
+            Self::Font(name) => format!("font {name}"),
+            Self::Size(pt) => format!("font size {pt}"),
+            Self::Step(true) => "grow font".into(),
+            Self::Step(false) => "shrink font".into(),
+            Self::Toggle(key) => format!("toggle {key}"),
+        }
+    }
+}
+
+/// The size after `home.font-size=`, in points: 1 to 1638 as in Word, to the nearest half point (what `w:sz` holds).
+fn font_size_arg(raw: &str) -> Result<f64, String> {
+    raw.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| (1.0..=1638.0).contains(n))
+        .map(|n| (n * 2.0).round() / 2.0)
+        .ok_or_else(|| {
+            format!(
+                "font_size_invalid: \"{}\" is not a size from 1 to 1638",
+                raw.trim()
+            )
+        })
 }
 
 /// The font name after `home.font-name=`: trimmed, not empty, at most 64 characters, and with
@@ -2488,6 +2551,42 @@ mod tests {
         let before = done_len(&state);
         assert!(state.dispatch_chrome("home.font-name=  ").is_err());
         assert!(state.format_range("home.font-name=", a, b).is_none());
+        assert_eq!(done_len(&state), before);
+    }
+
+    #[test]
+    fn a_font_size_goes_on_the_selection_and_the_box_shows_it() {
+        // Catches: Word's Font Size command setting 18 pt whatever was asked for (#544).
+        let (bytes, mut state) = paged_state();
+        let bid = state.edit.as_ref().unwrap().session.host.blocks[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let n = para_texts(&state)[0].chars().count();
+        let (a, b) = ((bid.as_str(), 0, n), (bid.as_str(), 4, n));
+        assert!(state.format_range("home.font-size=10.5", a, b).is_some());
+        assert_eq!(done_len(&state), 1, "one undo step");
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        assert_eq!(runs[0]["fontSize"], 10.5);
+        assert_ne!(runs[1]["fontSize"], 10.5);
+        state.set_caret(0, 0);
+        assert!(state.ribbon_html().contains("data-psize=\"10.5\""));
+        assert!(state.format_range("home.grow-font", a, b).is_some());
+        assert!(state.ribbon_html().contains("data-psize=\"11\""));
+        state
+            .dispatch_chrome("home.font-size=30")
+            .expect("caret run");
+        assert!(state.ribbon_html().contains("data-psize=\"30\""));
+        let saved = state.save_bytes(&bytes).expect("save");
+        let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+        let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+        assert!(xml.contains("<w:sz w:val=\"60\"/>"), "{xml}");
+        let before = done_len(&state);
+        for bad in ["", "abc", "NaN", "0", "-3", "1639", "inf"] {
+            let cmd = format!("home.font-size={bad}");
+            assert!(state.dispatch_chrome(&cmd).is_err(), "{bad}");
+            assert!(state.format_range(&cmd, a, b).is_none(), "{bad}");
+        }
         assert_eq!(done_len(&state), before);
     }
 

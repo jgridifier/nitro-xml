@@ -1048,7 +1048,10 @@ impl DocxCommandSurface {
             "font-size" | "font-color" => {
                 let mut patch = serde_json::Map::new();
                 let label = if id == "font-size" {
-                    patch.insert("fontSize".into(), json!(18.0));
+                    // `{fontSize}` is the size asked for (the Font Size box, `home.font-size=<pt>`). A bare
+                    // press keeps the old fixed size for hosts that call it so.
+                    let size = args.get("fontSize").and_then(Value::as_f64);
+                    patch.insert("fontSize".into(), json!(size.unwrap_or(18.0)));
                     "font-size"
                 } else {
                     patch.insert("color".into(), json!("C00000"));

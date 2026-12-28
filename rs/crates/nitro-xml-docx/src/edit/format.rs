@@ -742,35 +742,11 @@ pub fn step_office_font_pt(size: f64, grow: bool) -> f64 {
 
 /// Direct run size, or the style's size, or 11 pt when nothing sets `w:sz`.
 pub fn effective_run_font_pt(host: &DocxHost, block_index: usize, run_index: usize) -> f64 {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    run_font_pt(&resolved)
+    run_font_pt(&resolved_run(host, block_index, run_index))
 }
 
-/// The font a run shows: its own `fontFamily`, else its character or paragraph style's, else the
-/// document default. `None` when nothing names one (or only a theme slot such as `+mn-lt` does).
-pub fn effective_run_font_family(
-    host: &DocxHost,
-    block_index: usize,
-    run_index: usize,
-) -> Option<String> {
+/// The run's formatting with its character and paragraph styles and the document defaults worked in.
+pub fn resolved_run(host: &DocxHost, block_index: usize, run_index: usize) -> Value {
     let block = host.paragraph(block_index).ok();
     let style_id = block
         .and_then(|b| b.get("style"))
@@ -782,14 +758,19 @@ pub fn effective_run_font_family(
         .and_then(|runs| runs.get(run_index))
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
+    resolve_run_formatting(
         &run,
         RunFormattingContext {
             paragraph_style_id: style_id,
             paragraph_catalog: host.paragraph_styles.clone(),
             run_catalog: host.character_styles.clone(),
         },
-    );
+    )
+}
+
+/// The font a [`resolved_run`] shows: its own `fontFamily`, else its character or paragraph style's, else the
+/// document default. `None` when nothing names one (or only a theme slot such as `+mn-lt` does).
+pub fn run_font_family(resolved: &Value) -> Option<String> {
     resolved
         .get("fontFamily")
         .and_then(|v| v.as_str())

@@ -149,6 +149,37 @@ fn collect_styles<'a>(el: &'a Element, out: &mut Vec<&'a Element>, ty: &str) {
     }
 }
 
+/// `w:next` in the paragraph style catalog. The editor's own key: [`without_next_styles`] takes it out where the
+/// catalog's shape is compared against upstream.
+const NEXT_STYLE: &str = "nextStyle";
+
+/// The style a paragraph started after one of `style` takes: `w:next` when the file defines it, else `None`
+/// (the new paragraph keeps the style it came from). No `style` means the document's default paragraph style.
+pub fn next_paragraph_style<'a>(
+    catalog: Option<&'a Value>,
+    style: Option<&str>,
+) -> Option<&'a str> {
+    let styles = catalog?.get("styles")?.as_object()?;
+    let current = match style {
+        Some(id) => styles.get(id)?,
+        None => styles
+            .values()
+            .find(|s| s.get("isDefault").and_then(Value::as_bool) == Some(true))?,
+    };
+    let next = current.get(NEXT_STYLE)?.as_str()?;
+    styles.contains_key(next).then_some(next)
+}
+
+pub fn without_next_styles(catalog: &Value) -> Value {
+    let mut out = catalog.clone();
+    if let Some(styles) = out.get_mut("styles").and_then(Value::as_object_mut) {
+        for style in styles.values_mut().filter_map(Value::as_object_mut) {
+            style.remove(NEXT_STYLE);
+        }
+    }
+    out
+}
+
 pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
     let document = crate::xml_util::parse_part(xml, "word/styles.xml");
     let defaults = first_w(first_w(Some(&document.root), "docDefaults"), "pPrDefault");
@@ -171,6 +202,12 @@ pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
             &mut style,
             "basedOn",
             get_w(first_w(Some(element), "basedOn"), "val"),
+        );
+        // The style Enter starts at the end of a paragraph of this one. A style that names itself says nothing.
+        insert_str(
+            &mut style,
+            NEXT_STYLE,
+            get_w(first_w(Some(element), "next"), "val").filter(|next| *next != id),
         );
         let is_default = parse_on_off(get_w(Some(element), "default").as_deref());
         insert_bool(&mut style, "isDefault", is_default);

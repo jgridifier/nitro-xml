@@ -28,8 +28,8 @@ const CHAR_TOGGLES = new Set([
 ]);
 /** Paragraph styles (gallery tiles and the fixed buttons) apply to every selected paragraph (#928). */
 const isStyleCmd = (id) => /^home\.style-(apply=|normal$|title$|heading-[123]$)/.test(id);
-// A font picked by name (the Font box or its list) goes on the selected characters too.
-const isFontCmd = (id) => typeof id === "string" && id.startsWith("home.font-name=");
+// A font or a size (the two boxes, their lists, Grow Font and Shrink Font) goes on the selected characters too.
+const isFontCmd = (id) => /^home\.(font-(name|size)=|(grow|shrink)-font$)/.test(id);
 
 export function attach(el) {
   if (el._nxc) return;

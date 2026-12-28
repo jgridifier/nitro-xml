@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value};
 
+use super::format::{effective_run_font_pt, step_office_font_pt};
 use super::host::DocxHost;
 use super::set_run_formatting;
 use nitro_xml_opc::edit::EditError;
@@ -88,28 +89,54 @@ pub fn format_text_range(
     end: usize,
     patch: &Map<String, Value>,
 ) -> Result<(), EditError> {
-    if start >= end {
-        return Ok(());
-    }
-    host.ensure_base_blocks();
-    let indices = {
-        let runs = host
-            .paragraph_mut(block)
-            .map_err(|e| EditError::Other { message: e })?
-            .get_mut("runs")
-            .and_then(|r| r.as_array_mut())
-            .ok_or_else(|| EditError::Other {
-                message: "runs missing".into(),
-            })?;
-        split_at(runs, start)?;
-        split_at(runs, end)?;
-        runs_in(runs, start, end)
-    };
-    for i in indices {
+    for i in split_out_runs(host, block, start, end)? {
         set_run_formatting(host, block, i, patch)?;
     }
-    host.mark_touched(block);
     Ok(())
+}
+
+/// Grow Font / Shrink Font on `[start, end)`: every run steps from the size it shows, so a selection that
+/// mixes sizes keeps its proportions (Word).
+pub fn step_font_range(
+    host: &mut DocxHost,
+    block: usize,
+    start: usize,
+    end: usize,
+    grow: bool,
+) -> Result<(), EditError> {
+    for i in split_out_runs(host, block, start, end)? {
+        let next = step_office_font_pt(effective_run_font_pt(host, block, i), grow);
+        let mut patch = Map::new();
+        patch.insert("fontSize".into(), Value::from(next));
+        set_run_formatting(host, block, i, &patch)?;
+    }
+    Ok(())
+}
+
+/// Split the runs at `start` and `end` and give the indices of the runs between them.
+fn split_out_runs(
+    host: &mut DocxHost,
+    block: usize,
+    start: usize,
+    end: usize,
+) -> Result<Vec<usize>, EditError> {
+    if start >= end {
+        return Ok(Vec::new());
+    }
+    host.ensure_base_blocks();
+    let runs = host
+        .paragraph_mut(block)
+        .map_err(|e| EditError::Other { message: e })?
+        .get_mut("runs")
+        .and_then(|r| r.as_array_mut())
+        .ok_or_else(|| EditError::Other {
+            message: "runs missing".into(),
+        })?;
+    split_at(runs, start)?;
+    split_at(runs, end)?;
+    let indices = runs_in(runs, start, end);
+    host.mark_touched(block);
+    Ok(indices)
 }
 
 #[cfg(test)]
@@ -141,5 +168,33 @@ mod tests {
         assert!(runs[2].get("bold").is_none());
         assert!(range_all_have(&h, 0, 5, 11, "bold"));
         assert!(!range_all_have(&h, 0, 0, 11, "bold"));
+    }
+
+    #[test]
+    fn grow_font_steps_each_size_in_the_selection() {
+        // Catches: Grow Font on a selection resizing the caret's whole run, or giving mixed sizes one size (#544).
+        let mut h = host_with(
+            json!([{ "text": "small " , "fontSize": 11.0 }, { "text": "large", "fontSize": 20.0 }]),
+        );
+        step_font_range(&mut h, 0, 3, 11, true).unwrap();
+        let sizes: Vec<_> = h.blocks[0]["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["text"].as_str().unwrap().to_owned(),
+                    r["fontSize"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            [
+                ("sma".into(), 11.0),
+                ("ll ".into(), 12.0),
+                ("large".into(), 22.0)
+            ]
+        );
     }
 }

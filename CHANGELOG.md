@@ -10,6 +10,9 @@
 - Word: text in form fields and other content controls inside tables shows, can be edited and is saved (#1390).
 - Word: Esc in a search box gives the keyboard back to the document, and Ctrl+S saves from the search boxes and the Replace dialog (#1046).
 - Word: End on a wrapped line shows the caret at the end of that line, not at the start of the next, and Home, End, Up and Down pressed right after typing go where they should (#1044).
+- Word: Enter at the end of a heading or title starts body text (the style the document names as next), not another heading (#726).
+- Word: Home > Font has a size box that shows the size of the text and takes any size from 1 to 1638; the button there only ever set 18 pt. Sizes, Grow Font and Shrink Font change the selected text only (#544).
+- React, Vue, Angular and Svelte: `element` is typed as the viewer element, so `dirty`, `readonly` or `goTo` need no cast, and the docs say when `onChange` fires (#603).
 - Word: Next and Previous Change select the exact text of a change in a numbered paragraph.
 - PowerPoint: rounded corners, block arrows and bent or curved connectors now follow the exact shape saved in the file instead of the default one (#1480, #1267).
 - PowerPoint: bullets in a different font no longer push the lines of a text box or table cell apart, so dense slides take the height they take in PowerPoint (#1478).

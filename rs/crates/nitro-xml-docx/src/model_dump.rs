@@ -4,6 +4,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::body::DocumentModel;
+use crate::styles::without_next_styles;
 
 fn strip_chart_deep(value: &mut Value) {
     if let Some(blocks) = value.as_array_mut() {
@@ -50,7 +51,7 @@ pub fn model_to_dump_json(model: &DocumentModel, settings: Value) -> Value {
     let mut out = Map::new();
     out.insert("format".into(), json!(model.format));
     if let Some(v) = &model.paragraph_styles {
-        out.insert("paragraphStyles".into(), v.clone());
+        out.insert("paragraphStyles".into(), without_next_styles(v));
     }
     if let Some(v) = &model.character_styles {
         out.insert("characterStyles".into(), v.clone());

@@ -10,7 +10,7 @@ use crate::run_properties::parse_direct_run_properties;
 use crate::styles::parse_direct_paragraph_formatting;
 use crate::xml_util::{named_w, serialize_element};
 
-const DIRECT_RUN_PROPERTY_KEYS: &[&str] = &[
+pub(super) const DIRECT_RUN_PROPERTY_KEYS: &[&str] = &[
     "bold",
     "italic",
     "boldComplexScript",
@@ -47,7 +47,7 @@ const DIRECT_RUN_PROPERTY_KEYS: &[&str] = &[
     "style",
 ];
 
-const PARAGRAPH_FORMAT_KEYS: &[&str] = &[
+pub(super) const PARAGRAPH_FORMAT_KEYS: &[&str] = &[
     "align",
     "justification",
     "direction",

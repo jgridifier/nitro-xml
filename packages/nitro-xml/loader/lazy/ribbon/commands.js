@@ -224,7 +224,7 @@ const wordFont = {
   rows: [
     [
       fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
-      it("home.font-size", "fontSize", "Font size", "Set the font size"),
+      fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
       it("home.grow-font", "grow", "Grow font", "Increase the font size"),
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
     ],

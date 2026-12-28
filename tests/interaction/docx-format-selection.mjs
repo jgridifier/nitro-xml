@@ -165,12 +165,24 @@ try {
 	await pressType('Home', 'H');
 	await pressType('End', 'E');
 	await page.waitForTimeout(400);
-	check(textOf(await docXml()).includes('HPlain textE'), 'Home then H, End then E in a new paragraph should give "HPlain textE"');
+	const near = (texts) => JSON.stringify(texts.slice(texts.indexOf('What we shipped'), texts.indexOf('What we shipped') + 3));
+	let texts = textOf(await docXml());
+	check(texts.includes('HPlain textE'), `Home then H, End then E in a new paragraph should give "HPlain textE", got ${near(texts)}`);
 	await pressType('Shift+Home', 'Solo');
+	await page.waitForTimeout(400);
+	texts = textOf(await docXml());
+	check(texts.includes('Solo'), `Shift+Home then typing should replace the line with "Solo", got ${near(texts)}`);
+	// Shift+Home stops where the line starts and Shift+Up goes on from there: typing replaces both lines' text up to it.
+	await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('Shift+End');
+	await page.keyboard.type('a');
+	await page.keyboard.press('Shift+ArrowUp');
+	await page.keyboard.press('Shift+Home');
+	await page.keyboard.type('Title');
 	await pressType('Control+Home', 'Top');
 	await page.waitForTimeout(400);
-	const texts = textOf(await docXml());
-	check(texts.includes('Solo'), 'Shift+Home then typing should replace the line with "Solo"');
+	texts = textOf(await docXml());
+	check(texts.includes('Title') && !texts.includes('What we shipped') && !texts.includes('Sola'), `Shift+Up and Shift+Home should select the line above too, got ${JSON.stringify(texts.slice(0, 12))}`);
 	check((texts.find((t) => t) || '').startsWith('Top'), `Ctrl+Home then typing should land at the document start, got ${JSON.stringify(texts.find((t) => t))}`);
 } finally {
 	await browser.close();

@@ -472,6 +472,13 @@ export function attach(el) {
     return !!(host && document.activeElement === host);
   };
 
+  const scrollToCaret = (r) => {
+    const d = dom.getBoundingClientRect();
+    const pad = 24;
+    if (r.top < d.top + pad) dom.scrollTop -= d.top + pad - r.top;
+    else if (r.top + r.h > d.bottom - pad) dom.scrollTop += r.top + r.h - (d.bottom - pad);
+  };
+
   let placeTries = 0;
   const place = (fresh) => {
     if (el.readonly || listeners.signal.aborted) { bar.style.display = "none"; return; }
@@ -481,6 +488,10 @@ export function attach(el) {
     // Hide caret bar during non-collapsed selection (#561 highlight clarity).
     if (anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown)) {
       bar.style.display = "none";
+      if (reveal) {
+        const r = rectOf();
+        if (r && r.h) { reveal = false; scrollToCaret(r); }
+      }
       return;
     }
     if (fresh) placeTries = 0;
@@ -501,9 +512,7 @@ export function attach(el) {
     placeTries = 0;
     if (reveal) {
       reveal = false;
-      const pad = 24;
-      if (r.top < d.top + pad) dom.scrollTop -= d.top + pad - r.top;
-      else if (r.top + r.h > d.bottom - pad) dom.scrollTop += r.top + r.h - (d.bottom - pad);
+      scrollToCaret(r);
       return place(false);
     }
     const vr = v.getBoundingClientRect();
@@ -955,13 +964,23 @@ export function attach(el) {
     };
   };
 
-  /** Resolves once the caret's paragraph is on the page (a layout can come a few frames after its edit). */
+  /**
+   * Resolves once the caret's paragraph is on the page with all its text (a layout can come a few frames after its edit):
+   * End over a line still missing its last letter would stop before it. `unpainted` is a paragraph with text the page
+   * never shows, not waited for twice.
+   */
+  let unpainted = null;
+  const paintDue = () => caret && caretK && caretK[0] === caret.bid && caret.bid !== unpainted && shownIndex(caret.bid).total < caretK[2];
   const caretPainted = async () => {
-    for (let i = 0; i < 30 && !rectOf(); i++) await new Promise((r) => requestAnimationFrame(r));
+    for (let i = 0; i < 30 && (!rectOf() || paintDue()); i++) await new Promise((r) => requestAnimationFrame(r));
+    if (paintDue()) unpainted = caret.bid;
   };
 
-  /** Up, Down, Home and End (with Ctrl, the document's) over the painted lines. False when no caret is painted. */
-  const moveCaret = (key, cmd) => {
+  /**
+   * Up, Down, Home and End (with Ctrl, the document's) over the painted lines; `extend` (Shift) selects to there.
+   * False when no caret is painted.
+   */
+  const moveCaret = (key, cmd, extend) => {
     const lines = linesOf(cmd && (key === "Home" || key === "End"));
     const r = rectOf();
     if (!r || !lines.length) return false;
@@ -987,11 +1006,15 @@ export function attach(el) {
     }
     const vertical = key === "ArrowUp" || key === "ArrowDown";
     reveal = true;
-    // Clear selection on plain nav keys
-    if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
-    void commit(hitLine(target, x)).then(() => {
+    // Shift keeps the selection's start, or starts one at the caret; a plain key clears it.
+    if (extend) {
+      if (!anchor) { anchor = { bid: caret.bid, shown: caret.shown }; anchorK = caretK; anchorRuns = caretRuns; }
+    } else if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
+    const hit = hitLine(target, x);
+    void commit(hit).then(() => {
       goalX = vertical ? x : null;
     });
+    if (extend) { updateSel(); drawHighlights(); }
     if (vertical) goalX = x;
     return true;
   };
@@ -1002,20 +1025,21 @@ export function attach(el) {
       if (!editable()) return;
       wrapDoc();
       const nav = ["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key);
-      if (!nav || e.shiftKey || e.altKey || !caret) return;
+      if (!nav || e.altKey || !caret) return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && (e.key === "ArrowUp" || e.key === "ArrowDown")) return;
-      const { key } = e;
+      const { key, shiftKey } = e;
+      const wait = keysOut || paintDue();
       // With no painted caret to start from, the engine moves its own.
-      if (!keysOut && !moveCaret(key, cmd)) return;
+      if (!wait && !moveCaret(key, cmd, shiftKey)) return;
       e.preventDefault();
       e.stopPropagation();
-      if (!keysOut) return;
+      if (!wait) return;
       const release = holdKeys();
       afterKeys(
         lastKey
           .then(caretPainted)
-          .then(() => moveCaret(key, cmd))
+          .then(() => moveCaret(key, cmd, shiftKey))
           .catch((x) => el._emitError && el._emitError(x))
           .then(release),
       );

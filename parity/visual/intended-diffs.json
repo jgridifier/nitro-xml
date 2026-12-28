@@ -714,6 +714,40 @@
 					"tile": 0.558
 				}
 			}
+		},
+		{
+			"case": "docx-viewer-real-docx-poi-61745-docx",
+			"issue": 1106,
+			"reason": "The page is two large bar and column charts. Word documents now draw charts with the same painter as slides and sheets, so the plot, labels, title and legend have Office's sizes and places. The reference renderer draws its own simplified chart.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:plotArea, c:legend and c:title laid out automatically: the plot fills the frame between title and legend, labels at the size of c:txPr, as Word draws them",
+			"measured": "12.2017 12.7339 print 12.4256 (mismatch %, DPR1 then DPR2, PR #1486 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.13,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.133,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-real-pptx-poi-bug64693",
+			"issue": 1478,
+			"reason": "A bullet in another font than its text no longer makes the line taller, so the lines under the first one stand a fraction higher. The reference renderer sizes the line by the bullet's font too.",
+			"matches": "PowerPoint: the line height comes from the text runs; a bullet's own typeface (ECMA-376 Part 1 §21.1.2.4.6 a:buFont) does not change it",
+			"measured": "0.0303/12.5 0.1505/12.4 (mismatch %/worst tile %, DPR1 then DPR2, PR #1486 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.005,
+					"tile": 0.14
+				},
+				"2": {
+					"mismatch": 0.005,
+					"tile": 0.139
+				}
+			}
 		}
 	]
 }

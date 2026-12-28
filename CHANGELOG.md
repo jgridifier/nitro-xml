@@ -3,6 +3,14 @@
 
 ## Unreleased
 
+- Word: Find and Replace. Ctrl+H or Home > Replace opens it; it covers the text and the tables, keeps the look of the words it replaces, is one undo step, and marks the change when Track Changes is on. 1,600 replacements in a 300-page contract take a fraction of a second (#1457).
+- Word: Enter, joining paragraphs, undo, typing beside a picture, and typing in a paragraph you just commented no longer redraw the whole document. Enter in a 300-page contract went from about 450 ms to 20 ms (#1456).
+- Word: paragraphs with bookmarks, links or footnote marks type as fast as any other, also in very large files (#1456, #1459).
+- Word: text typed or kept beside a tracked change is saved with its own formatting instead of the formatting at the start of the paragraph (#1461).
+- Word: text in form fields and other content controls inside tables shows, can be edited and is saved (#1390).
+- Word: Esc in a search box gives the keyboard back to the document, and Ctrl+S saves from the search boxes and the Replace dialog (#1046).
+- Word: End on a wrapped line shows the caret at the end of that line, not at the start of the next, and Home, End, Up and Down pressed right after typing go where they should (#1044).
+- Word: Next and Previous Change select the exact text of a change in a numbered paragraph.
 - PowerPoint: rounded corners, block arrows and bent or curved connectors now follow the exact shape saved in the file instead of the default one (#1480, #1267).
 - PowerPoint: bullets in a different font no longer push the lines of a text box or table cell apart, so dense slides take the height they take in PowerPoint (#1478).
 - PowerPoint: Format Painter now also copies a table cell's fill, borders and margins, text outlines, picture bullets and theme effects such as shadows (#1471).

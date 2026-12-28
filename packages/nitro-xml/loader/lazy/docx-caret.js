@@ -26,6 +26,7 @@ const CHAR_TOGGLES = new Set([
   "home.bold", "home.italic", "home.underline", "home.strikethrough",
   "bold", "italic", "underline", "strike",
 ]);
+const CARET_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
 /** Paragraph styles (gallery tiles and the fixed buttons) apply to every selected paragraph (#928). */
 const isStyleCmd = (id) => /^home\.style-(apply=|normal$|title$|heading-[123]$)/.test(id);
 // A font or a size (the two boxes, their lists, Grow Font and Shrink Font) goes on the selected characters too.
@@ -818,13 +819,18 @@ export function attach(el) {
     d.editorKey = (ev, mac) => {
       const sent = sendKey(ev, mac);
       afterKeys(sent);
+      // A letter typed right after Shift+Home or Shift+arrow replaces what it selects, once the engine has said what.
+      if (ev.shiftKey && CARET_KEYS.includes(ev.key)) {
+        const release = holdKeys();
+        sent.then(release, release);
+      }
       return sent;
     };
     const sendKey = async (ev, mac) => {
       if (keyGate) await keyGate;
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
-      const isShiftArrow = ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
-      const isNavKey = !ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
+      const isShiftArrow = ev.shiftKey && CARET_KEYS.includes(ev.key);
+      const isNavKey = !ev.shiftKey && CARET_KEYS.includes(ev.key);
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";

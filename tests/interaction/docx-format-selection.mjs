@@ -122,6 +122,8 @@ try {
 		const runs = [...xml.matchAll(/<w:r(?: [^>]*)?>(.*?)<\/w:r>/gs)].map((m) => m[1]);
 		return runs.filter((r) => r.includes(`<w:sz w:val="${half}"/>`)).map((r) => [...r.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('')).join('|');
 	};
+	await page.mouse.dblclick(word.x, word.y);
+	await page.waitForTimeout(350);
 	const shown = Number(await size.inputValue());
 	check(shown > 0, `the size box should show the text's size, got ${JSON.stringify(await size.inputValue())}`);
 	await size.fill('33.5');
@@ -129,7 +131,7 @@ try {
 	await page.waitForTimeout(600);
 	check((await sized(67)) === 'sample', `33.5 typed in the size box should size only "sample", got ${JSON.stringify(await sized(67))}`);
 	check((await size.inputValue()) === '33.5', `the size box should show 33.5, got ${JSON.stringify(await size.inputValue())}`);
-	await page.locator('[data-testid="ribbon-command-home.grow-font"]').click();
+	await page.locator('.ox .rbn [data-testid="ribbon-command-home.grow-font"]').click();
 	await page.waitForTimeout(600);
 	check((await sized(72)) === 'sample', `Grow Font should step only "sample" to 36 pt, got ${JSON.stringify(await sized(72))}`);
 

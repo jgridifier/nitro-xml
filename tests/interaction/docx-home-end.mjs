@@ -130,8 +130,9 @@ try {
 		const text = await docText();
 		await page.mouse.click(at[1].x, at[1].y);
 		await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
+		const shown = await page.evaluate(() => (document.querySelector('nitro-docx').shadowRoot.textContent || '').split('X').length);
 		await Promise.all([page.keyboard.press('Enter'), page.keyboard.press('Home'), page.keyboard.press('X')]);
-		await until(() => (document.querySelector('nitro-docx').shadowRoot.textContent || '').split('X').length > 2, null, 'the typed X to paint');
+		await until((n) => (document.querySelector('nitro-docx').shadowRoot.textContent || '').split('X').length > n, shown, 'the typed X to paint');
 		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
 		const paras = zipEntries(bytes)['word/document.xml']().toString('utf8').split('</w:p>').map((p) => [...p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => unescape(m[1])).join(''));
 		const i = paras.findIndex((p) => p.includes(MARK));

@@ -14,7 +14,8 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::Value;
 
 use crate::model::{
-    ActiveWorksheet, CellAddress, ColumnInfo, FreezePane, RowInfo, SheetState, SheetStub,
+    ActiveWorksheet, CellAddress, ColumnInfo, DefinedName, FreezePane, RowInfo, SheetState,
+    SheetStub,
 };
 use crate::sheet_props::default_sheet_view;
 
@@ -224,6 +225,7 @@ pub fn add_sheet(
 fn insert_sheet_at(host: &mut XlsxHost, index: usize, ws: ActiveWorksheet) {
     // The id may be one an undone insert gave out.
     host.cf_log.forget(ws.sheet_id);
+    host.file_charts.forget_sheet(ws.sheet_id);
     host.sheets.insert(index, ws);
     sync_workbook_stubs(host);
     remap_defined_names(host, |i| {
@@ -252,8 +254,8 @@ fn insert_sheet_at(host: &mut XlsxHost, index: usize, ws: ActiveWorksheet) {
 
 /// Copies the sheet at `index` to just after it (`Name (2)`), makes the copy active.
 ///
-/// The copy is written as a fresh part from the model: drawings, comments and tables of the
-/// source stay with the source (TODO(#684)).
+/// As in Excel, the copy has tables, charts, pictures and sheet-scoped names of its own: its formulas name the copied
+/// tables, and its charts read the copied cells. A formula that spells out the source's name still reads the source.
 pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Result<u32, EditError> {
     assert_unlocked(host)?;
     let src = host
@@ -279,6 +281,7 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     };
     let src_id = src.sheet_id;
     let src_name = src.name.clone();
+    let src_part = src.part_name.clone();
     let mut copy = src;
     copy.name = name;
     copy.sheet_id = next_sheet_id(host);
@@ -300,14 +303,40 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
         }
     }
     let sparklines = !copy.sparkline_groups.is_empty();
-    let table_ids: Vec<u32> = crate::table::live_tables(&copy).map(|t| t.id).collect();
+    let old_tables: Vec<(u32, String)> = crate::table::live_tables(&copy)
+        .map(|t| (t.id, t.display_name.clone()))
+        .collect();
     copy.tables = super::tables::duplicate_tables(host, &copy.tables);
-    let table_ids: Vec<(u32, u32)> = table_ids
-        .into_iter()
-        .zip(copy.tables.iter().map(|t| t.id))
+    let (mut table_ids, mut table_names) = (Vec::new(), Vec::new());
+    for ((id, name), new) in old_tables.into_iter().zip(&copy.tables) {
+        table_ids.push((id, new.id));
+        table_names.push((name, new.display_name.clone()));
+    }
+    super::tables::point_at_copies(&mut copy.cells, &table_names);
+    let own_names: Vec<DefinedName> = host
+        .workbook
+        .defined_names
+        .iter()
+        .filter(|n| n.local_sheet == Some(index))
+        .map(|n| {
+            let named =
+                super::sheet_refs::rename_sheet_in_formula(&n.formula, &src_name, &copy.name)
+                    .unwrap_or_else(|| n.formula.clone());
+            DefinedName {
+                formula: super::tables::with_copies(&named, &table_names).unwrap_or(named),
+                ..n.clone()
+            }
+        })
         .collect();
     let mut pivot_names = Vec::new();
     copy.pivot_tables = super::pivots::duplicate(host, &copy.pivot_tables, &mut pivot_names);
+    let drawing = super::file_charts::copy_charts(
+        host,
+        &src_name,
+        &mut copy,
+        (src_id, src_part),
+        &pivot_names,
+    );
     // The copy has no drawing to take a note's shape from, and a conversation there is one of its own.
     for note in &mut copy.notes {
         note.shape_at = None;
@@ -333,6 +362,16 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
         .min(host.sheets.len());
     insert_sheet_at(host, at, copy);
     let id = host.sheets[at].sheet_id;
+    if let Some(drawing) = drawing {
+        super::file_charts::keep_copied(host, id, drawing);
+    }
+    super::chart::copy_sheet(host, src_id, id);
+    host.workbook
+        .defined_names
+        .extend(own_names.into_iter().map(|n| DefinedName {
+            local_sheet: Some(at as u32),
+            ..n
+        }));
     if let Some(color) = color {
         host.tab_color_edits.insert(id, color);
     }
@@ -658,8 +697,7 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
 
 /// Renames a sheet.
 ///
-/// Formulas and defined names follow the new name; chart and hyperlink refs are still carried
-/// verbatim (TODO(#684)).
+/// Formulas, defined names, links and charts follow the new name.
 pub fn rename_sheet(host: &mut XlsxHost, index: u32, name: &str) -> Result<(), EditError> {
     assert_unlocked(host)?;
     let idx = index as usize;
@@ -677,6 +715,7 @@ pub fn rename_sheet(host: &mut XlsxHost, index: u32, name: &str) -> Result<(), E
     rewrite_formula_refs(host, &old, name);
     let id = host.sheets[idx].sheet_id;
     host.rename_in_rules(id, &old, name);
+    super::file_charts::rename_sheet(host, &old, name);
     host.sheet_renames.push((old, name.to_owned()));
     host.mark_structure_dirty();
     Ok(())

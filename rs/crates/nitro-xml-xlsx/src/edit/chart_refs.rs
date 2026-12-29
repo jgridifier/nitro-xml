@@ -179,22 +179,6 @@ pub fn shift_anchor(
     })
 }
 
-/// The name a sheet had when the file was opened: chart parts keep the names they were read with, and a rename is
-/// applied to them only when saving.
-pub(crate) fn name_at_open(host: &XlsxHost, index: usize) -> String {
-    let sheet = &host.sheets[index];
-    if sheet.part_name.is_none() {
-        return sheet.name.clone();
-    }
-    let mut name = sheet.name.clone();
-    for (old, new) in host.sheet_renames.iter().rev() {
-        if name.eq_ignore_ascii_case(new) {
-            name = old.clone();
-        }
-    }
-    name
-}
-
 fn unsupported_formula(formula: &str, why: &str, shift: &AxisShift) -> EditError {
     EditError::refused(
         SHIFT_REF_UNSUPPORTED,
@@ -470,7 +454,7 @@ pub fn plan_shift(
         }
     }
     let spec = ShiftSpec {
-        sheet: name_at_open(host, target),
+        sheet: host.sheets[target].name.clone(),
         axis: shift.axis,
         at: shift.at as i32,
         count: shift.count,

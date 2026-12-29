@@ -1272,6 +1272,25 @@ pub(super) fn plotted(
     Ok(refs_for(&range, &resolve_layout(sheet, &range, by_rows)?))
 }
 
+/// The charts made this session on the sheet `from`, again on `to`, its duplicate, reading the cells there.
+pub(super) fn copy_sheet(host: &mut XlsxHost, from: u32, to: u32) {
+    let own: Vec<InsertedChart> = host
+        .charts
+        .iter()
+        .filter(|c| c.sheet_id == from)
+        .cloned()
+        .collect();
+    for chart in own {
+        host.charts.push(InsertedChart {
+            id: host.next_chart_id,
+            sheet_id: to,
+            ..chart
+        });
+        host.next_chart_id += 1;
+    }
+    host.refresh_charts();
+}
+
 /// Move or resize chart `id` to the plane box `(x, y, w, h)` (pixels at 100% zoom).
 pub fn set_chart_box(
     host: &mut XlsxHost,

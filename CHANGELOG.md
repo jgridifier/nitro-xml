@@ -19,6 +19,7 @@
 - Excel: text typed in the search box of a filter menu stays in the menu. It was also typed into the column's header cell and replaced it, and Tab in the menu moved the active cell.
 - Excel: a duplicated sheet works on its own. Its formulas name its own tables (they named the table of the original, and showed #VALUE!), and its charts, pictures, shapes, print titles and sheet names come along and are saved. A chart on the copy reads the copy's cells, and moving or deleting it leaves the original alone.
 - Excel: a chart that came with the file keeps following its cells after its sheet is renamed.
+- Excel: a chart on a sheet with a parenthesis in its name, such as every duplicated sheet ("Sheet1 (2)"), redraws when its cells change; it stayed on the values it was saved with.
 - Excel: `save()`, `saveAs()` and Ctrl+S include a cell that is still being typed. Its editor stays open, so a page that saves on a timer does not interrupt anyone (#572).
 - React, Vue, Angular and Svelte: `element` is typed as the viewer element, so `dirty`, `readonly` or `goTo` need no cast, and the docs say when `onChange` fires (#603).
 - Word: Next and Previous Change select the exact text of a change in a numbered paragraph.

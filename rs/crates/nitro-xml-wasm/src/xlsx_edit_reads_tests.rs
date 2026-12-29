@@ -196,6 +196,35 @@ fn painted(h: &mut Handle) -> Vec<String> {
 }
 
 #[test]
+fn a_chart_on_a_duplicated_sheet_redraws_when_its_cells_are_typed() {
+    // Catches: the chart of the copy staying on the values of the file, because the copy's name ("Second (2)") has
+    // parentheses, while the cells and totals around it change.
+    let bytes =
+        include_bytes!("../../../../fixtures/upstream/xlsx/2ad922a2a025_excel-features.xlsx");
+    let mut h = Handle::new(bytes.to_vec());
+    h.open_document("features.xlsx").expect("open");
+    h.load_editor_chrome();
+    h.set_read_only(false);
+    // A value ten times the others gives the value axis other labels.
+    let tall = |h: &mut Handle| {
+        painted(h)
+            .iter()
+            .any(|s| s.contains("<svg") && s.contains(">2,000<"))
+    };
+    h.shell_action("cmd", r#"sheet.do:{"op":"duplicateSheet","index":1}"#)
+        .expect("duplicate");
+    h.xlsx.as_mut().expect("xlsx").active = 2;
+    assert!(!tall(&mut h));
+    edit(
+        &mut h,
+        r#"{"command":"setCellInput","sheet":2,"row":1,"col":2,"text":"1900"}"#,
+    );
+    assert!(tall(&mut h), "the copy's chart follows the copy's cells");
+    h.xlsx.as_mut().expect("xlsx").active = 1;
+    assert!(!tall(&mut h), "the original's chart is left alone");
+}
+
+#[test]
 fn a_sheet_added_in_the_session_paints_its_own_cells() {
     // Catches: a sheet added after an edit painting nothing (it was looked up in the file as opened), so the tab
     // changed while the grid still showed the previous sheet and typed text never appeared.

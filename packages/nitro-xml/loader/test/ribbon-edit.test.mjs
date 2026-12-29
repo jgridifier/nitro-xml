@@ -341,7 +341,7 @@ describe("Office ribbon manifests", () => {
       "home.borders=all", "home.borders=outside", "home.borders=inside", "home.page-break-before",
       "layout.margins=narrow", "layout.orientation=landscape", "layout.size=a4", "layout.columns=2",
       "insert.picture", "insert.table", "insert.page-break", "insert.blank-page", "insert.link", "insert.header", "insert.footer",
-      "insert.page-number=bottom:center:plain", "insert.break=nextPage", "insert.break=column",
+      "insert.page-number=remove", "insert.break=nextPage", "insert.break=column",
       "tablelayout.row-above", "tablelayout.delete-table", "tablelayout.merge", "tablelayout.split", "tablelayout.split-table",
       "tablelayout.height", "tablelayout.width", "tablelayout.autofit=window", "tablelayout.align=middle-center",
       "tablelayout.sort=asc", "tablelayout.repeat-header", "tablelayout.to-text", "tabledesign.header-row",

@@ -10,7 +10,7 @@ use nitro_xml_opc::write::PackageWriter;
 
 use super::comment_parts::RelWant;
 use crate::edit::host::DocxHost;
-use crate::edit::numbering::{generated_level_indent, MAX_LEVEL};
+use crate::edit::numbering::{generated_level_indent, level_text, MAX_LEVEL};
 
 const CT_NUMBERING: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
@@ -60,10 +60,27 @@ pub fn write_numbering(
 
 fn numbering_changed(host: &DocxHost) -> bool {
     host.blocks.iter().enumerate().any(|(i, block)| {
-        let now = block.get("numbering");
-        let base = host.base_blocks.get(i).and_then(|b| b.get("numbering"));
-        now != base
+        let base = host.base_blocks.get(i);
+        if block.get("type").and_then(Value::as_str) == Some("table") {
+            // A list made in a cell needs its definition as much as one in the body.
+            return host.touched.contains(&i)
+                && cell_lists(block) != base.map_or(Vec::new(), cell_lists);
+        }
+        block.get("numbering") != base.and_then(|b| b.get("numbering"))
     })
+}
+
+/// The `numbering` of every cell paragraph that has one.
+fn cell_lists(table: &Value) -> Vec<&Value> {
+    let rows = table.get("rows").and_then(Value::as_array);
+    rows.into_iter()
+        .flatten()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|cell| cell.get("paragraphs").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|p| p.get("numbering"))
+        .collect()
 }
 
 fn defs_from_catalog(catalog: &Value) -> Vec<ListDef> {
@@ -121,37 +138,35 @@ fn merge_numbering_xml(existing: Option<&str>, defs: &[ListDef]) -> String {
         if missing.is_empty() {
             return xml.to_owned();
         }
-        let snippet: String = missing.iter().map(|d| def_xml(d)).collect();
-        if let Some(at) = xml.rfind("</w:numbering>") {
-            let mut out = String::new();
-            out.push_str(&xml[..at]);
-            out.push_str(&snippet);
-            out.push_str(&xml[at..]);
+        if let Some(end) = xml.rfind("</w:numbering>") {
+            // The schema has every `w:abstractNum` before the first `w:num`.
+            let nums_at = xml.find("<w:num ").unwrap_or(end).min(end);
+            let nums_end = xml[..end].rfind("</w:num>").map_or(nums_at, |at| at + 8);
+            let mut out = String::with_capacity(xml.len() + 4096 * missing.len());
+            out.push_str(&xml[..nums_at]);
+            missing.iter().for_each(|d| out.push_str(&abstract_xml(d)));
+            out.push_str(&xml[nums_at..nums_end]);
+            missing.iter().for_each(|d| out.push_str(&num_xml(d)));
+            out.push_str(&xml[nums_end..]);
             return out;
         }
     }
     let mut out = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
     );
-    for def in defs {
-        out.push_str(&def_xml(def));
-    }
+    defs.iter().for_each(|d| out.push_str(&abstract_xml(d)));
+    defs.iter().for_each(|d| out.push_str(&num_xml(d)));
     out.push_str("</w:numbering>");
     out
 }
 
 /// All nine levels, as the catalog holds them, so Tab-demoted items reopen with a defined `ilvl`.
-fn def_xml(def: &ListDef) -> String {
+fn abstract_xml(def: &ListDef) -> String {
     let mut levels = String::new();
     for level in 0..=MAX_LEVEL {
-        let text = if def.fmt == "bullet" {
-            def.lvl_text.clone()
-        } else {
-            format!("%{}.", level + 1)
-        };
-        let ind = generated_level_indent(level).map_or(String::new(), |left| {
-            format!(r#"<w:pPr><w:ind w:left="{left}" w:hanging="360"/></w:pPr>"#)
-        });
+        let text = level_text(&def.fmt, &def.lvl_text, level);
+        let left = generated_level_indent(level);
+        let ind = format!(r#"<w:pPr><w:ind w:left="{left}" w:hanging="360"/></w:pPr>"#);
         let start = if level == 0 { def.start } else { 1 };
         levels.push_str(&format!(
             r#"<w:lvl w:ilvl="{level}"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/>{ind}</w:lvl>"#,
@@ -160,7 +175,14 @@ fn def_xml(def: &ListDef) -> String {
         ));
     }
     format!(
-        r#"<w:abstractNum w:abstractNumId="{abs}">{levels}</w:abstractNum><w:num w:numId="{id}"><w:abstractNumId w:val="{abs}"/></w:num>"#,
+        r#"<w:abstractNum w:abstractNumId="{abs}">{levels}</w:abstractNum>"#,
+        abs = xml_attr(&def.abs_id),
+    )
+}
+
+fn num_xml(def: &ListDef) -> String {
+    format!(
+        r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{abs}"/></w:num>"#,
         abs = xml_attr(&def.abs_id),
         id = def.num_id,
     )

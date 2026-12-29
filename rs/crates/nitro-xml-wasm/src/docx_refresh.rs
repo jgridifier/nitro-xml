@@ -96,17 +96,35 @@ fn block_fingerprint(block: &Value) -> u64 {
     h.finish()
 }
 
-/// The two paragraph objects hold the same properties; only `runs` (and the id) may differ.
-fn same_but_runs(a: &Value, b: &Value) -> bool {
+/// Paragraph properties that say how the paragraph itself is laid out and nothing about its neighbours or another part
+/// of the package: an edit to one refreshes that paragraph alone. A border is not one (it merges with the next
+/// paragraph's), nor a style or a list (a save may add their definitions).
+const OWN_LOOK: &[&str] = &[
+    "align",
+    "justification",
+    "indentLeftTwips",
+    "indentRightTwips",
+    "indentStartTwips",
+    "indentEndTwips",
+    "firstLineTwips",
+    "hangingTwips",
+    "spacingBeforeTwips",
+    "spacingAfterTwips",
+    "lineSpacingTwips",
+    "lineSpacingRule",
+    "shadingFill",
+];
+
+/// The two paragraph objects hold the same properties; only `runs`, [`OWN_LOOK`] (and the id) may differ.
+fn same_but_look(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
         return false;
     };
-    let keys = |o: &serde_json::Map<String, Value>| {
-        o.keys().filter(|k| *k != "runs" && *k != "id").count()
-    };
+    let kept = |k: &str| k != "runs" && k != "id" && !OWN_LOOK.contains(&k);
+    let keys = |o: &serde_json::Map<String, Value>| o.keys().filter(|k| kept(k)).count();
     keys(a) == keys(b)
         && a.iter()
-            .filter(|(k, _)| *k != "runs" && *k != "id")
+            .filter(|(k, _)| kept(k))
             .all(|(k, v)| b.get(k) == Some(v))
 }
 
@@ -117,6 +135,7 @@ fn base_key(host: &DocxHost) -> (usize, usize) {
 /// `DocxHost::is_dirty` without its block comparison.
 fn other_dirty(host: &DocxHost) -> bool {
     !host.revision_ops.is_empty()
+        || !host.package_ops.is_empty()
         || host.page != host.base_page
         || host.sections != host.base_sections
         || host.comments.as_deref().unwrap_or(&[]) != host.base_comments.as_deref().unwrap_or(&[])
@@ -166,6 +185,10 @@ fn rest_fingerprint(host: &DocxHost) -> u64 {
     for (id, accept) in &host.revision_ops {
         h.write(id.as_bytes());
         h.write_u8(u8::from(*accept));
+    }
+    h.write_usize(host.package_ops.len());
+    for op in &host.package_ops {
+        hash_value(op, &mut h);
     }
     h.write_usize(host.source_document_xml.as_ptr() as usize);
     h.write_usize(host.source_document_xml.len());
@@ -247,7 +270,7 @@ impl DocxState {
                 || !is_paragraph(now)
                 || was.get("id") != now.get("id")
                 || !view_paragraph_is_context_free(now)
-                || !same_but_runs(was, now)
+                || !same_but_look(was, now)
             {
                 return Ok(false);
             }
@@ -403,8 +426,8 @@ impl DocxState {
                     }
                     continue;
                 }
-                // Paragraph properties (style, list, ...) can add definitions to `word/styles.xml` and
-                // `word/numbering.xml` on save: only the runs may differ.
+                // Some paragraph properties (style, list) can add definitions to `word/styles.xml` and
+                // `word/numbering.xml` on save: only the runs and the paragraph's own look may differ.
                 // Comments in the paragraph are fine when the edit kept the same ones (the source
                 // check proves each lies wholly inside it).
                 let context_free = match view_paragraph_comment_context(old) {
@@ -417,7 +440,7 @@ impl DocxState {
                 };
                 if !plain[i]
                     || !context_free
-                    || !same_but_runs(old, new)
+                    || !same_but_look(old, new)
                     || picture_runs(old) != picture_runs(new)
                     || !links_of(new).iter().all(|l| links_of(old).contains(l))
                 {
@@ -747,6 +770,17 @@ mod tests {
         "home.numbering",
         "home.style-apply=Heading1",
         "home.style-apply=Normal",
+        "home.align-center",
+        "home.align-justify",
+        "home.line-spacing=1.5",
+        "home.paragraph=before:6;after:0;indent:36;first:-18",
+        "home.shading=FFC000",
+        "home.borders=all",
+        "home.numbering=romanLcPeriod",
+        "home.font-color=scheme:accent2",
+        "home.highlight=00FF00",
+        "home.change-case=toggle",
+        "home.clear-format",
         "review.track-on",
         "review.track-off",
         "edit.undo",
@@ -1199,6 +1233,41 @@ mod tests {
             ],
         );
         // The first key rebuilds in full: the view is not yet one the host rewrote.
+        assert!(quick[1..].iter().all(|q| *q), "{quick:?}");
+    }
+
+    #[test]
+    fn a_paragraphs_own_look_refreshes_incrementally() {
+        // Catches: Center, an indent, line spacing or shading rebuilding the whole view (0.45 s a click on a 300-page
+        // contract), or the quick path leaving the lines or the pages after it where they were.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let state = open_edit(&bytes).expect("open");
+        let blocks = &state.edit.as_ref().unwrap().session.host.blocks;
+        let plain = blocks
+            .iter()
+            .position(|b| {
+                b["type"] == "paragraph"
+                    && b.get("numbering").is_none()
+                    && b["runs"][0]["text"].as_str().is_some_and(|t| t.len() > 60)
+                    && block_comment_ids(b).is_empty()
+            })
+            .expect("a clause");
+        let quick = quick_refreshes(
+            &bytes,
+            &[
+                Op::Caret(plain, 5),
+                Op::Key("x"),
+                Op::Chrome("home.align-center"),
+                Op::Chrome("home.line-spacing=2"),
+                Op::Chrome("home.paragraph=before:24;after:36;indent:72;right:36;first:-18"),
+                Op::Chrome("home.shading=scheme:accent1:40000:60000"),
+                Op::Chrome("home.outdent"),
+                Op::Chrome("edit.undo"),
+                Op::Chrome("home.align-justify"),
+            ],
+        );
         assert!(quick[1..].iter().all(|q| *q), "{quick:?}");
     }
 

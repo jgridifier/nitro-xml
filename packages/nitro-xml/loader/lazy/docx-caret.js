@@ -22,16 +22,9 @@ const STYLE =
   ".nxh{position:absolute;z-index:4;pointer-events:none;top:0;left:0;width:100%;height:100%;overflow:hidden}" +
   ".nxh-r{position:absolute;background:rgba(0,120,215,.35)}";
 
-/** Ribbon/shortcut ids that toggle a character format and so honour a text selection. */
-const CHAR_TOGGLES = new Set([
-  "home.bold", "home.italic", "home.underline", "home.strikethrough",
-  "bold", "italic", "underline", "strike",
-]);
 const CARET_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
-/** Paragraph styles (gallery tiles and the fixed buttons) apply to every selected paragraph (#928). */
-const isStyleCmd = (id) => /^home\.style-(apply=|normal$|title$|heading-[123]$)/.test(id);
-// A font or a size (the two boxes, their lists, Grow Font and Shrink Font) goes on the selected characters too.
-const isFontCmd = (id) => /^home\.(font-(name|size)=|(grow|shrink)-font$)/.test(id);
+/** The Home tab acts on the selected text or its paragraphs; the clipboard has its own path. */
+const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste$|find$|replace$)|bold$|italic$|underline$|strike$)/.test(id);
 
 export function attach(el) {
   if (el._nxc) return;
@@ -247,6 +240,14 @@ export function attach(el) {
     await commit(c);
     updateSel();
     drawHighlights();
+  };
+
+  /** After a repaint that can have put a list number before the text or taken it away: put the selection's ends back. */
+  const rehold = () => {
+    for (const p of [anchor, caret]) {
+      const total = p && p.after !== undefined ? shownIndex(p.bid).total : 0;
+      if (total) p.shown = Math.max(0, total - p.after);
+    }
   };
 
   /** Clear selection, keeping just the caret. */
@@ -1047,6 +1048,7 @@ export function attach(el) {
   const mo = new MutationObserver((records) => {
     blockMap = null;
     if (appendOnly(records)) return;
+    if (anchor) rehold();
     updateSel(); place(true); drawHighlights();
   });
   mo.observe(dom, { childList: true, subtree: true });
@@ -1119,13 +1121,16 @@ export function attach(el) {
       }
     }
     if (op === "cmd" && editable()) preReplaceState = null;
-    // Character toggles format only the selected characters, and the selection stays (#523);
-    // a paragraph style goes to every paragraph the selection touches (#928).
-    if (op === "cmd" && editable() && (CHAR_TOGGLES.has(arg) || isStyleCmd(arg) || isFontCmd(arg))) {
+    // A Home command goes to the selected characters, or to every paragraph the selection touches, and the selection
+    // stays (#523, #928).
+    if (op === "cmd" && editable() && isHomeCmd(arg)) {
       const sa = selArg();
       if (sa) {
+        const ends = [anchor, caret];
+        // A list's number is painted before the text: the ends are held by what follows them.
+        for (const p of ends) p.after = shownIndex(p.bid).total - p.shown;
         const fr = await origAction("docx-sel-format", `${arg}|${sa}`);
-        if (fr && fr.k) { drawHighlights(); return fr; }
+        if (fr && fr.k) { rehold(); drawHighlights(); return fr; }
       }
     }
     const r = await origAction(op, arg);

@@ -8,6 +8,7 @@ pub(crate) mod document_xml;
 mod element;
 mod inline;
 pub(crate) mod numbering_part;
+pub mod package_ops;
 mod paragraph;
 pub(crate) mod picture;
 pub mod revisions;
@@ -211,7 +212,8 @@ pub fn save_docx_with_options(
         numbering_part::add_rels(&mut writer, p, &wants)?;
     }
     ensure_gallery_styles(&mut writer, original, host)?;
-    writer.finish().map_err(|e| e.to_string())
+    let saved = writer.finish().map_err(|e| e.to_string())?;
+    package_ops::apply_all(host, saved)
 }
 
 const GALLERY_STYLES: &[&str] = &["Title", "Heading1", "Heading2", "Heading3"];
@@ -264,6 +266,32 @@ fn ensure_gallery_styles(
 /// drawings or other content the run writer does not model. Used to refuse an edit *before*
 /// the model changes, so nothing is left half-applied (#628).
 pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usize) -> bool {
+    let id_of = |b: &serde_json::Value| b.get("id").and_then(|v| v.as_str()).map(str::to_owned);
+    let Some(id) = host.blocks.get(block_index).and_then(id_of) else {
+        return true;
+    };
+    let Some(base_at) = host
+        .base_blocks
+        .iter()
+        .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+    else {
+        return true; // a new paragraph is written from the model
+    };
+    rewritable_flags(host).get(base_at).copied().unwrap_or(true)
+}
+
+/// Ids of the top-level paragraphs [`paragraph_rewritable`] says no to, for an edit over many paragraphs.
+pub fn unrewritable_ids(host: &crate::edit::host::DocxHost) -> std::collections::HashSet<String> {
+    rewritable_flags(host)
+        .iter()
+        .zip(host.base_blocks.iter())
+        .filter(|(ok, _)| !**ok)
+        .filter_map(|(_, b)| b.get("id").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect()
+}
+
+/// One flag per block of the open package: whether the writer can rewrite it.
+fn rewritable_flags(host: &crate::edit::host::DocxHost) -> std::sync::Arc<Vec<bool>> {
     use nitro_xml_opc::xml::{ns, Element, Node};
     fn body(e: &Element) -> Option<&Element> {
         if e.local == "body" && e.ns.as_deref() == Some(ns::W) {
@@ -274,23 +302,8 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
             _ => None,
         })
     }
-    let Some(id) = host
-        .blocks
-        .get(block_index)
-        .and_then(|b| b.get("id"))
-        .and_then(|v| v.as_str())
-    else {
-        return true;
-    };
-    let Some(base_at) = host
-        .base_blocks
-        .iter()
-        .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(id))
-    else {
-        return true; // a new paragraph is written from the model
-    };
     let source = &host.source_document_xml;
-    let flags = host.rewritable.get_or_build(source, || {
+    host.rewritable.get_or_build(source, || {
         let Ok(doc) = nitro_xml_opc::xml::parse_xml_str(source) else {
             return Vec::new();
         };
@@ -301,8 +314,7 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
             .into_iter()
             .map(|n| n.local != "p" || inline::collect_inline_slots(n).is_some())
             .collect()
-    });
-    flags.get(base_at).copied().unwrap_or(true)
+    })
 }
 
 /// Can the writer change this table's rows and columns without losing content? Looks at the

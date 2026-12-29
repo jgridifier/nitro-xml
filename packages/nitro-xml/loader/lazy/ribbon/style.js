@@ -136,6 +136,10 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.lbl{justify-content:flex-start;width:100%;padding:0 6px;gap:5px}
 .rb.sm.gal{min-width:64px;padding:0 var(--sp);border-color:var(--bd);background:var(--bg);justify-content:flex-start}
 .rb.gal span{overflow:hidden;text-overflow:ellipsis}
+/* Word's Styles gallery: two rows show, the rest scrolls (the caret's style is kept in view), and the arrow lists them all. */
+.rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2{max-height:58px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .r1>.rb{flex:1 0 76px;max-width:104px}
+.rb.lg[data-testid="ribbon-command-styles-more"]{order:1;min-width:16px;width:16px;height:56px;padding:0;justify-content:center;border-color:var(--bd)}
 .rb.g-title span{font-size:15px;font-weight:300}
 .rb.g-h1 span{font-size:14px;font-weight:700}
 .rb.g-h2 span{font-size:var(--t-md);font-weight:700}
@@ -146,13 +150,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.dd>span{font-size:var(--t-xs)}
 .rb.sm.dd.arr{min-width:14px;width:14px;padding:0;justify-content:center;gap:0}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
-/* PowerPoint's and Excel's three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds and the group's name shows. */
-.ox:is([data-app=pptx],[data-app=xlsx]) .rb.sm.lbl{height:22px}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .r1:has(>.rb.lbl){min-height:22px}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
+/* Three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds and the group's name shows. */
+.ox .rb.sm.lbl{height:22px}
+.ox .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
+.ox .rg .r1:has(>.rb.lbl){min-height:22px}
+.ox .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
+.ox .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
+.ox .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
 .spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
 .spl>.rb.lg{height:auto;min-width:0;width:100%}
 .spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}

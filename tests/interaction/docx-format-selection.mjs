@@ -135,6 +135,19 @@ try {
 	await page.waitForTimeout(600);
 	check((await sized(72)) === 'sample', `Grow Font should step only "sample" to 36 pt, got ${JSON.stringify(await sized(72))}`);
 
+	// Catches: a Home button that changes the caret's paragraph or drops the selection (only Bold, Italic and the font did not).
+	const selected = () => page.evaluate(() => document.querySelector('nitro-docx')._nxSel?.text ?? null);
+	const press = async (id) => {
+		await page.locator(`.ox .rbn [data-testid="ribbon-command-${id}"]`).click();
+		await page.waitForTimeout(600);
+	};
+	await press('home.highlight');
+	const lit = [...(await docXml()).matchAll(/<w:r(?: [^>]*)?>(.*?)<\/w:r>/gs)].map((m) => m[1]).filter((r) => r.includes('<w:highlight w:val="yellow"/>'));
+	check(lit.length === 1 && lit[0].includes('>sample<'), `Highlight should color only "sample", got ${JSON.stringify(lit)}`);
+	await press('home.align-center');
+	check(/<w:jc w:val="center"\/>/.test((await docXml()).split('</w:p>').find((p) => p.includes('>sample<')) || ''), 'Center did not center the selected paragraph');
+	check((await selected()) === 'sample', `the selection should stay through Highlight and Center, got ${JSON.stringify(await selected())}`);
+
 	// Enter at the end of a heading, then text: the new paragraph is not a heading.
 	const heading = await page.evaluate(() => {
 		const sr = document.querySelector('nitro-docx').shadowRoot;

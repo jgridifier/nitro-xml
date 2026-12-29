@@ -51,6 +51,10 @@ pub struct DocxEditor {
     active_tab: String,
     read_only: bool,
     caret_run: usize,
+    /// Character formats chosen with nothing selected, waiting at the caret for the next typed text.
+    held: serde_json::Map<String, Value>,
+    /// What the Format Painter picked up.
+    pub painted: Option<crate::edit::home::Painted>,
 }
 
 impl DocxEditor {
@@ -66,6 +70,8 @@ impl DocxEditor {
             active_tab: "home".to_string(),
             read_only: false,
             caret_run: 0,
+            held: serde_json::Map::new(),
+            painted: None,
         }
     }
 
@@ -91,6 +97,10 @@ impl DocxEditor {
     }
 
     pub fn set_caret_block(&mut self, block_index: usize, offset: usize) {
+        let was = self.caret();
+        if (was.block_index, was.offset) != (block_index, offset) {
+            self.held.clear();
+        }
         self.caret_run = self
             .session
             .host
@@ -111,6 +121,44 @@ impl DocxEditor {
         });
     }
 
+    /// The run the caret is in, counted in its paragraph: what a caret with nothing selected reads its look from.
+    pub fn caret_run(&self) -> usize {
+        self.caret_run
+    }
+
+    /// The look of the next typed text: the caret's run with its styles, and what is held on top.
+    pub fn caret_look(&self) -> Value {
+        let mut look = crate::edit::format::resolved_run(
+            &self.session.host,
+            self.print.caret.block_index,
+            self.caret_run,
+        );
+        if let Some(look) = look.as_object_mut() {
+            crate::edit::home::merge_patch(look, &self.held);
+        }
+        look
+    }
+
+    /// Hold a character command at the caret for the next typed text (Word: Bold, then type).
+    pub fn hold(&mut self, command: &crate::edit::home::Command) {
+        let look = crate::edit::format::resolved_run(
+            &self.session.host,
+            self.print.caret.block_index,
+            self.caret_run,
+        );
+        self.held = command.hold(&look, &self.held);
+    }
+
+    /// The formats held at the caret; it holds none after this.
+    pub fn take_held(&mut self) -> serde_json::Map<String, Value> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// Hold `formats` at the caret (they move on with it: Enter keeps them for the new paragraph).
+    pub fn hold_formats(&mut self, formats: serde_json::Map<String, Value>) {
+        self.held = formats;
+    }
+
     /// Home toggles on for the caret: the character toggles read the run the caret sits in (the
     /// run they flip); Subscript / Superscript read that run's `verticalAlign`; the alignment
     /// buttons read the caret paragraph's resolved alignment (direct, else its style, else Word's
@@ -118,15 +166,12 @@ impl DocxEditor {
     /// paragraph is in, direct or from its style (#610).
     pub fn pressed_commands(&self) -> Vec<&'static str> {
         let block_index = self.print.caret.block_index;
-        let Some(block) = self.session.host.blocks.get(block_index) else {
+        let Some(block) = self.session.host.block_at(block_index) else {
             return Vec::new();
         };
         let mut on = Vec::new();
-        let run = block
-            .get("runs")
-            .and_then(|r| r.as_array())
-            .and_then(|r| r.get(self.caret_run));
-        if let Some(run) = run {
+        if block.get("runs").is_some() {
+            let look = self.caret_look();
             on.extend(
                 [
                     ("bold", "home.bold"),
@@ -135,10 +180,10 @@ impl DocxEditor {
                     ("strike", "home.strikethrough"),
                 ]
                 .into_iter()
-                .filter(|(key, _)| run.get(*key).and_then(|v| v.as_bool()) == Some(true))
+                .filter(|(key, _)| look.get(*key).and_then(|v| v.as_bool()) == Some(true))
                 .map(|(_, id)| id),
             );
-            match run.get("verticalAlign").and_then(|v| v.as_str()) {
+            match look.get("verticalAlign").and_then(|v| v.as_str()) {
                 Some("subscript") => on.push("home.subscript"),
                 Some("superscript") => on.push("home.superscript"),
                 _ => {}
@@ -164,31 +209,13 @@ impl DocxEditor {
     /// `justify`, resolved through its paragraph style when it has no direct `w:jc`.
     fn caret_paragraph_align(&self) -> &'static str {
         let host = &self.session.host;
-        let Some(block) = host.blocks.get(self.print.caret.block_index) else {
-            return "left";
+        let index = self.print.caret.block_index;
+        let value = |key: &str| {
+            crate::edit::home::paragraph_value(host, index, key, false)
+                .and_then(|v| v.as_str().map(str::to_owned))
         };
-        let resolved = host.paragraph_styles.as_ref().map(|catalog| {
-            crate::styles::resolve_paragraph_formatting(
-                &crate::styles::ParagraphProps {
-                    id: String::new(),
-                    style: block
-                        .get("style")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    numbering: None,
-                    direct: block.clone(),
-                },
-                catalog,
-            )
-        });
-        let read = |v: &Value| v.get("align").and_then(Value::as_str).map(str::to_owned);
-        let rtl = block.get("direction").and_then(Value::as_str) == Some("rtl");
-        match resolved
-            .as_ref()
-            .and_then(read)
-            .or_else(|| read(block))
-            .as_deref()
-        {
+        let rtl = value("direction").as_deref() == Some("rtl");
+        match value("align").as_deref() {
             Some("center") => "center",
             Some("right") => "right",
             Some("justify") => "justify",
@@ -203,8 +230,7 @@ impl DocxEditor {
     pub fn caret_style_id(&self) -> String {
         self.session
             .host
-            .blocks
-            .get(self.print.caret.block_index)
+            .block_at(self.print.caret.block_index)
             .and_then(|b| b.get("style"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
@@ -215,12 +241,8 @@ impl DocxEditor {
     /// The font and the size in points that the caret's run shows (the ribbon's two font boxes). The font is empty
     /// when nothing names one.
     pub fn caret_font(&self) -> (String, f64) {
-        use crate::edit::format::{resolved_run, run_font_family, run_font_pt};
-        let run = resolved_run(
-            &self.session.host,
-            self.print.caret.block_index,
-            self.caret_run,
-        );
+        use crate::edit::format::{run_font_family, run_font_pt};
+        let run = self.caret_look();
         (run_font_family(&run).unwrap_or_default(), run_font_pt(&run))
     }
 
@@ -357,6 +379,8 @@ mod tests {
             active_tab: "home".into(),
             read_only: false,
             caret_run: 0,
+            held: serde_json::Map::new(),
+            painted: None,
         };
         let ev = KeyEvent {
             key: "f".into(),

@@ -67,17 +67,20 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+_, Mod+Shift+code:Minus | home.border-none | Remove borders |
 | xlsx | Mod+Shift+&, Mod+Shift+code:Digit7 | home.border-outside | Outline border |
 | docx | Mod+Shift+L | home.bullets | Bullets |
+| docx | Mod+  | home.clear-format | Clear All Formatting |
 | pptx | Mod+D | home.duplicate | Duplicate |
 | xlsx | Mod+D | home.fill-down | Fill Down |
 | xlsx | Mod+R | home.fill-right | Fill Right |
 | docx, pptx | Mod+F | home.find | Find |
 | xlsx | Mod+F | home.find | Find |
+| docx | Mod+Shift+C | home.format-copy | Copy Formatting |
 | pptx | Mod+Shift+C | home.format-copy | Copy Formatting |
 | xlsx | Mod+Shift+C | home.format-copy | Copy Formatting |
 | xlsx | Mod+Shift+$, Mod+Shift+code:Digit4 | home.format-currency | Currency format |
 | xlsx | Mod+Shift+#, Mod+Shift+code:Digit3 | home.format-date | Date format |
 | xlsx | Mod+Shift+~, Mod+Shift+code:Backquote | home.format-general | General number format |
 | xlsx | Mod+Shift+!, Mod+Shift+code:Digit1 | home.format-number | Number format |
+| docx | Mod+Shift+V | home.format-paste | Paste Formatting |
 | pptx | Mod+Shift+V | home.format-paste | Paste Formatting |
 | xlsx | Mod+Shift+V | home.format-paste | Paste Formatting |
 | xlsx | Mod+Shift+%, Mod+Shift+code:Digit5 | home.format-percent | Percentage format |
@@ -85,6 +88,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+@, Mod+Shift+code:Digit2 | home.format-time | Time format |
 | xlsx | Mod+G, F5 | home.go-to | Go To |
 | pptx | Mod+G | home.group | Group |
+| docx | Mod+Shift+>, Mod+Shift+., Mod+] | home.grow-font | Increase Font Size |
 | pptx | Mod+Shift+>, Mod+Shift+., Mod+] | home.grow-font | Increase Font Size |
 | docx | Mod+M | home.indent | Increase Indent |
 | docx, pptx | Mod+I | home.italic | Italic |
@@ -97,8 +101,12 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | docx, pptx | Mod+H | home.replace | Replace |
 | xlsx | Mod+H | home.replace | Replace |
 | pptx | Mod+A | home.select-all | Select All |
+| docx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |
 | pptx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |
 | xlsx | Mod+5 | home.strikethrough | Strikethrough |
+| docx | Mod+Alt+1 | home.style-heading-1 | Heading 1 |
+| docx | Mod+Alt+2 | home.style-heading-2 | Heading 2 |
+| docx | Mod+Alt+3 | home.style-heading-3 | Heading 3 |
 | docx, pptx | Mod+U | home.underline | Underline |
 | xlsx | Mod+U, Mod+4 | home.underline | Underline |
 | pptx | Mod+Shift+G | home.ungroup | Ungroup |

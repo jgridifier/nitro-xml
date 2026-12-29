@@ -11,6 +11,7 @@ pub mod equation;
 pub mod find;
 pub mod format;
 pub mod header_footer;
+pub mod home;
 pub mod host;
 pub mod numbering;
 pub mod paste;

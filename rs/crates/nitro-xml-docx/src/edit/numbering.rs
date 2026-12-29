@@ -75,26 +75,31 @@ pub fn ensure_list_definition(host: &mut DocxHost, kind: &str) -> Result<u32, Ed
     Ok(num_id)
 }
 
-/// Left indent (twips) of a generated list level; level 0 keeps the parser's unindented default.
-pub(crate) fn generated_level_indent(level: i64) -> Option<i64> {
-    (level > 0).then(|| 720 + 720 * level)
+/// Left indent (twips) of a generated list level: half an inch more per level, the marker a quarter inch before (Word).
+pub(crate) fn generated_level_indent(level: i64) -> i64 {
+    720 + 720 * level
+}
+
+/// `lvlText` of `level` in a list whose first level reads `first` (`%1)` gives `%2)`): bullets repeat theirs.
+pub(crate) fn level_text(fmt: &str, first: &str, level: i64) -> String {
+    if fmt == "bullet" {
+        first.to_owned()
+    } else {
+        first.replace("%1", &format!("%{}", level + 1))
+    }
 }
 
 /// Levels 0..=8 so Tab can demote a list this editor created without leaving an undefined `ilvl`.
 pub(crate) fn default_levels(fmt: &str, lvl_text: &str) -> Value {
     let mut levels = serde_json::Map::new();
     for level in 0..=MAX_LEVEL {
-        let text = if fmt == "bullet" {
-            lvl_text.to_owned()
-        } else {
-            format!("%{}.", level + 1)
-        };
-        let mut def = json!({ "level": level, "start": 1, "numFmt": fmt, "lvlText": text });
-        if let Some(left) = generated_level_indent(level) {
-            def["indentLeftTwips"] = json!(left);
-            def["hangingTwips"] = json!(360);
-        }
-        levels.insert(level.to_string(), def);
+        levels.insert(
+            level.to_string(),
+            json!({
+                "level": level, "start": 1, "numFmt": fmt, "lvlText": level_text(fmt, lvl_text, level),
+                "indentLeftTwips": generated_level_indent(level), "hangingTwips": 360,
+            }),
+        );
     }
     Value::Object(levels)
 }
@@ -115,6 +120,171 @@ fn find_num_id(catalog: &serde_json::Value, fmt: &str) -> Option<u32> {
         }
     }
     None
+}
+
+/// The list a `home.bullets=` / `home.numbering=` choice names: level 0's `numFmt` and `lvlText`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListStyle {
+    pub fmt: &'static str,
+    pub text: String,
+}
+
+/// The Bullets gallery, by the names PowerPoint's gallery sends too.
+const BULLETS: &[(&str, &str)] = &[
+    ("filled-round", "•"),
+    ("hollow-round", "o"),
+    ("filled-square", "▪"),
+    ("hollow-square", "□"),
+    ("star", "❖"),
+    ("arrow", "➢"),
+    ("check", "✓"),
+    ("dash", "–"),
+];
+
+/// The Numbering gallery, by its `a:buAutoNum` names: `(name, numFmt, what follows the number)`.
+const NUMBERS: &[(&str, &str, &str)] = &[
+    ("arabicPeriod", "decimal", "."),
+    ("arabicParenR", "decimal", ")"),
+    ("romanUcPeriod", "upperRoman", "."),
+    ("alphaUcPeriod", "upperLetter", "."),
+    ("alphaLcParenR", "lowerLetter", ")"),
+    ("alphaLcPeriod", "lowerLetter", "."),
+    ("romanLcPeriod", "lowerRoman", "."),
+];
+
+impl ListStyle {
+    /// The gallery entry `name`; `None` for a name neither gallery has.
+    pub fn named(name: &str) -> Option<Self> {
+        if let Some((_, glyph)) = BULLETS.iter().find(|(n, _)| *n == name) {
+            return Some(Self {
+                fmt: "bullet",
+                text: (*glyph).to_owned(),
+            });
+        }
+        let (_, fmt, after) = NUMBERS.iter().find(|(n, _, _)| *n == name)?;
+        Some(Self {
+            fmt,
+            text: format!("%1{after}"),
+        })
+    }
+
+    pub fn is_bullet(&self) -> bool {
+        self.fmt == "bullet"
+    }
+
+    fn of_level(level: &Value) -> Option<(&str, &str)> {
+        Some((
+            level.get("numFmt").and_then(Value::as_str)?,
+            level.get("lvlText").and_then(Value::as_str)?,
+        ))
+    }
+}
+
+/// The gallery name of the list paragraph `block_index` is in, for the galleries' check; empty for no list or one the
+/// galleries do not hold.
+pub fn paragraph_list_name(host: &DocxHost, block_index: usize) -> &'static str {
+    let level = paragraph_list(host, block_index).and_then(|(num, level)| {
+        resolve_numbering_level(host.numbering_catalog.as_ref()?, &num.to_string(), level)
+            .map(|l| (l, level))
+    });
+    let Some((def, level)) = level else { return "" };
+    let Some((fmt, text)) = ListStyle::of_level(&def) else {
+        return "";
+    };
+    if fmt == "bullet" {
+        // Word's own round bullet is the Symbol font's.
+        let text = if text == "\u{f0b7}" { "•" } else { text };
+        return BULLETS.iter().find(|(_, g)| *g == text).map_or("", |b| b.0);
+    }
+    let after = text.trim_start_matches(&format!("%{}", level + 1));
+    NUMBERS
+        .iter()
+        .find(|(_, f, a)| *f == fmt && *a == after)
+        .map_or("", |n| n.0)
+}
+
+/// Put the paragraphs in one list of `style`. Bullets share a definition; numbers go on from the list right above when
+/// it has the same look, and start again at 1 otherwise (Word).
+pub fn set_list(
+    host: &mut DocxHost,
+    paragraphs: &[usize],
+    style: &ListStyle,
+) -> Result<(), EditError> {
+    let Some(&first) = paragraphs.first() else {
+        return Ok(());
+    };
+    let above = first.checked_sub(1).filter(|_| first < host.blocks.len());
+    let above = above.and_then(|p| paragraph_list(host, p)).map(|(n, _)| n);
+    let looks = |host: &DocxHost, num: i64| {
+        let level = resolve_numbering_level(host.numbering_catalog.as_ref()?, &num.to_string(), 0)?;
+        ListStyle::of_level(&level).map(|(f, t)| f == style.fmt && t == style.text)
+    };
+    let num = match above {
+        Some(n) if looks(host, n) == Some(true) => n as u32,
+        _ => add_list(host, style, style.is_bullet())?,
+    };
+    for &p in paragraphs {
+        let level = paragraph_list(host, p).map_or(0, |(_, level)| level);
+        let defined = host
+            .numbering_catalog
+            .as_ref()
+            .and_then(|c| resolve_numbering_level(c, &num.to_string(), level))
+            .is_some();
+        apply_numbering(host, p, num, if defined { level as u32 } else { 0 })?;
+    }
+    Ok(())
+}
+
+/// A definition of `style`: with `reuse` one the document has, else a new one, whose numbers count from 1.
+fn add_list(host: &mut DocxHost, style: &ListStyle, reuse: bool) -> Result<u32, EditError> {
+    let other = |message: &str| EditError::Other {
+        message: message.into(),
+    };
+    let catalog = host
+        .numbering_catalog
+        .get_or_insert_with(|| json!({ "abstractNums": {}, "nums": {}, "warnings": [] }));
+    let same = |catalog: &Value, num: &Value| {
+        let levels = catalog
+            .get("abstractNums")?
+            .get(num.get("abstractNumId")?.as_str()?)?
+            .get("levels")?;
+        levels.get("1")?;
+        ListStyle::of_level(levels.get("0")?).map(|(f, t)| f == style.fmt && t == style.text)
+    };
+    if reuse {
+        let nums = catalog.get("nums").and_then(Value::as_object);
+        for (id, num) in nums.into_iter().flatten() {
+            if same(catalog, num) == Some(true) {
+                if let Ok(id) = id.parse() {
+                    return Ok(id);
+                }
+            }
+        }
+    }
+    let ids = |part: &str| {
+        next_id(
+            catalog
+                .get(part)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|o| o.keys().map(String::as_str)),
+        )
+    };
+    let id = ids("abstractNums").max(ids("nums"));
+    let key = id.to_string();
+    let mut put = |part: &str, value: Value| {
+        catalog
+            .get_mut(part)
+            .and_then(Value::as_object_mut)
+            .map(|o| o.insert(key.clone(), value))
+            .ok_or_else(|| other("the numbering catalog is not a map"))
+    };
+    put(
+        "abstractNums",
+        json!({ "id": key, "levels": default_levels(style.fmt, &style.text) }),
+    )?;
+    put("nums", json!({ "id": key, "abstractNumId": key }))?;
+    Ok(id)
 }
 
 fn next_id<'a>(keys: impl Iterator<Item = &'a str>) -> u32 {

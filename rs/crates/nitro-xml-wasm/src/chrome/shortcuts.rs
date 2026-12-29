@@ -770,6 +770,22 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
         "home.line-spacing-double",
     ),
     cmd(&["Mod+5"], "1.5 line spacing", "home.line-spacing-1-5"),
+    cmd(&["Mod+Alt+1"], "Heading 1", "home.style-heading-1"),
+    cmd(&["Mod+Alt+2"], "Heading 2", "home.style-heading-2"),
+    cmd(&["Mod+Alt+3"], "Heading 3", "home.style-heading-3"),
+    cmd(&["Mod+Shift+C"], "Copy Formatting", "home.format-copy"),
+    cmd(&["Mod+Shift+V"], "Paste Formatting", "home.format-paste"),
+    cmd(
+        &["Mod+Shift+>", "Mod+Shift+.", "Mod+]"],
+        "Increase Font Size",
+        "home.grow-font",
+    ),
+    cmd(
+        &["Mod+Shift+<", "Mod+Shift+,", "Mod+["],
+        "Decrease Font Size",
+        "home.shrink-font",
+    ),
+    cmd(&["Mod+ "], "Clear All Formatting", "home.clear-format"),
 ];
 
 /// PowerPoint shortcuts; each id is the ribbon command of the same name.

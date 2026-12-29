@@ -9,10 +9,10 @@ const pptxRibbon = readFileSync(
   fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/pptx_edit.rs", import.meta.url)),
   "utf8",
 );
-const docxRibbon = readFileSync(
-  fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/docx_edit.rs", import.meta.url)),
-  "utf8",
-);
+const docxRibbon = ["mod", "home", "insert", "layout", "table", "picture"]
+  .map((name) => readFileSync(fileURLToPath(new URL(`../../../../rs/crates/nitro-xml-wasm/src/docx_ribbon/${name}.rs`, import.meta.url)), "utf8"))
+  .concat(readFileSync(fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/docx_edit.rs", import.meta.url)), "utf8"))
+  .join("\n");
 
 const cmds = (format) => MANIFEST[format].groups.flatMap((g) => g.items).map((it) => it.c).filter(Boolean);
 
@@ -40,7 +40,7 @@ describe("embedded pptx and docx toolbars", () => {
     // Catches: an embedded Word button for a slide command, or a table command the editor does not write.
     const bound = cmds("docx");
     assert.ok(bound.length >= 12);
-    for (const id of bound) assert.ok(docxRibbon.includes(`id: "${id}"`), `${id} is not on the docx ribbon`);
+    for (const id of bound) assert.ok(docxRibbon.includes(`("${id}", "`), `${id} is not on the docx ribbon`);
     for (const id of ["file.save", "edit.undo", "home.cut", "home.copy", "home.paste", "home.bold", "home.strikethrough", "home.highlight", "home.font-color", "home.font-name", "home.indent", "home.outdent", "home.line-spacing", "home.shading", "home.border-bottom", "home.border-top", "home.border-left", "home.border-right", "home.border-double", "home.border-dash", "home.border-dot", "home.landscape", "home.narrow-margins", "home.moderate-margins", "home.wide-margins", "home.page-a4", "home.page-legal", "home.page-break-before", "home.space-before", "home.space-after", "home.hanging-indent", "home.first-line", "home.indent-right", "home.outdent-right", "home.double-underline", "home.caps", "home.small-caps", "home.double-strike", "home.hidden", "home.expand-spacing", "home.condense-spacing", "home.scale-up", "home.scale-down", "home.grow-font", "home.shrink-font", "home.subscript", "home.superscript", "home.align-justify", "home.numbering", "home.bullets", "home.style-normal", "home.style-title", "home.style-heading-1", "home.style-heading-2", "home.style-heading-3", "insert.page-break", "insert.picture", "insert.table", "table.insert-row", "table.delete-row", "table.insert-column", "table.delete-column", "table.cell-text", "table.delete"]) {
       assert.ok(bound.includes(id), `missing embedded docx command ${id}`);
     }

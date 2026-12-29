@@ -26,6 +26,7 @@ import { attachFontBoxes } from "./font-box.js";
 import { attachSizeBoxes } from "./size-box.js";
 import { attachColorPickers } from "./color-menu.js";
 import { XLSX_SPEC } from "./color-spec-xlsx.js";
+import { DOCX_SPEC } from "./color-spec-docx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
 import { attachTableGallery } from "./table-gallery.js";
 import { attachShapeGallery } from "./shape-gallery.js";
@@ -37,7 +38,7 @@ import { attachKeyTips } from "./keytips.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { focused, fromFrame, markRoot } from "../frame-scope.js";
 import { mountHostButtons } from "./host-buttons.js";
-import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
+import { markCurrentStyle, moreStyles, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
 /** File menu entries by the command id a host hides (`el.ribbon.hide`). */
 const FILE_ID = { new: "file.new", open: "file.open", save: "file.save", print: "file.print", pdf: "file.export-pdf" };
@@ -292,8 +293,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // xlsx: keep a ribbon / status-bar zoom as that sheet's zoomScale (saved when editable).
     return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) ? (await el.shellAction("zoom-save", ""), r) : r;
   };
-  // Home > Format Painter (#589): brush mode for editable workbooks and decks.
-  const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync(), life: signal }) : null;
+  // Home > Format Painter (#589): brush mode for an editable file.
+  const painter = edit && full ? createPainter({ el: o.el, root, act, sync: () => sync(), life: signal }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind, now, ends) => {
@@ -337,8 +338,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       ? attachTablePicker({ root, el: o.el, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   const pickers =
-    (o.format === "pptx" || o.format === "xlsx") && edit && full
-      ? attachColorPickers({ spec: o.format === "xlsx" ? XLSX_SPEC : undefined, root, act, ch: () => o.el._ch, byKey, testId, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+    edit && full
+      ? attachColorPickers({ spec: { xlsx: XLSX_SPEC, docx: DOCX_SPEC }[o.format], root, act, ch: () => o.el._ch, byKey, testId, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   const layouts =
     o.format === "pptx" && edit && full
@@ -490,6 +491,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const ch = () => o.el._ch;
   /** The active sheet's print setup, as the engine's chrome carries it on the active sheet tab (`data-pl`); empty before there is one. */
   const pageLayoutState = () => {
+    // Word: the caret's section (`data-wsect` on the strip).
+    if (o.format === "docx") return JSON.parse(ch()?.querySelector("[data-wsect]")?.dataset.wsect || "{}");
     const raw = ch()?.querySelector('.t button[aria-current="true"]')?.dataset.pl;
     return raw ? JSON.parse(raw) : {};
   };
@@ -1513,7 +1516,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   async function refreshStyleGallery() {
     const list = await readQuickStyles(o.el);
     styleGroup.rows = list && list.length ? quickStyleRows(list) : staticStyleRows;
-    for (const x of styleGroup.rows.flat()) byKey.set(x.k, x);
+    styleGroup.big = list && list.length ? [moreStyles(list)] : [];
+    for (const x of [...styleGroup.rows.flat(), ...styleGroup.big.flatMap((b) => [b, ...b.m])]) byKey.set(x.k, x);
     if ($("[role=tab][data-t][aria-selected=true]")?.dataset.t === "Home") selectTab("Home");
   }
   if (styleGroup) onEl("nitro-parse-complete", () => void refreshStyleGallery().catch((e) => o.el._emitError(e)));

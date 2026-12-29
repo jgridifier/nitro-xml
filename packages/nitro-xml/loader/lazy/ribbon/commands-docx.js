@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: MIT
+// Word's ribbon tabs for the editor: groups and controls in Word's order, with Word's names (field letters: commands.js).
+// A control whose command the engine's strip does not emit is hidden (`officeCommandHidden`), so nothing here is a dead button.
+// `commands.js` calls these while it builds the tabs; the helpers come from there, so nothing here may use them at load time.
+import {
+  BULLET_GALLERY,
+  CASE_MODES,
+  COMMENT_NAV,
+  FIND_REPLACE,
+  FONT_NAMES,
+  FONT_SIZES,
+  LINE_SPACINGS,
+  NUMBER_GALLERY,
+  colorSplit,
+  fontBox,
+  formatPainter,
+  it,
+  menu,
+  splitMenu,
+} from "./commands.js";
+
+/** A menu entry the Layout tab's menus tick when the caret's section has that value (`data-wsect`). */
+const page = (command, key, value, icon, label, tip) => it(`layout.${command}=${value}`, icon, label, tip || label, { pg: [key, value] });
+
+// ---- Home ----
+
+const clipboard = () => ({
+  g: "Clipboard",
+  big: [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")],
+  rows: [
+    [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)", { lbl: 1 })],
+    [it("home.copy", "copy", "Copy", "Copy (Ctrl+C)", { lbl: 1 })],
+    [{ ...formatPainter, lbl: 1 }],
+  ],
+});
+
+// At most two rows (face/size, then emphasis). Less-common effects go in a dropdown. Alignment is not a Font command.
+const UNDERLINES = [
+  ["single", "Underline"],
+  ["double", "Double Underline"],
+  ["thick", "Thick Underline"],
+  ["dotted", "Dotted Underline"],
+  ["dash", "Dashed Underline"],
+  ["wave", "Wave Underline"],
+  ["none", "None"],
+];
+const underlineMenu = () => UNDERLINES.map(([v, l]) => it(`home.underline=${v}`, v === "double" ? "doubleUnderline" : "underline", l, l === "None" ? "No underline" : l));
+
+const font = () => ({
+  g: "Font",
+  cmp: 1,
+  rows: [
+    [
+      fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
+      fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
+      it("home.grow-font", "grow", "Grow font", "Increase the font size (Ctrl+Shift+>)"),
+      it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size (Ctrl+Shift+<)"),
+      it("home.clear-format", "clear", "Clear All Formatting", "Clear All Formatting (Ctrl+Space)"),
+    ],
+    [
+      it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
+      it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }),
+      it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }),
+      { ...menu("chevDown", "", underlineMenu(), "Underline: pick a line"), tid: "underline-options", arr: 1 },
+      it("home.strikethrough", "strike", "Strikethrough", "Strikethrough", { p: 1 }),
+      it("home.subscript", "subscript", "Subscript", "Subscript", { p: 1 }),
+      it("home.superscript", "superscript", "Superscript", "Superscript", { p: 1 }),
+      { ...menu("caps", "Change Case", CASE_MODES.map(([v, l]) => it(`home.change-case=${v}`, "caps", l, `Change case: ${l}`)), "Change Case"), tid: "change-case" },
+      menu("smallCaps", "Effects", [
+        it("home.double-strike", "doubleStrike", "Double strikethrough", "Double strikethrough"),
+        it("home.small-caps", "smallCaps", "Small caps", "Small caps"),
+        it("home.caps", "caps", "All caps", "All caps"),
+        it("home.hidden", "hidden", "Hidden", "Hidden text"),
+        it("home.expand-spacing", "expandSpacing", "Expand spacing", "Expand character spacing by 1 pt"),
+        it("home.condense-spacing", "condenseSpacing", "Condense spacing", "Condense character spacing by 1 pt"),
+        it("home.scale-up", "scaleUp", "Widen letters", "Increase character scale by 10%"),
+        it("home.scale-down", "scaleDown", "Narrow letters", "Decrease character scale by 10%"),
+      ], "Font effects"),
+      ...colorSplit("home.highlight", "highlight", "Text Highlight Color", "highlight"),
+      ...colorSplit("home.font-color", "color", "Font Color", "font"),
+    ],
+  ],
+});
+
+/** The arrow beside a button: its menu of choices. */
+const options = (tid, tip, items) => ({ ...menu("chevDown", "", items, tip), tid, arr: 1 });
+
+const lineMenu = () => [
+  ...LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })),
+  { ...it("home.paragraph", "spacing", "Line Spacing Options…", "Paragraph: spacing before and after, exact line spacing and indents"), dlg: "paragraph" },
+  it("home.space-before", "spaceBefore", "Space Before Paragraph", "Add or remove 12 pt before the paragraph"),
+  it("home.space-after", "spaceAfter", "Space After Paragraph", "Add or remove 12 pt after the paragraph"),
+];
+
+const BORDERS = [
+  ["bottom", "borderBottom", "Bottom Border"],
+  ["top", "borderTop", "Top Border"],
+  ["left", "borderLeft", "Left Border"],
+  ["right", "borderRight", "Right Border"],
+  ["none", "borderNone", "No Border"],
+  ["all", "borderAll", "All Borders"],
+  ["outside", "borderOutside", "Outside Borders"],
+  ["inside", "borderInside", "Inside Borders"],
+];
+const borderMenu = () => [
+  ...BORDERS.map(([v, i, l]) => it(`home.borders=${v}`, i, l, `${l} on the paragraphs`)),
+  it("home.border-double", "borderDouble", "Double Bottom Border", "Double line under the paragraph"),
+  it("home.border-dash", "borderDash", "Dashed Bottom Border", "Dashed line under the paragraph"),
+  it("home.border-dot", "borderDot", "Dotted Bottom Border", "Dotted line under the paragraph"),
+];
+
+const paragraph = () => ({
+  g: "Paragraph",
+  cmp: 1,
+  rows: [
+    [
+      it("home.bullets", "bullet", "Bullets", "Bulleted list (Ctrl+Shift+L)", { p: 1 }),
+      options("bullets-options", "Bullets: pick a style", BULLET_GALLERY.filter((x) => !x.dlg)),
+      it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
+      options("numbering-options", "Numbering: pick a style", NUMBER_GALLERY.filter((x) => !x.dlg)),
+      it("home.outdent", "outdent", "Decrease indent", "Decrease Indent (Ctrl+Shift+M)"),
+      it("home.indent", "indent", "Increase indent", "Increase Indent (Ctrl+M)"),
+    ],
+    [
+      it("home.align-left", "left", "Align left", "Align left (Ctrl+L)", { p: 1 }),
+      it("home.align-center", "center", "Center", "Center (Ctrl+E)", { p: 1 }),
+      it("home.align-right", "right", "Align right", "Align right (Ctrl+R)", { p: 1 }),
+      it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)", { p: 1 }),
+      { ...menu("spacing", "", lineMenu(), "Line and Paragraph Spacing"), tid: "spacing" },
+      ...colorSplit("home.shading", "shade", "Shading", "shading"),
+      { ...menu("borderBottom", "", borderMenu(), "Borders"), tid: "borders" },
+    ],
+  ],
+});
+
+const styles = () => ({
+  g: "Styles",
+  rows: [[
+    it("home.style-normal", "styleNormal", "Normal", "Normal", { gal: "normal" }),
+    it("home.style-title", "styleTitle", "Title", "Title", { gal: "title" }),
+    it("home.style-heading-1", "styleH1", "Heading 1", "Heading 1", { gal: "h1" }),
+    it("home.style-heading-2", "styleH2", "Heading 2", "Heading 2", { gal: "h2" }),
+    it("home.style-heading-3", "styleH3", "Heading 3", "Heading 3", { gal: "h3" }),
+  ]],
+});
+
+const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLACE, big: FIND_REPLACE.big.map((x) => ({ ...x })) }];
+
+// ---- Insert ----
+
+const insert = (symbols) => [
+  {
+    g: "Pages",
+    big: [it("insert.page-break", "pageBreak", "Page Break", "Page Break (Ctrl+Enter): continue on the next page")],
+  },
+  {
+    g: "Tables",
+    big: [it("insert.table", "table", "Table", "Insert a table")],
+  },
+  {
+    g: "Pictures",
+    big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
+  },
+  symbols,
+];
+
+// ---- Layout ----
+
+const layout = () => [
+  {
+    g: "Page Setup",
+    big: [
+      {
+        ...menu("moderateMargins", "Margins", [
+          page("margins", "margins", "normal", "moderateMargins", "Normal", "Normal: 1 in on every side"),
+          page("margins", "margins", "narrow", "narrowMargins", "Narrow", "Narrow: half an inch on every side"),
+          page("margins", "margins", "moderate", "moderateMargins", "Moderate", "Moderate: 1 in top and bottom, 0.75 in left and right"),
+          page("margins", "margins", "wide", "wideMargins", "Wide", "Wide: 1 in top and bottom, 2 in left and right"),
+        ], "Margins: the white space around the text"),
+        c: "layout.margins",
+        tid: "layout.margins",
+      },
+      {
+        ...menu("landscape", "Orientation", [
+          page("orientation", "orientation", "portrait", "pageA4", "Portrait"),
+          page("orientation", "orientation", "landscape", "landscape", "Landscape"),
+        ], "Orientation: portrait or landscape pages"),
+        c: "layout.orientation",
+        tid: "layout.orientation",
+      },
+      {
+        ...menu("pageA4", "Size", [
+          page("size", "size", "letter", "pageA4", "Letter", 'Letter: 8.5" x 11"'),
+          page("size", "size", "tabloid", "pageA4", "Tabloid", 'Tabloid: 11" x 17"'),
+          page("size", "size", "legal", "pageLegal", "Legal", 'Legal: 8.5" x 14"'),
+          page("size", "size", "executive", "pageA4", "Executive", 'Executive: 7.25" x 10.5"'),
+          page("size", "size", "a3", "pageA4", "A3", "A3: 29.7 x 42 cm"),
+          page("size", "size", "a4", "pageA4", "A4", "A4: 21 x 29.7 cm"),
+          page("size", "size", "a5", "pageA4", "A5", "A5: 14.8 x 21 cm"),
+          page("size", "size", "b4", "pageA4", "B4 (JIS)", "B4 (JIS): 25.7 x 36.4 cm"),
+          page("size", "size", "b5", "pageA4", "B5 (JIS)", "B5 (JIS): 18.2 x 25.7 cm"),
+        ], "Size: the paper the document is laid out for"),
+        c: "layout.size",
+        tid: "layout.size",
+      },
+      {
+        ...menu("columns", "Columns", [
+          page("columns", "columns", "1", "columns", "One"),
+          page("columns", "columns", "2", "columns", "Two"),
+          page("columns", "columns", "3", "columns", "Three"),
+          page("columns", "columns", "left", "columns", "Left", "Left: two columns, the left one narrower"),
+          page("columns", "columns", "right", "columns", "Right", "Right: two columns, the right one narrower"),
+        ], "Columns: set the text in columns"),
+        c: "layout.columns",
+        tid: "layout.columns",
+      },
+    ],
+  },
+  {
+    g: "Breaks",
+    big: [it("home.page-break-before", "pageBreakBefore", "Page break before", "Start this paragraph on a new page")],
+  },
+];
+
+// ---- Review ----
+
+const review = () => [
+  {
+    g: "Comments",
+    big: [
+      { i: "commentNew", l: "New Comment", t: "Add a comment on the selection (Ctrl+Alt+M)", cm: "new" },
+      { i: "commentDel", l: "Delete", t: "Delete the current comment and its replies", cm: "delete" },
+      { i: "commentDone", l: "Resolve", t: "Resolve or reopen the current comment", cm: "resolve" },
+      ...COMMENT_NAV,
+    ],
+  },
+  {
+    g: "Tracking",
+    big: [
+      { i: "trackChanges", l: "Track Changes", t: "Record typing and deleting as tracked changes", tc: 1, p: 1 },
+      { i: "reviewPane", l: "Reviewing Pane", t: "Show or hide the list of tracked changes", rp: 1, p: 1 },
+      it("review.view-all", "markupAll", "All Markup", "Show insertions and deletions in each reviewer's colour"),
+      it("review.view-simple", "markupSimple", "Simple Markup", "Show the final text with a bar beside changed lines"),
+      it("review.view-final", "markupNone", "No Markup", "Show the final text with every change applied"),
+      it("review.view-original", "markupOriginal", "Original", "Show the text as it was before the changes"),
+    ],
+  },
+  {
+    g: "Changes",
+    big: [
+      { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
+      { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
+      it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
+      splitMenu("accept", "Accept", [
+        it("review.accept", "accept", "Accept This Change", "Accept the change at the cursor, or the next one"),
+        it("review.accept-all", "acceptAll", "Accept All Changes", "Accept every change in the document"),
+      ]),
+      it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
+      splitMenu("reject", "Reject", [
+        it("review.reject", "reject", "Reject This Change", "Reject the change at the cursor, or the next one"),
+        it("review.reject-all", "rejectAll", "Reject All Changes", "Reject every change in the document"),
+      ]),
+      // Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane.
+      { i: "reviewPane", l: "0 changes", t: "Tracked changes: show the Reviewing Pane", rc: 1 },
+    ],
+  },
+];
+
+// ---- Table Design and Table Layout (while the caret is in a table) ----
+
+/** Rows and columns at the caret's cell. Ids are engine `tablelayout.*` commands. */
+const tableLayout = () => [
+  {
+    g: "Rows & Columns",
+    big: [
+      it("tablelayout.row-above", "rowAdd", "Insert Above", "Insert a row above the caret's row"),
+      it("tablelayout.row-below", "rowAdd", "Insert Below", "Insert a row below the caret's row"),
+      it("tablelayout.col-left", "colAdd", "Insert Left", "Insert a column to the left of the caret's column"),
+      it("tablelayout.col-right", "colAdd", "Insert Right", "Insert a column to the right of the caret's column"),
+    ],
+  },
+  {
+    g: "Delete",
+    big: [
+      it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the caret's row"),
+      it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the caret's column"),
+      it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table"),
+    ],
+  },
+];
+
+/** The tabs before View, and the contextual ones after it. */
+export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Layout: layout(), Review: review() });
+export const docxContextTabs = () => ({ "Table Layout": tableLayout() });

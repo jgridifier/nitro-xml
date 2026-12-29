@@ -220,14 +220,16 @@ export const CONTROL_TIPS = {
       // Word's Paste is one button, not a split.
       "home.paste": "V",
       "home.copy": "C",
-      // Word's Font Color is one button, not a face and an arrow.
-      "home.font-color": "FC",
       "home.subscript": "5",
       "home.superscript": "6",
-      "home.highlight": "I",
-      "home.bullets": "U",
-      "home.numbering": "N",
+      "home.highlight-options": "I",
+      "home.shading-options": "H",
+      "bullets-options": "U",
+      "numbering-options": "N",
+      borders: "B",
       spacing: "K",
+      "change-case": "7",
+      "home.clear-format": "E",
       "home.outdent": "AO",
       "home.indent": "AI",
       "home.align-left": "AL",
@@ -237,6 +239,7 @@ export const CONTROL_TIPS = {
       "home.replace": "R",
     },
     Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B" },
+    Layout: { "layout.margins": "M", "layout.orientation": "O", "layout.size": "SZ", "layout.columns": "J" },
   },
 };
 

@@ -3,6 +3,7 @@
 
 mod chart_cache;
 mod charts;
+mod copied;
 mod cross_markup;
 mod dynamic_array;
 pub(crate) mod fragments;
@@ -140,9 +141,16 @@ pub fn save_xlsx_with_options(
             }
         }
     }
-    // Charts loaded from the file: their part text follows this session's row/column shifts (the drawing
-    // model holds the rewritten text) and sheet renames, and each series' cache is rewritten to the cells'
-    // values (`chart_cache`). A part is written back only when its text changed.
+    // Charts loaded from the file: the drawing model holds their part text as this session's row/column shifts and sheet
+    // renames left it, and each series' cache is rewritten to the cells' values (`chart_cache`). A part is written back
+    // only when its text changed.
+    let cached_chart = |index: usize, xml: &str| {
+        let scope = (!host.sheets[index].is_chart_sheet()).then_some(index as u32);
+        // Only once cells were edited can a cache have gone out of date.
+        host.cells_edited()
+            .then(|| chart_cache::refresh(xml, &host.workbook, &host.sheets, scope))
+            .flatten()
+    };
     let mut chart_rewrites: Vec<(String, String)> = Vec::new();
     let renamed_or_shifted = !host.sheet_renames.is_empty() || !host.axis_shifts.is_empty();
     for (index, sheet) in host.sheets.iter().enumerate() {
@@ -153,21 +161,12 @@ pub fn save_xlsx_with_options(
                 ..
             } = drawing
             {
-                // Charts made this session have no part in the source package.
-                if part_name.starts_with(crate::edit::chart::SESSION_PART_PREFIX) {
+                // Charts made this session, and copies on duplicated sheets, have no part in the source package.
+                if !crate::edit::file_charts::in_file(part_name) {
                     continue;
                 }
-                let renamed =
-                    crate::edit::sheet_refs::rename_in_xml(chart_xml, &host.sheet_renames);
-                let base = renamed.as_deref().unwrap_or(chart_xml);
-                let scope = (!sheet.is_chart_sheet()).then_some(index as u32);
-                // Only once cells were edited can a cache have gone out of date.
-                let cached = if host.cells_edited() {
-                    chart_cache::refresh(base, &host.workbook, &host.sheets, scope)
-                } else {
-                    None
-                };
-                let next = cached.as_deref().unwrap_or(base);
+                let cached = cached_chart(index, chart_xml);
+                let next = cached.as_deref().unwrap_or(chart_xml);
                 if (renamed_or_shifted
                     || cached.is_some()
                     || host.file_charts.is_changed(part_name))
@@ -192,6 +191,9 @@ pub fn save_xlsx_with_options(
         workbook_xml_src.as_deref(),
     )?;
     let slicer_source = slicers::gather(&mut package, host)?;
+    let copied_drawings = copied::gather(&mut package, host, &|index, xml| {
+        cached_chart(index, xml).unwrap_or_else(|| xml.to_owned())
+    })?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -306,7 +308,10 @@ pub fn save_xlsx_with_options(
         .charts
         .iter()
         .filter_map(|c| host.sheet_index_by_id(c.sheet_id));
-    for index in charted.chain(slicers::sheets_with_new(host)) {
+    for index in charted
+        .chain(slicers::sheets_with_new(host))
+        .chain(copied_drawings.keys().copied())
+    {
         chart_plans.entry(index).or_insert_with(|| {
             charts::plan(
                 chart_sources.get(&index),
@@ -315,6 +320,12 @@ pub fn save_xlsx_with_options(
                 &mut taken,
             )
         });
+    }
+
+    for (index, drawing) in copied_drawings {
+        if let Some(plan) = chart_plans.get_mut(&index) {
+            copied::write(&mut writer, drawing, plan, &mut taken);
+        }
     }
 
     // Tables added or removed this session; a sheet with none keeps its carried `<tableParts>`.

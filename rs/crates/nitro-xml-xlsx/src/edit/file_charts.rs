@@ -5,7 +5,7 @@
 //! Such a chart carries formatting this editor does not model, so nothing is rebuilt: its part's text is changed in place
 //! ([`nitro_xml_opc::chart::change_chart`]), and save writes back only the parts and anchors that changed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml_opc::chart::{
     change_chart, describe_chart, set_chart_cells, ChartCells, ChartChange, ChartData,
@@ -19,13 +19,31 @@ use crate::model::{ActiveWorksheet, CellRange, DrawingAnchor, DrawingObject};
 use crate::view::anchors::anchor_to_pixel_box;
 
 use super::chart::{self, ChartRef, SESSION_PART_PREFIX};
-use super::chart_refs::{formula_spans, name_at_open, xml_unescape};
+use super::chart_refs::{formula_spans, rewrite_chart_xml, xml_unescape};
 use super::host::XlsxHost;
+use super::sheet_refs::rename_sheet_in_formula;
+use crate::write::xml_out::escape_text;
 
 /// Ids from here on are charts of the file, in the order the sheets hold them; the ones below were made here.
 pub const FILE_CHART_ID: u32 = 1_000_000_000;
 
-/// The charts the file came with.
+/// Prefix of the name a chart on a duplicated sheet has until save gives it a part.
+const COPY_PART_PREFIX: &str = "nitro:copy:";
+
+/// Whether the chart drawn from `part` has that part in the opened file.
+pub(crate) fn in_file(part: &str) -> bool {
+    !part.starts_with(SESSION_PART_PREFIX) && !part.starts_with(COPY_PART_PREFIX)
+}
+
+/// The sheet of the file a duplicated sheet was made from: save takes its drawing (charts, pictures, shapes) from there.
+#[derive(Debug, Clone)]
+pub(crate) struct CopiedFrom {
+    pub part: String,
+    /// The name that sheet has in the file.
+    pub name: String,
+}
+
+/// The charts the file came with, and their copies on duplicated sheets.
 #[derive(Debug, Clone, Default)]
 pub struct FileCharts {
     /// Part and anchor as opened; the position gives the id.
@@ -34,6 +52,10 @@ pub struct FileCharts {
     removed: Vec<(u32, usize, DrawingObject)>,
     /// Parts a command has changed at some time: save compares these with the file.
     changed: BTreeSet<String>,
+    /// The part of the file each copied chart was made from.
+    copied: BTreeMap<String, String>,
+    /// Where each duplicated sheet's drawing comes from, by sheet id.
+    copied_sheets: BTreeMap<u32, CopiedFrom>,
 }
 
 fn part_of(d: &DrawingObject) -> Option<&str> {
@@ -71,6 +93,25 @@ impl FileCharts {
             .filter(|(s, _, _)| *s == sheet_id)
             .filter_map(|(_, _, d)| part_of(d))
             .collect()
+    }
+
+    /// The part of the file the chart drawn from `part` has, or was copied from.
+    pub(crate) fn origin<'a>(&'a self, part: &'a str) -> &'a str {
+        self.copied.get(part).map_or(part, String::as_str)
+    }
+
+    /// Whether the file has the chart `part` and it could be read.
+    pub(crate) fn was_read(&self, part: &str) -> bool {
+        self.opened.iter().any(|(p, _)| p == part)
+    }
+
+    pub(crate) fn copied_from(&self, sheet_id: u32) -> Option<&CopiedFrom> {
+        self.copied_sheets.get(&sheet_id)
+    }
+
+    /// A sheet is added with this id, which one that was undone may have had.
+    pub(super) fn forget_sheet(&mut self, sheet_id: u32) {
+        self.copied_sheets.remove(&sheet_id);
     }
 
     /// The anchor `part` was opened with.
@@ -292,9 +333,7 @@ pub(super) fn set_range(
     };
     let sheet = &host.sheets[from];
     let (cat, series) = chart::plotted(sheet, &cells.replace('$', ""), by_rows)?;
-    // The part names sheets as the file was opened; save puts the new names in.
-    let named = name_at_open(host, from);
-    let formula = |r: &ChartRef| chart::ref_formula(&named, r);
+    let formula = |r: &ChartRef| chart::ref_formula(&sheet.name, r);
     let rows = |r: &ChartRef| chart::cells_of(r);
     let text = |(row, col): (u32, u32)| chart::text_at(sheet, row, col).unwrap_or_default();
     let count = series.iter().map(|s| rows(&s.values).len()).max();
@@ -342,6 +381,87 @@ pub(super) fn delete(host: &mut XlsxHost, id: u32) -> Result<u32, EditError> {
     Ok(si as u32)
 }
 
+/// The charts of the file follow a sheet's new name, so they go on reading its cells.
+pub(super) fn rename_sheet(host: &mut XlsxHost, old: &str, new: &str) {
+    for drawing in host.sheets.iter_mut().flat_map(|s| &mut s.drawings) {
+        if part_of(drawing).is_none() {
+            continue;
+        }
+        if let DrawingObject::Chart { chart_xml, .. } = drawing {
+            // One whose formulas can't be read keeps them as they are.
+            if let Ok(Some(next)) = rewrite_chart_xml(chart_xml, &|f| renamed(f, old, new)) {
+                *chart_xml = next;
+            }
+        }
+    }
+}
+
+fn renamed(formula: &str, old: &str, new: &str) -> String {
+    rename_sheet_in_formula(formula, old, new).unwrap_or_else(|| formula.to_owned())
+}
+
+/// Make the charts of the file on `copy`, a clone of the sheet `source` with a name of its own, charts of their own that
+/// read the copy's cells, as Excel does. `pivots` has the old and the new name of each copied PivotTable. Gives where save
+/// finds the drawing, for [`keep_copied`] once the copy is in the workbook.
+pub(super) fn copy_charts(
+    host: &mut XlsxHost,
+    source: &str,
+    copy: &mut ActiveWorksheet,
+    (source_id, source_part): (u32, Option<String>),
+    pivots: &[(String, String)],
+) -> Option<CopiedFrom> {
+    let from = match source_part {
+        Some(part) => {
+            // Back through this session's renames.
+            let mut name = source.to_owned();
+            for (old, new) in host.sheet_renames.iter().rev() {
+                if name.eq_ignore_ascii_case(new) {
+                    name.clone_from(old);
+                }
+            }
+            CopiedFrom { part, name }
+        }
+        None => host.file_charts.copied_from(source_id)?.clone(),
+    };
+    let charts = &mut host.file_charts;
+    for drawing in &mut copy.drawings {
+        if part_of(drawing).is_none() {
+            continue;
+        }
+        let DrawingObject::Chart {
+            part_name,
+            chart_xml,
+            anchor,
+            ..
+        } = drawing
+        else {
+            continue;
+        };
+        if let Ok(Some(next)) = rewrite_chart_xml(chart_xml, &|f| renamed(f, source, &copy.name)) {
+            *chart_xml = next;
+        }
+        for (old, new) in pivots {
+            let named = |sheet: &str, table: &str| {
+                format!("]{}!{}</", escape_text(sheet), escape_text(table))
+            };
+            if crate::render::is_pivot_chart(chart_xml) {
+                *chart_xml = chart_xml.replace(&named(source, old), &named(&copy.name, new));
+            }
+        }
+        let part = format!("{COPY_PART_PREFIX}{}", charts.opened.len());
+        let origin = charts.origin(part_name).to_owned();
+        charts.copied.insert(part.clone(), origin);
+        charts.opened.push((part.clone(), anchor.clone()));
+        *part_name = part;
+    }
+    Some(from)
+}
+
+/// The duplicated sheet `sheet_id` is in the workbook: save takes its drawing from `from`.
+pub(super) fn keep_copied(host: &mut XlsxHost, sheet_id: u32, from: CopiedFrom) {
+    host.file_charts.copied_sheets.insert(sheet_id, from);
+}
+
 /// The box around every cell the chart reads, named with its sheet when that isn't the chart's own. `None` when they are
 /// on several sheets, or the chart reads something other than plain ranges.
 fn source_of(host: &XlsxHost, own: usize, xml: &str) -> Option<String> {
@@ -364,7 +484,7 @@ fn source_of(host: &XlsxHost, own: usize, xml: &str) -> Option<String> {
         });
     }
     let (sheet, range) = all?;
-    let from = (0..host.sheets.len()).find(|i| name_at_open(host, *i) == sheet)?;
+    let from = (0..host.sheets.len()).find(|i| host.sheets[*i].name == sheet)?;
     let cells = format_range(&range);
     Some(if from == own {
         cells

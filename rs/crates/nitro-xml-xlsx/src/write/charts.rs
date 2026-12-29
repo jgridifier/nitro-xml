@@ -29,7 +29,7 @@ pub(super) struct SheetSource {
 }
 
 /// The carried drawing part of the sheet whose XML is `sheet_xml`: `(part, text, relationships)`.
-fn source_drawing(
+pub(super) fn source_drawing(
     package: &mut Package<'_>,
     part: &str,
     sheet_xml: &str,
@@ -61,7 +61,7 @@ pub(super) struct Settled {
 }
 
 /// The relationship id a chart's anchor names its part by.
-fn chart_rid(chunk: &str) -> Option<&str> {
+pub(super) fn chart_rid(chunk: &str) -> Option<&str> {
     let at = chunk.find("chart\"")?;
     let tag = chunk[at..].find("chart ").map(|i| at + i)?;
     let end = chunk[tag..].find('>')? + tag;
@@ -311,6 +311,16 @@ impl SheetPlanCharts {
     pub(super) fn rels_mut(&mut self) -> &mut RelSet {
         self.sheet_rels_changed = true;
         &mut self.sheet_rels
+    }
+
+    pub(super) fn drawing_part(&self) -> &str {
+        &self.drawing_part
+    }
+
+    /// The new drawing of a duplicated sheet starts as `xml`, with the relationships `rels`.
+    pub(super) fn start_from(&mut self, xml: String, rels: RelSet) {
+        self.drawing_xml = Some(xml);
+        self.drawing_rels = rels;
     }
 }
 

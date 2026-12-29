@@ -15,7 +15,7 @@
 //! merged cell, a PivotTable or the sheet's own filter; a single empty cell with no data around it.
 //! Converting a table writes the structured references formulas make to it as cell references.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
@@ -141,6 +141,32 @@ pub fn duplicate_tables(host: &XlsxHost, tables: &[Table]) -> Vec<Table> {
             copy
         })
         .collect()
+}
+
+/// `formula` naming the copies (`names`: old name, new name) in place of the tables of the sheet it was copied from;
+/// `None` when it names none of them.
+pub(super) fn with_copies(formula: &str, names: &[(String, String)]) -> Option<String> {
+    let mut out: Option<String> = None;
+    for (old, new) in names {
+        out = super::table_refs::rename_table(out.as_deref().unwrap_or(formula), old, new).or(out);
+    }
+    out
+}
+
+/// The formulas of a duplicated sheet, pointed at its own tables.
+pub(super) fn point_at_copies(cells: &mut [crate::model::DumpCell], names: &[(String, String)]) {
+    if names.is_empty() {
+        return;
+    }
+    // A table's column holds one formula word for word, so each text is rewritten once.
+    let mut known: HashMap<String, String> = HashMap::new();
+    for formula in cells.iter_mut().filter_map(|c| c.formula.as_mut()) {
+        if let Some(next) = known.get(formula.as_str()) {
+            formula.clone_from(next);
+        } else if let Some(next) = with_copies(formula, names) {
+            known.insert(std::mem::replace(formula, next.clone()), next);
+        }
+    }
 }
 
 fn next_table_id(host: &XlsxHost) -> u32 {

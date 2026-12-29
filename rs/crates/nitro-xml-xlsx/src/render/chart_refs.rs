@@ -416,6 +416,8 @@ fn split_areas(formula: &str) -> Result<Vec<String>, String> {
         None => f,
     };
     let (mut areas, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    // A sheet's name may hold a parenthesis ("Sheet1 (2)", every copy); outside quotes it is a calculation.
+    let mut calculated = false;
     for c in inner.chars() {
         match c {
             '\'' => {
@@ -423,11 +425,14 @@ fn split_areas(formula: &str) -> Result<Vec<String>, String> {
                 cur.push(c);
             }
             ',' if !quoted => areas.push(std::mem::take(&mut cur)),
-            _ => cur.push(c),
+            _ => {
+                calculated |= c == '(' && !quoted;
+                cur.push(c);
+            }
         }
     }
     areas.push(cur);
-    if quoted || areas.iter().any(|a| a.trim().is_empty() || a.contains('(')) {
+    if quoted || calculated || areas.iter().any(|a| a.trim().is_empty()) {
         return Err(format!("{f:?} is not a valid reference"));
     }
     Ok(areas)
@@ -642,6 +647,15 @@ mod tests {
             "('My ''Sheet'''!$B$2:$B$3,'My ''Sheet'''!$B$4)",
         );
         assert_eq!(filled(&xml, &wb, &sheets)[0].2, ["10", "7", "4"]);
+        // The name every duplicated sheet gets, alone and in a union.
+        wb.sheets[1].name = "Table (2)".into();
+        for f in [
+            "'Table (2)'!$B$2:$B$4",
+            "('Table (2)'!$B$2:$B$3,'Table (2)'!$B$4)",
+        ] {
+            let xml = chart_xml(&sheets, 1).replace("'Table'!$B$2:$B$4", f);
+            assert_eq!(filled(&xml, &wb, &sheets)[0].2, ["10", "7", "4"], "{f}");
+        }
         wb.sheets[1].name = "Table".into();
         let named = chart_xml(&sheets, 1).replace("'Table'!$B$2:$B$4", "TaxRate");
         assert_eq!(filled(&named, &wb, &sheets)[0].2, ["10"]);
@@ -663,6 +677,11 @@ mod tests {
                 "'Table'!$B$2:$B$4",
                 "$B$2:$B$4",
                 "neither a sheet reference",
+            ),
+            (
+                "'Table'!$B$2:$B$4",
+                "OFFSET('Table'!$B$2,0,0)",
+                "not a valid reference",
             ),
         ] {
             let xml = chart_xml(&sheets, 1).replace(from, to);

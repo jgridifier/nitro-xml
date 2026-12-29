@@ -345,9 +345,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     o.format === "pptx" && edit && full
       ? attachLayoutGallery({ root, el: o.el, act, ch: () => o.el._ch, testId, svg, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
-  // xlsx Format as Table: the style gallery (a grid of thumbnails drawn from the engine's style definitions).
+  // xlsx Format as Table and Word's Table Styles: the style gallery (a grid of thumbnails drawn from the engine's style definitions).
   const tables =
-    o.format === "xlsx" && edit && full
+    o.format !== "pptx" && edit && full
       ? attachTableGallery({ root, el: o.el, act, testId, svg, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // xlsx Home > Conditional Formatting: a menu of submenus and preview galleries (cf-menu.js), a chunk fetched on the first press.
@@ -717,6 +717,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.kd) on = spark?.kind === it.kd;
         if (it.pvf) on = !!pivot && pivotPaneOn;
+        // A button that stands for one value (Word's nine cell alignments) is down while the engine reports it.
+        if (it.p && it.chk) on = ch()?.querySelector(`[data-${it.chk}]`)?.dataset[it.chk] === it.v;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
         // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
         if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
@@ -1050,7 +1052,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.uh) return void (group(null), uhPress(t, it));
-      if (it.tbl && tables) return void (group(null), tables.press(t, it));
+      if (it.tbl && tables && (it.gallery || o.format === "xlsx")) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t, !!it.chg));
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: null, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));

@@ -64,6 +64,7 @@ mod simple_types;
 mod styles;
 mod tab_stops;
 mod table;
+pub mod table_style_gallery;
 mod table_styles;
 mod table_visuals;
 mod theme;

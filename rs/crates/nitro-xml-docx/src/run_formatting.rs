@@ -101,6 +101,36 @@ pub fn resolve_run_formatting_in(
     Value::Object(result)
 }
 
+/// Give `run` what its table's style says and neither the run nor its styles do: a table style lies over the document
+/// defaults and under every other style.
+pub fn fill_from_table_style(
+    run: &mut Value,
+    look: &Map<String, Value>,
+    paragraph_style_id: Option<&str>,
+    paragraph_catalog: Option<&Value>,
+    run_catalog: Option<&Value>,
+) {
+    let paragraph = paragraph_style_run_chain(paragraph_style_id, paragraph_catalog, run_catalog);
+    let character = character_style_chain(run.get("style").and_then(|v| v.as_str()), run_catalog);
+    let said = |run: &Value, key: &str| {
+        run.get(key).is_some()
+            || paragraph
+                .iter()
+                .chain(&character)
+                .any(|l| l.get(key).is_some())
+    };
+    for (key, value) in look {
+        // A colour is one thing in two keys.
+        let taken = match key.as_str() {
+            "color" | "colorTheme" => said(run, "color") || said(run, "colorTheme"),
+            _ => said(run, key),
+        };
+        if !taken {
+            run[key] = value.clone();
+        }
+    }
+}
+
 fn chain_value(chain: &[Value], key: &str) -> bool {
     for level in chain.iter().rev() {
         if let Some(v) = level.get(key) {

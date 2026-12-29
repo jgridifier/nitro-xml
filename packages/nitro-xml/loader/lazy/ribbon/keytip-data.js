@@ -240,6 +240,11 @@ export const CONTROL_TIPS = {
     },
     Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B", "insert.blank-page": "NP", link: "I", "insert.header": "H", "insert.footer": "O", "insert.page-number": "NU", "insert.date": "D" },
     Layout: { "layout.margins": "M", "layout.orientation": "O", "layout.size": "SZ", "layout.columns": "J", "insert.break": "B" },
+    "Table Design": { "tabledesign.styles": "S", "tabledesign.shading-options": "H", "tabledesign.borders": "B" },
+    "Table Layout": {
+      "tablelayout.row-above": "A", "tablelayout.row-below": "E", "tablelayout.col-left": "L", "tablelayout.col-right": "R", "tablelayout.merge": "M", "tablelayout.split": "P",
+      "tablelayout.split-table": "Q", "tablelayout.autofit": "F", "tablelayout.margins": "N", "tablelayout.sort": "SO", "tablelayout.repeat-header": "J", "tablelayout.to-text": "V",
+    },
   },
 };
 

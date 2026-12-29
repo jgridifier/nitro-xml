@@ -12,6 +12,7 @@
 mod header_footer;
 mod package;
 pub(crate) mod section;
+mod styles;
 
 pub(crate) use package::PackageEdit;
 
@@ -35,6 +36,7 @@ fn apply(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), String> {
     match op.get("op").and_then(Value::as_str).unwrap_or("") {
         "section" => section::apply(package, op),
         "sectionBreak" => header_footer::section_break(package, op),
+        "tableStyle" => styles::table_style(package, op),
         "headerFooter" => header_footer::apply(package, op),
         other => Err(format!("unknown package op {other:?}")),
     }

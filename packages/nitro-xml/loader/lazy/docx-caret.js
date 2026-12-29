@@ -24,7 +24,9 @@ const STYLE =
 
 const CARET_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
 /** The Home tab acts on the selected text or its paragraphs; the clipboard has its own path. */
-const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste$|find$|replace$)|bold$|italic$|underline$|strike$|insert\.link=)/.test(id);
+const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste$|find$|replace$)|bold$|italic$|underline$|strike$|insert\.link=|tabledesign\.|tablelayout\.)/.test(id);
+/** One that can take the selected paragraphs away or move them: the engine places the caret, and the selection goes. */
+const isTableShape = (id) => /^tablelayout\.(merge|split|split-table|to-text|sort|delete-\w+|(row|col)-\w+)(=|$)/.test(id);
 
 export function attach(el) {
   if (el._nxc) return;
@@ -1136,6 +1138,12 @@ export function attach(el) {
         // A list's number is painted before the text: the ends are held by what follows them.
         for (const p of ends) p.after = shownIndex(p.bid).total - p.shown;
         const fr = await origAction("docx-sel-format", `${arg}|${sa}`);
+        if (fr && fr.k && isTableShape(arg)) {
+          clearSel();
+          const c = await origAction("docx-caret", "");
+          setFromK(c && c.k, false, c && c.runs);
+          return fr;
+        }
         if (fr && fr.k) { rehold(); drawHighlights(); return fr; }
       }
     }

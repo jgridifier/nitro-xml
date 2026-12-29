@@ -340,7 +340,12 @@ describe("Office ribbon manifests", () => {
       "home.borders=none", "home.borders=bottom", "home.borders=top", "home.borders=left", "home.borders=right",
       "home.borders=all", "home.borders=outside", "home.borders=inside", "home.page-break-before",
       "layout.margins=narrow", "layout.orientation=landscape", "layout.size=a4", "layout.columns=2",
-      "insert.picture", "insert.table", "insert.page-break",
+      "insert.picture", "insert.table", "insert.page-break", "insert.blank-page", "insert.link", "insert.header", "insert.footer",
+      "insert.page-number=bottom:center:plain", "insert.break=nextPage", "insert.break=column",
+      "tablelayout.row-above", "tablelayout.delete-table", "tablelayout.merge", "tablelayout.split", "tablelayout.split-table",
+      "tablelayout.height", "tablelayout.width", "tablelayout.autofit=window", "tablelayout.align=middle-center",
+      "tablelayout.sort=asc", "tablelayout.repeat-header", "tablelayout.to-text", "tabledesign.header-row",
+      "tabledesign.banded-rows", "tabledesign.style=GridTable4-Accent1", "tabledesign.shading", "tabledesign.borders=all",
     ]) assert.ok(offered.includes(id), `Word lost ${id}`);
     // Catches: a Word-only command offered in PowerPoint, or a slide command in Word.
     const slide = choices(tabsFor("pptx", "Slide", true));
@@ -348,6 +353,15 @@ describe("Office ribbon manifests", () => {
       "home.first-line", "home.hidden", "home.expand-spacing", "home.scale-up", "layout.margins=narrow"]) assert.ok(!slide.includes(id), id);
     for (const id of ["insert.slide", "insert.text-box", "home.group", "home.ungroup", "home.shape-dash"]) assert.ok(!bound.includes(id), id);
     for (const id of ["home.shape-dash", "home.caps", "home.small-caps", "home.double-strike"]) assert.ok(ids(tabsFor("pptx", "Slide", true)).includes(id), id);
+  });
+
+  it("Word's Table Styles gallery lists exactly the styles the engine can write and draw", () => {
+    // Catches: a gallery tile the engine has no drawing or definition for, which breaks the whole gallery, or a style never offered.
+    const rust = readFileSync(new URL("../../../../rs/crates/nitro-xml-docx/src/table_style_gallery.rs", import.meta.url), "utf8");
+    const list = (name) => [...rust.slice(rust.indexOf(`const ${name}:`)).split("];")[0].matchAll(/\("(\w+)", "/g)].map((m) => m[1]);
+    const families = list("FAMILIES").flatMap((id) => [id, ...[1, 2, 3, 4, 5, 6].map((n) => `${id}-Accent${n}`)]);
+    const gallery = tabsFor("docx", "Page", true)["Table Design"].flatMap((g) => g.big).find((x) => x.gallery);
+    assert.deepEqual(gallery.m.map((m) => m.c.split("=")[1]), [...list("PLAIN"), ...families, "none"]);
   });
 
   it("Word ribbon groups match Office conventions: Font is char-only, Picture is own group, Layout tab holds page-setup, nav is on View", () => {

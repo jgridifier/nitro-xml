@@ -143,6 +143,8 @@ fn write_table_content(
 
     let old_rows: Vec<Element> = kids(node, "tr").into_iter().cloned().collect();
     let mut source_by_id: HashMap<String, SourceCell> = HashMap::new();
+    // Every paragraph of the table by id: one that a merge moved to another cell is still written from its own XML.
+    let mut paragraph_by_id: HashMap<String, (Element, Value)> = HashMap::new();
     if let Some(base) = base {
         let base_rows = base.get("rows").and_then(|r| r.as_array());
         for (ri, row) in base_rows
@@ -166,8 +168,12 @@ fn write_table_content(
                     .and_then(|p| p.as_array())
                     .cloned()
                     .unwrap_or_default();
-                for p in &paras {
+                let old_ps = old_tc.as_ref().map(|tc| kids(tc, "p")).unwrap_or_default();
+                for (pi, p) in paras.iter().enumerate() {
                     if let Some(id) = p.get("id").and_then(|v| v.as_str()) {
+                        if let Some(old) = old_ps.get(pi) {
+                            paragraph_by_id.insert(id.to_owned(), ((*old).clone(), p.clone()));
+                        }
                         if let Some(tc) = old_tc.clone() {
                             source_by_id.insert(
                                 id.to_owned(),
@@ -261,8 +267,16 @@ fn write_table_content(
             let base_paras = base_cell.and_then(|c| c.get("paragraphs").and_then(|p| p.as_array()));
             let mut next_paragraphs: Vec<Element> = Vec::new();
             for (pi, para) in paras.iter().enumerate() {
+                let own = para
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| paragraph_by_id.get(id));
                 let base_para = base_paras.and_then(|bp| bp.get(pi));
-                let written = if let Some(old) = old_paragraphs.get(pi) {
+                let written = if let Some((old, was)) = own {
+                    write_paragraph(para, old, Some(was))?
+                } else if base.is_some() {
+                    create_paragraph(para)?
+                } else if let Some(old) = old_paragraphs.get(pi) {
                     write_paragraph(para, old, base_para)?
                 } else {
                     create_paragraph(para)?
@@ -270,10 +284,17 @@ fn write_table_content(
                 next_paragraphs.push(written);
             }
             let mut tc_mut = tc;
-            // A new cell already carries its template's properties, its own span and width.
-            if base_cell.is_some() || cell.get("tcFrom").is_none() {
-                sync_cell(&mut tc_mut, cell, base_cell);
-            }
+            // A new cell carries its template's properties, its own span and width.
+            let template = cell
+                .get("tcFrom")
+                .and_then(Value::as_str)
+                .and_then(|id| source_by_id.get(id))
+                .and_then(|s| {
+                    let mut was = base?.get("rows")?.get(s.row)?.get(s.col)?.clone();
+                    was.as_object_mut()?.remove("verticalMerge");
+                    Some(was)
+                });
+            sync_cell(&mut tc_mut, cell, base_cell.or(template.as_ref()));
             replace_kids(&mut tc_mut, "p", old_paragraphs.len(), &next_paragraphs)?;
             next_cells.push(tc_mut);
         }

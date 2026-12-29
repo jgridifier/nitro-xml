@@ -668,6 +668,22 @@ pub fn resolve_paragraph_formatting(paragraph: &ParagraphProps, catalog: &Value)
     Value::Object(result)
 }
 
+/// What the paragraph's style (the default one without a name) and its ancestors say, without the document defaults.
+pub fn own_style_formatting(style: Option<&str>, catalog: Option<&Value>) -> Map<String, Value> {
+    let styles = catalog
+        .and_then(|c| c.get("styles"))
+        .and_then(|s| s.as_object());
+    let default = styles.and_then(|m| {
+        m.values()
+            .find(|s| s.get("isDefault") == Some(&json!(true)))
+            .and_then(|s| s.get("id"))
+            .and_then(|v| v.as_str())
+    });
+    let mut out = Map::new();
+    apply_style(style.or(default), styles, &mut out);
+    out
+}
+
 fn apply_style(
     style_id: Option<&str>,
     styles: Option<&Map<String, Value>>,

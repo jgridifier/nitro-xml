@@ -22,6 +22,7 @@ pub mod revisions;
 pub mod section;
 pub mod snapshot;
 pub mod table;
+pub mod table_format;
 pub mod table_ops;
 pub mod text;
 

@@ -334,7 +334,7 @@ pub fn can_edit_table_structure(table: &Element) -> bool {
 }
 
 /// Like [`can_edit_table_structure`], but a `w:gridSpan` is allowed: a row's width is the sum of
-/// its cells' spans and must match `w:tblGrid`. Vertical merges, `hMerge`, `gridBefore/After`
+/// its cells' spans and must match `w:tblGrid`. Vertical merges are fine too (every row holds its cells); `hMerge`, `gridBefore/After`
 /// and nested content still make the structure uneditable. The Word table commands use this
 /// (a plain horizontal merge has an unambiguous grid); the open-time `structureEditable` flag
 /// keeps the upstream meaning.
@@ -404,7 +404,7 @@ fn structure_editable(table: &Element, spans: bool) -> bool {
             let props = first_w(Some(cell), "tcPr");
             if let Some(p) = props {
                 let keys: &[&str] = if spans {
-                    &["vMerge", "hMerge", "tcPrChange"]
+                    &["hMerge", "tcPrChange"]
                 } else {
                     &["gridSpan", "vMerge", "hMerge", "tcPrChange"]
                 };

@@ -28,7 +28,7 @@ pub struct Typing {
 
 /// An edit error as text. A refusal keeps its leading `code: ` (`table_merge_ambiguous: ...`) so
 /// the wasm layer can hand the code to the loader instead of a generic `edit_failed`.
-fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
+pub(crate) fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
     match e {
         nitro_xml::opc::edit::EditError::Rollback {
             cause,
@@ -118,9 +118,6 @@ impl DocxState {
         if let Some(r) = self.ribbon_command(id) {
             return r;
         }
-        if let Some(op) = id.strip_prefix("tablelayout.") {
-            return self.table_layout_command(op);
-        }
         if let Some(arg) = id.strip_prefix("insert.equation=") {
             return self.equation_command("insertEquation", arg);
         }
@@ -176,101 +173,8 @@ impl DocxState {
         })
     }
 
-    /// The Table Layout tab: insert / delete a row, column or the whole table at the caret's cell.
-    /// Each is one command, so one undo step; the caret stays in the cell it was in (Word), or
-    /// moves to the nearest surviving cell after a delete.
-    fn table_layout_command(&mut self, op: &str) -> Result<OfficeEffect, String> {
-        let (bi, _, _) = self
-            .caret_paragraph()
-            .ok_or_else(|| "table_cell_not_found: no caret".to_string())?;
-        let path = self
-            .edit
-            .as_ref()
-            .and_then(|e| e.session.host.cell_path(bi))
-            .ok_or_else(|| "table_cell_not_found: the caret is not in a table".to_string())?;
-        let (command, extra, after): (&str, serde_json::Value, Option<CellPath>) = match op {
-            // The caret goes into the new row or column (the same column or row it was in), as Word
-            // selects what it inserted: typing straight after Insert fills it in.
-            "row-above" => (
-                "tableInsertRow",
-                serde_json::json!({ "below": false }),
-                Some(path),
-            ),
-            "row-below" => (
-                "tableInsertRow",
-                serde_json::json!({ "below": true }),
-                Some(CellPath {
-                    row: path.row + 1,
-                    ..path
-                }),
-            ),
-            "col-left" => (
-                "tableInsertColumn",
-                serde_json::json!({ "right": false }),
-                Some(path),
-            ),
-            "col-right" => (
-                "tableInsertColumn",
-                serde_json::json!({ "right": true }),
-                Some(CellPath {
-                    col: path.col + 1,
-                    ..path
-                }),
-            ),
-            "delete-row" => ("tableDeleteRow", serde_json::json!({}), None),
-            "delete-column" => ("tableDeleteColumn", serde_json::json!({}), None),
-            "delete-table" => ("tableDelete", serde_json::json!({}), None),
-            other => return Err(format!("unknown table command tablelayout.{other}")),
-        };
-        let mut spec = serde_json::json!({
-            "command": command,
-            "blockIndex": path.block,
-            "row": path.row,
-            "col": path.col,
-        });
-        if let (Some(o), Some(e)) = (spec.as_object_mut(), extra.as_object()) {
-            o.extend(e.clone());
-        }
-        let effect = self.apply_edit_spec(&spec.to_string())?;
-        let target = match (op, after) {
-            (_, Some(p)) => self.cell_ends(p).map(|(first, _)| (first, 0)),
-            ("delete-row", None) => self.nearest_cell(path, true),
-            ("delete-column", None) => self.nearest_cell(path, false),
-            _ => self.beside_table(path.block),
-        };
-        if let Some((i, off)) = target {
-            self.set_caret(i, off);
-        }
-        Ok(effect)
-    }
-
-    /// Start of the cell where the caret was after a row (`by_row`) or column delete: the same
-    /// position, else the one before it.
-    fn nearest_cell(&self, was: CellPath, by_row: bool) -> Option<(usize, usize)> {
-        let rows = self
-            .edit
-            .as_ref()?
-            .session
-            .host
-            .blocks
-            .get(was.block)?
-            .get("rows")?
-            .as_array()?;
-        let row = was.row.min(rows.len().checked_sub(1)?);
-        let width = rows.get(row)?.as_array()?.len();
-        let col = was.col.min(width.checked_sub(1)?);
-        let _ = by_row;
-        let (first, _) = self.cell_ends(CellPath {
-            block: was.block,
-            row,
-            col,
-            para: 0,
-        })?;
-        Some((first, 0))
-    }
-
     /// The paragraph where a deleted table was (the one after it, else before it).
-    fn beside_table(&self, block: usize) -> Option<(usize, usize)> {
+    pub(crate) fn beside_table(&self, block: usize) -> Option<(usize, usize)> {
         let n = self.edit.as_ref()?.session.host.blocks.len();
         (block < n && self.is_paragraph(block))
             .then_some((block, 0))

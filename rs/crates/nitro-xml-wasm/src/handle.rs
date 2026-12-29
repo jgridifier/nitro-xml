@@ -1538,6 +1538,10 @@ impl Handle {
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
         }
         if op == "host-table-styles" {
+            // Word's Table Styles gallery: the built-in styles as sample tables in the document's theme.
+            if let Some(d) = self.docx.as_ref() {
+                return Ok(d.table_styles_json().to_string());
+            }
             // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
             let Some(x) = self.xlsx.as_ref() else {
                 return Err(JsValue::from(OoxmlError::with_code(

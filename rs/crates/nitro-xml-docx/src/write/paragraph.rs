@@ -258,13 +258,13 @@ fn write_paragraph_content(
         let created = create_run(run, base_run, old);
         // Runs inside revision wrappers are regenerated with the model's id / author / date.
         new_runs.push(super::run::wrap_tracked_run(run, created));
-        link_slots.push(match run.get("link").filter(|l| !l.is_null()) {
-            None => None,
-            Some(link) => Some(match link_source(link, i, &slots, base_runs) {
+        let link = run.get("link").filter(|l| !l.is_null());
+        link_slots.push(
+            link.map(|link| match link_source(link, i, &slots, base_runs) {
                 Some(slot) => Link::Source(slot),
                 None => Link::New(link),
             }),
-        });
+        );
     }
 
     if next_opaque != opaque.len() {

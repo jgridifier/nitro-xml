@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- Word: a Table Design tab, and a Table Layout tab with the rest of Word's commands. Design has the style options, a gallery of 40 table styles in the document's colors, cell shading and borders. Layout merges and splits cells, splits the table, sets row heights and column widths, distributes and autofits them, aligns text nine ways, sets cell margins and the table's position, sorts, repeats header rows and turns a table into text. All of it works on the selected cells.
+- Word: rows and columns can be added and deleted in tables with merged cells. The merged cell grows or shrinks; it used to be refused.
+- Word: a table style's text now shows as Word shows it (bold and white headers, no space after paragraphs), and its bands start below the header row.
 - Word: Insert > Pictures puts in the file you pick (PNG, JPEG, GIF, BMP or SVG), at its own size or fitted to the column; it used to insert a placeholder dot. An image can also be pasted.
 - Word: Insert > Table has the rows and columns grid. The table fills the text column, has lines, and takes the cursor.
 - Word: links. Insert > Link or Ctrl+K links the selected text, changes the link at the cursor or types a new one; Remove Link takes it away.

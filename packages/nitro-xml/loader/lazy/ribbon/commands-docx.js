@@ -357,27 +357,170 @@ const review = () => [
 
 // ---- Table Design and Table Layout (while the caret is in a table) ----
 
-/** Rows and columns at the caret's cell. Ids are engine `tablelayout.*` commands. */
+/** A Table Style Options box; the engine reports whether it is on (`data-pt..`). */
+const styleOption = (name, l, tip, pck) => it(`tabledesign.${name}`, "accept", l, tip, { cb: 1, pck });
+
+/** Word's Table Styles by family, in the gallery's order; the engine draws each in the document's colours. */
+const TABLE_STYLES = [
+  ["Plain Tables", [["TableGrid", "Table Grid"], ["TableGridLight", "Table Grid Light"], ["PlainTable1", "Plain Table 1"], ["PlainTable2", "Plain Table 2"], ["PlainTable4", "Plain Table 4"]]],
+  ...[
+    ["Grid Tables", "GridTable1Light", "Grid Table 1 Light"],
+    ["Grid Tables", "GridTable4", "Grid Table 4"],
+    ["Grid Tables", "GridTable5Dark", "Grid Table 5 Dark"],
+    ["List Tables", "ListTable3", "List Table 3"],
+    ["List Tables", "ListTable4", "List Table 4"],
+  ].map(([family, id, l]) => [family, [[id, l], ...[1, 2, 3, 4, 5, 6].map((n) => [`${id}-Accent${n}`, `${l} - Accent ${n}`])]]),
+];
+const tableStyles = () => [
+  ...TABLE_STYLES.flatMap(([fam, all]) => all.map(([id, l]) => it(`tabledesign.style=${id}`, "table", l, l, { fam }))),
+  it("tabledesign.style=none", "clear", "Clear Table Style", "Clear: a plain table without lines or colours"),
+];
+
+const cellBorders = () => [
+  ...[...BORDERS, ["insideH", "borderInside", "Inside Horizontal Border"], ["insideV", "borderInside", "Inside Vertical Border"]].map(([v, i, l]) =>
+    it(`tabledesign.borders=${v}`, i, l, `${l} on the selected cells`),
+  ),
+  it("tabledesign.borders=outside:single:1.5", "borderOutside", "Thick Outside Borders", "A 1.5 pt line around the selected cells"),
+  it("tabledesign.borders=all:double", "borderDouble", "Double Borders", "Double lines on every side of the selected cells"),
+  it("tabledesign.borders=all:dashed", "borderDash", "Dashed Borders", "Dashed lines on every side of the selected cells"),
+  it("tabledesign.borders=all:dotted", "borderDot", "Dotted Borders", "Dotted lines on every side of the selected cells"),
+];
+
+const tableDesign = () => [
+  {
+    g: "Table Style Options",
+    rows: [
+      [
+        styleOption("header-row", "Header Row", "Format the first row of the table specially", "pthr"),
+        styleOption("total-row", "Total Row", "Format the last row of the table specially", "pttr"),
+        styleOption("banded-rows", "Banded Rows", "Shade even and odd rows differently", "ptbr"),
+      ],
+      [
+        styleOption("first-column", "First Column", "Format the first column of the table specially", "ptfc"),
+        styleOption("last-column", "Last Column", "Format the last column of the table specially", "ptlc"),
+        styleOption("banded-columns", "Banded Columns", "Shade even and odd columns differently", "ptbc"),
+      ],
+    ],
+  },
+  {
+    g: "Table Styles",
+    big: [
+      {
+        i: "table",
+        l: "Table Styles",
+        t: "Table Styles: pick a look for the table",
+        c: "tabledesign.style",
+        tid: "tabledesign.styles",
+        tbl: 1,
+        gallery: { title: "Table Style", label: "Table Styles", families: ["Plain Tables", "Grid Tables", "List Tables"] },
+        m: tableStyles(),
+      },
+    ],
+    rows: [
+      colorSplit("tabledesign.shading", "fill", "Shading", "cell", { lbl: 1 }),
+      [{ ...menu("borderAll", "Borders", cellBorders(), "Borders on the selected cells"), c: "tabledesign.borders", tid: "tabledesign.borders", lbl: 1 }],
+    ],
+  },
+];
+
+const alignCell = (v, h) => {
+  const l = `Align ${v === "middle" ? "Center" : v[0].toUpperCase() + v.slice(1)} ${h[0].toUpperCase() + h.slice(1)}`.replace("Center Center", "Center");
+  const icon = `cell${v[0].toUpperCase()}${v.slice(1)}${h[0].toUpperCase()}${h.slice(1)}`;
+  return it(`tablelayout.align=${v}-${h}`, icon, l, `${l}: where the text sits in the cell`, { p: 1, chk: "ptal", v: `${v}-${h}` });
+};
+const inCell = (v, l, tip) => it(`tablelayout.cell-margins=${v}`, v === "0,0.08,0,0.08" ? "moderateMargins" : "narrowMargins", l, `Cell margins: ${tip}`, { chk: "ptcm", v });
+const place = (v, l) => it(`tablelayout.position=${v}`, v, l, `The table sits at the ${v} of the text column`, { chk: "ptpos", v });
+
+/** Commands on the selected cells, or the caret's. Ids are engine `tablelayout.*` commands. */
 const tableLayout = () => [
   {
     g: "Rows & Columns",
     big: [
-      it("tablelayout.row-above", "rowAdd", "Insert Above", "Insert a row above the caret's row"),
-      it("tablelayout.row-below", "rowAdd", "Insert Below", "Insert a row below the caret's row"),
-      it("tablelayout.col-left", "colAdd", "Insert Left", "Insert a column to the left of the caret's column"),
-      it("tablelayout.col-right", "colAdd", "Insert Right", "Insert a column to the right of the caret's column"),
+      it("tablelayout.row-above", "rowAdd", "Insert Above", "Insert as many rows as are selected above them"),
+      it("tablelayout.row-below", "rowAdd", "Insert Below", "Insert as many rows as are selected below them"),
+      it("tablelayout.col-left", "colAdd", "Insert Left", "Insert as many columns as are selected to their left"),
+      it("tablelayout.col-right", "colAdd", "Insert Right", "Insert as many columns as are selected to their right"),
     ],
   },
   {
     g: "Delete",
+    rows: [
+      [it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the selected rows", { lbl: 1 })],
+      [it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the selected columns", { lbl: 1 })],
+      [it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table", { lbl: 1 })],
+    ],
+  },
+  {
+    g: "Merge",
+    rows: [
+      [it("tablelayout.merge", "mergeCenter", "Merge Cells", "Merge Cells: make the selected cells one cell", { lbl: 1 })],
+      [it("tablelayout.split", "splitCells", "Split Cells", "Split Cells: cut the cell into more columns or rows", { spl: 1, lbl: 1 })],
+      [it("tablelayout.split-table", "distributeV", "Split Table", "Split Table: the row at the cursor starts a second table", { lbl: 1 })],
+    ],
+  },
+  {
+    g: "Cell Size",
     big: [
-      it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the caret's row"),
-      it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the caret's column"),
-      it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table"),
+      {
+        ...menu("sizeWidth", "AutoFit", [
+          it("tablelayout.autofit=contents", "sizeWidth", "AutoFit Contents", "Columns as wide as their text"),
+          it("tablelayout.autofit=window", "distributeH", "AutoFit Window", "The table as wide as the text column"),
+        ], "AutoFit: let the text or the page set the column widths"),
+        c: "tablelayout.autofit",
+        tid: "tablelayout.autofit",
+      },
+    ],
+    rows: [
+      [
+        it("tablelayout.height", "sizeHeight", "Height", "Table Row Height: the least height of the selected rows", { sz: "cellh" }),
+        it("tablelayout.distribute-rows", "distributeV", "Distribute Rows", "Make the selected rows (all rows with only one selected) the same height"),
+      ],
+      [
+        it("tablelayout.width", "sizeWidth", "Width", "Table Column Width: the width of the selected columns", { sz: "cellw" }),
+        it("tablelayout.distribute-columns", "distributeH", "Distribute Columns", "Make the selected columns (all columns with only one selected) the same width"),
+      ],
+    ],
+  },
+  {
+    g: "Alignment",
+    big: [
+      {
+        ...menu("moderateMargins", "Cell Margins", [
+          inCell("0,0.08,0,0.08", "Normal", '0.08" left and right'),
+          inCell("0,0,0,0", "None", "none"),
+          inCell("0.05,0.05,0.05,0.05", "Narrow", '0.05" on every side'),
+          inCell("0.1,0.15,0.1,0.15", "Wide", '0.15" left and right, 0.1" above and below'),
+        ], "Cell Margins: the space between a cell's border and its text"),
+        c: "tablelayout.cell-margins",
+        tid: "tablelayout.margins",
+      },
+      {
+        ...menu("center", "Position", [place("left", "Left"), place("center", "Center"), place("right", "Right")], "Position: where the table sits between the margins"),
+        c: "tablelayout.position",
+        tid: "tablelayout.position",
+      },
+    ],
+    rows: ["top", "middle", "bottom"].map((v) => ["left", "center", "right"].map((h) => alignCell(v, h))),
+  },
+  {
+    g: "Data",
+    big: [
+      {
+        ...menu("sortAsc", "Sort", [
+          it("tablelayout.sort=asc", "sortAsc", "Sort Ascending", "Sort the rows by the cursor's column, smallest or A first"),
+          it("tablelayout.sort=desc", "sortAsc", "Sort Descending", "Sort the rows by the cursor's column, largest or Z first"),
+        ], "Sort: put the rows in order of the cursor's column"),
+        c: "tablelayout.sort",
+        tid: "tablelayout.sort",
+      },
+    ],
+    rows: [
+      [it("tablelayout.repeat-header", "rowAdd", "Repeat Header Rows", "Repeat Header Rows: show the rows down to the cursor again at the top of every page", { p: 1, chk: "pthead", v: "1", lbl: 1 })],
+      [it("tablelayout.to-text", "text", "Convert to Text", "Convert to Text: one paragraph a row, with tabs between its cells", { lbl: 1 })],
     ],
   },
 ];
 
 /** The tabs before View, and the contextual ones after it. */
 export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Layout: layout(), Review: review() });
-export const docxContextTabs = () => ({ "Table Layout": tableLayout() });
+export const docxContextTabs = () => ({ "Table Design": tableDesign(), "Table Layout": tableLayout() });

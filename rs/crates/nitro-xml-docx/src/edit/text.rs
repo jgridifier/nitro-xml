@@ -471,7 +471,7 @@ pub(crate) fn insert_atom_run(
 
 /// A run that holds something other than text (a picture, a break, a field character, a note
 /// reference, an equation): text never goes inside it.
-pub(super) fn is_atom_run(run: &Value) -> bool {
+pub(crate) fn is_atom_run(run: &Value) -> bool {
     [
         "image",
         "break",

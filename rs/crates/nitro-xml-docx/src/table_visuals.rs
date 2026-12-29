@@ -51,12 +51,17 @@ pub fn resolve_cell_visuals(
         .get("shadingFill")
         .and_then(|v| v.as_str())
         .or_else(|| styled.get("shadingFill").and_then(|v| v.as_str()));
+    let mut out = json!({});
+    if let Some(fill) = shading_fill {
+        out["shadingFill"] = json!(fill);
+    }
+    for key in ["run", "paragraph"] {
+        if let Some(look) = styled.get(key) {
+            out[key] = look.clone();
+        }
+    }
     if !has_border_info {
-        return if let Some(fill) = shading_fill {
-            json!({ "shadingFill": fill })
-        } else {
-            json!({})
-        };
+        return out;
     }
     let boundary = |side: &str| -> bool {
         match side {
@@ -75,13 +80,11 @@ pub fn resolve_cell_visuals(
             .and_then(|b| b.get(side))
             .cloned()
             .or_else(|| edge_from(table.get("borders"), side, boundary(side)))
+            .or_else(|| styled.get("edges").and_then(|b| b.get(side)).cloned())
             .or_else(|| edge_from(styled.get("borders"), side, boundary(side)))
             .unwrap_or_else(|| none.clone());
         borders.insert(side.into(), resolved);
     }
-    let mut out = json!({ "borders": borders });
-    if let Some(fill) = shading_fill {
-        out["shadingFill"] = json!(fill);
-    }
+    out["borders"] = Value::Object(borders);
     out
 }

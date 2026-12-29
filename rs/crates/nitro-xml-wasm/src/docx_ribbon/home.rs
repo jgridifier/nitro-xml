@@ -53,6 +53,7 @@ impl DocxState {
         };
         let done = match (name, arg) {
             ("insert.link", Some(arg)) => self.link(arg, Some((a, b))),
+            _ if name.starts_with("table") => return self.table_on(name, arg, Some((a, b))),
             _ => self.home_on(name, arg, Some((a, b)))?,
         };
         // The runs were cut at the selection's edges: the ribbon shows the run the caret is in now.

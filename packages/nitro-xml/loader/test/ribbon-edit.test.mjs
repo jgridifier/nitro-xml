@@ -346,6 +346,7 @@ describe("Office ribbon manifests", () => {
       "tablelayout.height", "tablelayout.width", "tablelayout.autofit=window", "tablelayout.align=middle-center",
       "tablelayout.sort=asc", "tablelayout.repeat-header", "tablelayout.to-text", "tabledesign.header-row",
       "tabledesign.banded-rows", "tabledesign.style=GridTable4-Accent1", "tabledesign.shading", "tabledesign.borders=all",
+      "picture.change", "picture.wrap=square", "picture.position=center", "picture.delete", "format.alt-text", "format.height",
     ]) assert.ok(offered.includes(id), `Word lost ${id}`);
     // Catches: a Word-only command offered in PowerPoint, or a slide command in Word.
     const slide = choices(tabsFor("pptx", "Slide", true));

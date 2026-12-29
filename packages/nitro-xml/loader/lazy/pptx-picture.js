@@ -59,7 +59,7 @@ async function svgPng(svg, w, h) {
  * @param {{at?: {x:number,y:number}, width?: number, height?: number}=} o box size in slide pixels (one side keeps the SVG's proportions) and centre
  */
 export async function insertSvg(el, svg, o = {}) {
-  const spec = { command: "insert.picture", data: base64(new TextEncoder().encode(svg)) };
+  const spec = { command: o.command || "insert.picture", data: base64(new TextEncoder().encode(svg)) };
   if (o.at) Object.assign(spec, { x: o.at.x, y: o.at.y });
   if (o.width) spec.width = o.width;
   if (o.height) spec.height = o.height;
@@ -144,6 +144,13 @@ export async function insertMediaFile(el, file, at) {
  * `command` `format.picture-fill` (Shape Fill > Picture, #1285) it fills the selected shapes instead.
  */
 export async function changeImageFile(el, file, command = "picture.change") {
+  // Word: the picked picture, by the ribbon's command; an SVG goes with its PNG copy.
+  if (el.localName === "nitro-docx") {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const head = new TextDecoder().decode(bytes.subarray(0, 512)).trimStart();
+    if (file.type === "image/svg+xml" || /^(<\?xml|<!|<svg)/.test(head)) return insertSvg(el, new TextDecoder().decode(bytes), { command });
+    return send(el, { command, data: base64(bytes) });
+  }
   const spec = { command, data: base64(new Uint8Array(await file.arrayBuffer())) };
   el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
   const patch = await el._d.applyEdit(JSON.stringify(spec));

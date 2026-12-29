@@ -158,34 +158,26 @@ impl DocxState {
     }
 
     fn picture_at_caret(&mut self, spec: &Value) -> Result<OfficeEffect, String> {
-        let coded = |e: PictureError| format!("{}: {}", e.code, e.message);
-        let file = |key: &str| spec.get(key).and_then(Value::as_str);
-        let data = file("data").ok_or("picture_data_invalid: insert.picture needs data")?;
-        let bytes = decode_base64(data).map_err(coded)?;
-        let (bytes, svg) = match file("fallback") {
-            Some(png) => (decode_base64(png).map_err(coded)?, Some(bytes)),
-            None => (bytes, None),
-        };
-        let info = sniff(&bytes).map_err(coded)?;
+        let (picture, own) = read_picture(spec)?;
         let side = |key: &str| {
             spec.get(key)
                 .and_then(Value::as_f64)
                 .filter(|n| (1.0..=4000.0).contains(n))
         };
-        let (own_w, own_h) = (f64::from(info.width), f64::from(info.height));
-        // The PNG copy of an SVG is drawn at twice its size.
-        let own = if svg.is_some() { 0.5 } else { 1.0 };
+        let (own_w, own_h) = own;
         let (w, h) = match (side("width"), side("height")) {
             (Some(w), Some(h)) => (w, h),
             (Some(w), None) => (w, w * own_h / own_w),
             (None, Some(h)) => (h * own_w / own_h, h),
-            (None, None) => (own_w * own, own_h * own),
+            (None, None) => (own_w, own_h),
         };
         let (max_w, max_h) = self.picture_room();
         let k = (max_w / w).min(max_h / h).min(1.0);
-        let mut picture = NewPicture::new(bytes, info.format.ext(), w * k, h * k);
-        picture.svg = svg;
-        picture.alt = file("alt").unwrap_or("").to_owned();
+        let picture = NewPicture {
+            width_px: w * k,
+            height_px: h * k,
+            ..picture
+        };
         self.at_caret("insert picture", |host, block, offset| {
             insert_picture(host, block, offset, picture.clone()).map_err(|e| e.to_string())?;
             Ok((block, offset))
@@ -439,6 +431,27 @@ fn is_address(href: &str) -> bool {
         .iter()
         .any(|scheme| lower.len() > scheme.len() && lower.starts_with(scheme))
         && !href.chars().any(char::is_control)
+}
+
+/// The file of a picture spec: `data` in base64, `fallback` the PNG copy of an SVG, `alt` its description. Beside it the
+/// size it is by itself, in CSS pixels.
+pub(super) fn read_picture(spec: &Value) -> Result<(NewPicture, (f64, f64)), String> {
+    let coded = |e: PictureError| format!("{}: {}", e.code, e.message);
+    let file = |key: &str| spec.get(key).and_then(Value::as_str);
+    let data = file("data").ok_or("picture_data_invalid: a picture needs data")?;
+    let bytes = decode_base64(data).map_err(coded)?;
+    let (bytes, svg) = match file("fallback") {
+        Some(png) => (decode_base64(png).map_err(coded)?, Some(bytes)),
+        None => (bytes, None),
+    };
+    let info = sniff(&bytes).map_err(coded)?;
+    // The PNG copy of an SVG is drawn at twice its size.
+    let own = if svg.is_some() { 0.5 } else { 1.0 };
+    let size = (f64::from(info.width) * own, f64::from(info.height) * own);
+    let mut picture = NewPicture::new(bytes, info.format.ext(), size.0, size.1);
+    picture.svg = svg;
+    picture.alt = file("alt").unwrap_or("").to_owned();
+    Ok((picture, size))
 }
 
 #[cfg(test)]

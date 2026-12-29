@@ -603,6 +603,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   if (o.format === "docx" && edit && full) {
     onEl("nitro-table-context", (e) => setContext("table", !!e.detail.inTable));
+    onEl("nitro-picture-context", (e) => (setContext("picture", e.detail.picked), sync()));
   }
   if (o.format === "docx" && edit) {
     onEl("nitro-parse-complete", showRedlines);

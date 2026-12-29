@@ -1741,6 +1741,9 @@ impl Handle {
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
+        if op == "docx-picture" {
+            return self.docx_picture(arg);
+        }
         if op == "docx-word-at" {
             return crate::word_nav::word_at_json(arg)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
@@ -3304,6 +3307,7 @@ impl Handle {
         let before = it.next().and_then(|v| v.parse::<usize>().ok());
         let moved = if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
             docx.set_caret_from_view(bid, before, total);
+            docx.pick_picture("");
             true
         } else {
             false
@@ -3317,6 +3321,30 @@ impl Handle {
             if let Some(map) = out.as_object_mut() {
                 Self::insert_chrome_delta(map, delta);
             }
+        }
+        Ok(out.to_string())
+    }
+
+    /// Pick the picture under the pointer (`DocxState::pick_picture`), or with `?` say whether one still is picked; the
+    /// ribbon's Picture Format follows.
+    fn docx_picture(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.docx.is_none() || self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bytes = std::sync::Arc::clone(&self.bytes);
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        if arg != "?" {
+            docx.pick_picture(arg);
+        }
+        let mut out = docx.picked_json();
+        self.refresh_office_ribbon();
+        let delta = self.chrome_delta_from_ui();
+        if let Some(map) = out.as_object_mut() {
+            Self::insert_chrome_delta(map, delta);
         }
         Ok(out.to_string())
     }

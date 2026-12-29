@@ -62,8 +62,9 @@ export function attachSizeBoxes(o) {
       const p = o.ch()?.querySelector("[data-ppb]");
       return p ? box.word(p.dataset) : "";
     }
-    const s = o.ch() && o.ch().querySelector("[data-pformat]");
-    return s ? box.read(s.dataset) || "" : "";
+    // (In Word a table's cell and a picture in it each report their own sizes.)
+    for (const s of o.ch()?.querySelectorAll("[data-pformat]") || []) if (box.read(s.dataset)) return box.read(s.dataset);
+    return "";
   };
   /** What the box shows for the selection now. */
   const shown = (input) => {

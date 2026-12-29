@@ -521,6 +521,53 @@ const tableLayout = () => [
   },
 ];
 
+// ---- Picture Format (while a picture is picked) ----
+
+const wrapText = (v, i, l, tip) => it(`picture.wrap=${v}`, i, l, `${l}: ${tip}`, { chk: "wpwrap", v });
+const pictureFormat = () => [
+  {
+    g: "Adjust",
+    big: [
+      it("picture.change", "picture", "Change Picture", "Change Picture: put another image file in its place, at the same width"),
+      { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the picture"), dlg: "alt" },
+    ],
+  },
+  {
+    g: "Arrange",
+    big: [
+      {
+        ...menu("wrap", "Wrap Text", [
+          wrapText("inline", "text", "In Line with Text", "it moves with the text, as a letter does"),
+          wrapText("square", "wrap", "Square", "text flows around its box"),
+          wrapText("tight", "wrap", "Tight", "text flows close to it"),
+          wrapText("top-bottom", "pageBreakBefore", "Top and Bottom", "text stops above it and goes on below"),
+          wrapText("behind", "back", "Behind Text", "text runs over it"),
+          wrapText("front", "forward", "In Front of Text", "it covers the text"),
+        ], "Wrap Text: how the text flows around the picture"),
+        c: "picture.wrap",
+        tid: "picture.wrap",
+      },
+      {
+        ...menu("center", "Align", [
+          ["left", "Left"],
+          ["center", "Center"],
+          ["right", "Right"],
+        ].map(([v, l]) => it(`picture.position=${v}`, v, l, `The picture sits at the ${v} of the text`, { chk: "wpside", v })), "Align: where the picture sits between the margins"),
+        c: "picture.position",
+        tid: "picture.position",
+      },
+      it("picture.delete", "trash", "Delete", "Delete the picture (Delete)"),
+    ],
+  },
+  {
+    g: "Size",
+    rows: [
+      [it("format.height", "sizeHeight", "Height", "Picture Height: the width follows", { sz: "height" })],
+      [it("format.width", "sizeWidth", "Width", "Picture Width: the height follows", { sz: "width" })],
+    ],
+  },
+];
+
 /** The tabs before View, and the contextual ones after it. */
 export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Layout: layout(), Review: review() });
-export const docxContextTabs = () => ({ "Table Design": tableDesign(), "Table Layout": tableLayout() });
+export const docxContextTabs = () => ({ "Table Design": tableDesign(), "Table Layout": tableLayout(), "Picture Format": pictureFormat() });

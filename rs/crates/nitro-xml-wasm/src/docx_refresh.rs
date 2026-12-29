@@ -642,7 +642,7 @@ const MAX_SPLICE: usize = 200;
 const MAX_CONTEXT_STEPS: usize = 16;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::transport::StringTable;
     use nitro_xml_render::MeasureBatch;
@@ -667,7 +667,7 @@ mod tests {
 
     /// Lay the view out the way `process_frame` does, answering every probe with a deterministic
     /// width, until the whole document is laid out.
-    fn settle(state: &mut DocxState) {
+    pub(crate) fn settle(state: &mut DocxState) {
         settle_with(state, &mut MeasureBatch::new(), &mut StringTable::new());
     }
 

@@ -12,6 +12,8 @@ mod layout;
 mod picture;
 mod table;
 
+pub(crate) use picture::Picked;
+
 use crate::docx::DocxState;
 use crate::office_edit::OfficeEffect;
 

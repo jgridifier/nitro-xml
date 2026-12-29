@@ -488,7 +488,7 @@ export function attach(el) {
     if (el.readonly || listeners.signal.aborted) { bar.style.display = "none"; return; }
     // The caret shows only while the document has focus (#1071): loading or embedding draws none until the user
     // clicks in or tabs to it, and a re-layout while focus is elsewhere does not bring it back. focusin re-places it.
-    if (!focusInside()) { bar.style.display = "none"; return; }
+    if (!focusInside() || el._nxPicked) { bar.style.display = "none"; return; }
     // Hide caret bar during non-collapsed selection (#561 highlight clarity).
     if (anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown)) {
       bar.style.display = "none";
@@ -649,10 +649,19 @@ export function attach(el) {
 
   const editable = () => el.readonly === false && el.document;
 
+  // Pictures: picking, resizing and moving them (docx-picture.js, its own chunk).
+  let pictures = null;
+  void import("./docx-picture.js").then((m) => {
+    if (listeners.signal.aborted) return;
+    pictures = m.attachPictures(el, { v, dom, blocksOf, hideCaret: () => (bar.style.display = "none"), signal: listeners.signal });
+  }).catch((e) => el._emitError && el._emitError(e));
+
   listen(v,
     "pointerdown",
     (e) => {
       if (e.button !== 0 || !editable()) return;
+      if (e.composedPath().some((n) => n.classList?.contains("nxp"))) return;
+      if (pictures && pictures.press(e)) return;
       wrapDoc();
       preReplaceState = null;
       const now = performance.now();
@@ -1052,10 +1061,11 @@ export function attach(el) {
     if (appendOnly(records)) return;
     if (anchor) rehold();
     updateSel(); place(true); drawHighlights();
+    if (el._nxPicked) pictures.painted();
   });
   mo.observe(dom, { childList: true, subtree: true });
   listen(dom, "scroll", () => { place(true); drawHighlights(); }, { passive: true });
-  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); }) : null;
+  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); pictures?.place(); }) : null;
   resize?.observe(v);
 
   let focusGen = 0;

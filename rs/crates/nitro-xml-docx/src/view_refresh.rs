@@ -392,7 +392,7 @@ pub fn same_pictures(shown: &[&Value], model: &[&Value]) -> bool {
             }
             run
         };
-        ["partName", "altText"]
+        ["partName", "altText", "anchored", "placement"]
             .iter()
             .all(|k| was.get(*k) == now.get(*k))
             && ["widthPx", "heightPx"]

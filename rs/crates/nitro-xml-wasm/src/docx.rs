@@ -53,6 +53,8 @@ pub struct DocxState {
     /// Selection start a key handler set for the loader (Tab selects the cell it enters); the
     /// caret is the other end. Taken once by the next key response.
     pub(crate) key_anchor: Option<Value>,
+    /// The picture picked with the pointer (Picture Format acts on it).
+    pub(crate) picked: Option<crate::docx_ribbon::Picked>,
     /// What the painted view was last built from, so the next refresh can rebuild only what an edit
     /// changed (see `docx_refresh`). `None` until a full refresh has set it.
     pub(crate) view_sync: Option<crate::docx_refresh::ViewSync>,
@@ -105,6 +107,7 @@ impl DocxState {
             pending_body_complete,
             typing: None,
             key_anchor: None,
+            picked: None,
             text_clip: String::new(),
             review_author: String::new(),
             painted: None,

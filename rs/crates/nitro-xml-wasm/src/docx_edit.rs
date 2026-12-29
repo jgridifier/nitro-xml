@@ -1236,6 +1236,7 @@ impl DocxState {
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
+        next.picked = self.picked.take();
         next.review_author = author;
         next.zoom = zoom;
         let n = next.page_count();

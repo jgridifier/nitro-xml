@@ -476,14 +476,14 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok }, bubbles: true, composed: true }));
         return ok ? {} : { pe: { code: "crop_invalid", message: "Select one picture to crop." } };
       }
-      if ((id === "picture.change" || id === "format.picture-fill") && el.localName === "nitro-pptx") {
+      if ((id === "picture.change" && el.localName !== "nitro-xlsx") || (id === "format.picture-fill" && el.localName === "nitro-pptx")) {
         // Change Picture (#1424): the picked file replaces the selected picture; Shape Fill > Picture (#1285) fills the
         // selected shapes with it. One undo step either way.
         const loaded = import("./pptx-picture.js");
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
-        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp" + (el.localName === "nitro-docx" ? ",image/svg+xml,.svg" : "");
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: true }, bubbles: true, composed: true }));
         input.addEventListener("change", () => {
           const file = input.files[0];
           if (!file) return executed();

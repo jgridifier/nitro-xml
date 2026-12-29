@@ -85,6 +85,26 @@ fn same_atom(was: &Value, now: &Value) -> bool {
     ATOM_CONTENT_KEYS.iter().all(|k| was.get(*k) == now.get(*k))
 }
 
+/// Indices of the base's picture runs that are not among `runs` any more, matched in order.
+fn deleted_pictures(base: &[Value], runs: &[Value]) -> Vec<usize> {
+    let mut next = 0;
+    (0..base.len())
+        .filter(|&j| {
+            base[j]
+                .get("image")
+                .is_some_and(|i| i.get("partName").is_some())
+        })
+        .filter(|&j| {
+            let found =
+                (next..runs.len()).find(|&i| super::picture::is_edit_of(&base[j], &runs[i]));
+            if let Some(i) = found {
+                next = i + 1;
+            }
+            found.is_none()
+        })
+        .collect()
+}
+
 /// When an edit split, added or removed runs: the file run each model run is written from. A run comes from
 /// the next file run that looks like it, else from the one before it (new text continues the text it
 /// follows; a word made bold is the run it was cut from plus bold). Without this a run past the
@@ -187,7 +207,11 @@ fn write_paragraph_content(
     // Runs the writer copies back as they were, in order. Each must reappear unchanged in the
     // model; one that an edit removed or changed refuses the paragraph rather than saving a
     // broken field or a lost footnote reference.
-    let opaque: Vec<usize> = (0..slots.len()).filter(|j| slots[*j].opaque).collect();
+    // A picture the edit deleted is the one kind that may go.
+    let deleted = base_runs.map_or_else(Vec::new, |b| deleted_pictures(b, runs));
+    let opaque: Vec<usize> = (0..slots.len())
+        .filter(|j| slots[*j].opaque && !deleted.contains(j))
+        .collect();
     let mut next_opaque = 0;
     // Later runs of a wrapper already written with its first run.
     let mut covered = 0usize;
@@ -239,6 +263,17 @@ fn write_paragraph_content(
                         _ => false,
                     },
                 );
+            // The same picture with another size, place, description or file.
+            let edited = base_runs
+                .and_then(|b| b.get(j))
+                .filter(|was| n == 1 && !same && super::picture::is_edit_of(was, run));
+            if let (Some(was), Some(mut el)) = (edited, slots[j].element.clone()) {
+                super::picture::edit_picture_run(&mut el, was, run);
+                new_runs.push(el);
+                link_slots.push(None);
+                next_opaque += 1;
+                continue;
+            }
             if same {
                 if let Some(el) = slots[j].element.clone() {
                     new_runs.push(el);

@@ -52,6 +52,9 @@ pub struct DocxHost {
     /// Changes outside the body's blocks (page setup, headers, styles ...), applied in order to the saved package; see
     /// [`crate::write::package_ops`]. Part of undo snapshots.
     pub package_ops: Vec<Value>,
+    /// The bytes of pictures put in this session, by part name. Only ever added to: undo takes the run that names one,
+    /// and a part nothing names is not saved.
+    pub media: std::collections::BTreeMap<String, Arc<[u8]>>,
     /// Track Changes: when set, typing and deleting write `w:ins` / `w:del` for this author (#628).
     /// A UI mode, not document state, so it is not part of undo snapshots.
     pub tracking: Option<Tracking>,
@@ -208,6 +211,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             package_ops: Vec::new(),
+            media: std::collections::BTreeMap::new(),
             tracking: None,
             revision_seq: None,
             base_track_revisions: false,
@@ -269,6 +273,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             package_ops: Vec::new(),
+            media: std::collections::BTreeMap::new(),
             tracking: None,
             revision_seq: None,
             base_track_revisions: model.track_changes == Some(true),
@@ -307,6 +312,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             package_ops: Vec::new(),
+            media: std::collections::BTreeMap::new(),
             tracking: None,
             revision_seq: None,
             base_track_revisions: track_base,

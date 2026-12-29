@@ -182,8 +182,8 @@ fn write_paragraph_content(
         .filter(|b| b.len() != runs.len() && b.len() == slots.len())
         .and_then(|b| run_sources(runs, b, &slots));
     let mut new_runs: Vec<Element> = Vec::new();
-    // Which source `w:hyperlink` each new run goes back into (index into `slots`).
-    let mut link_slots: Vec<Option<usize>> = Vec::new();
+    // Which `w:hyperlink` each new run goes into.
+    let mut link_slots: Vec<Option<Link>> = Vec::new();
     // Runs the writer copies back as they were, in order. Each must reappear unchanged in the
     // model; one that an edit removed or changed refuses the paragraph rather than saving a
     // broken field or a lost footnote reference.
@@ -260,12 +260,10 @@ fn write_paragraph_content(
         new_runs.push(super::run::wrap_tracked_run(run, created));
         link_slots.push(match run.get("link").filter(|l| !l.is_null()) {
             None => None,
-            Some(link) => Some(link_source(link, i, &slots, base_runs).ok_or_else(|| {
-                format!(
-                    "Cannot edit paragraph {}: a link that is not in the file",
-                    paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
-                )
-            })?),
+            Some(link) => Some(match link_source(link, i, &slots, base_runs) {
+                Some(slot) => Link::Source(slot),
+                None => Link::New(link),
+            }),
         });
     }
 
@@ -304,10 +302,10 @@ fn write_paragraph_content(
             out.children.remove(*idx);
         }
         let mut laid_out: Vec<Node> = Vec::new();
-        let mut open: Option<(usize, Element)> = None;
+        let mut open: Option<(Link, Element)> = None;
         for (run_el, link) in new_runs.into_iter().zip(link_slots) {
-            if let Some((at_slot, wrapper)) = open.as_mut() {
-                if link == Some(*at_slot) {
+            if let Some((of, wrapper)) = open.as_mut() {
+                if link == Some(*of) {
                     wrapper.children.push(Node::Element(run_el));
                     continue;
                 }
@@ -315,10 +313,17 @@ fn write_paragraph_content(
             if let Some((_, wrapper)) = open.take() {
                 laid_out.push(Node::Element(wrapper));
             }
-            match link.and_then(|j| slots[j].link_wrapper.clone().map(|w| (j, w))) {
-                Some((j, mut wrapper)) => {
+            let wrapper = link.and_then(|l| {
+                let wrapper = match l {
+                    Link::Source(j) => slots[j].link_wrapper.clone(),
+                    Link::New(link) => Some(new_link(link)),
+                };
+                Some((l, wrapper?))
+            });
+            match wrapper {
+                Some((of, mut wrapper)) => {
                     wrapper.children.push(Node::Element(run_el));
-                    open = Some((j, wrapper));
+                    open = Some((of, wrapper));
                 }
                 None => laid_out.push(Node::Element(run_el)),
             }
@@ -361,6 +366,37 @@ fn write_paragraph_content(
     }
 
     Ok(out)
+}
+
+/// The `w:hyperlink` a run sits in: the one of a source slot, or one made for a link put in this session.
+#[derive(Clone, Copy, PartialEq)]
+enum Link<'a> {
+    Source(usize),
+    New(&'a Value),
+}
+
+/// `w:hyperlink` for a model link `{href?, anchor?, tooltip?}`; [`super::refs`] turns the address into a relationship.
+fn new_link(link: &Value) -> Element {
+    let text = |key: &str| {
+        link.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let mut wrapper = make_w("hyperlink");
+    if let Some(href) = text("href") {
+        wrapper.attrs.push(nitro_xml_opc::xml::Attr {
+            ns: Some(nitro_xml_opc::xml::ns::R.into()),
+            local: "id".to_owned(),
+            value: format!("{}{href}", super::refs::LINK),
+        });
+    }
+    for (key, attr) in [("anchor", "anchor"), ("tooltip", "tooltip")] {
+        if let Some(value) = text(key) {
+            set_w_attr(&mut wrapper, attr, value);
+        }
+    }
+    set_w_attr(&mut wrapper, "history", "1");
+    wrapper
 }
 
 /// The slot whose `w:hyperlink` a run with `link` belongs in: the first source run that had the
@@ -566,7 +602,7 @@ fn sync_borders(out: &mut Element, paragraph: &Value) {
     }
 }
 
-fn border_side_el(name: &str, side: &Value) -> Element {
+pub(super) fn border_side_el(name: &str, side: &Value) -> Element {
     let mut el = make_w(name);
     let style = side
         .get("style")

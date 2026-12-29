@@ -51,7 +51,10 @@ impl DocxState {
             Some((name, arg)) => (name, Some(arg)),
             None => (id, None),
         };
-        let done = self.home_on(name, arg, Some((a, b)))?;
+        let done = match (name, arg) {
+            ("insert.link", Some(arg)) => self.link(arg, Some((a, b))),
+            _ => self.home_on(name, arg, Some((a, b)))?,
+        };
         // The runs were cut at the selection's edges: the ribbon shows the run the caret is in now.
         self.set_caret(b.0, b.1);
         Some(done)

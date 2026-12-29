@@ -13,6 +13,7 @@ pub mod format;
 pub mod header_footer;
 pub mod home;
 pub mod host;
+pub mod insert;
 pub mod numbering;
 pub mod paste;
 pub mod range_format;
@@ -33,9 +34,10 @@ pub use numbering::{
 pub use table::register_table_commands;
 pub use text::{join_paragraph, register_text_commands, set_paragraph_text, split_paragraph};
 
+pub use nitro_xml_opc::edit::EditError;
 use nitro_xml_opc::edit::{
-    parse_edit_script, replay_script, CommandRegistry, EditError, EditHistory, EditScript,
-    EditSession, ReplayReport,
+    parse_edit_script, replay_script, CommandRegistry, EditHistory, EditScript, EditSession,
+    ReplayReport,
 };
 use serde_json::Value;
 

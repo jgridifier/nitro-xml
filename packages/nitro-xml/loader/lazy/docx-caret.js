@@ -13,7 +13,7 @@
 import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
 import { copyOrCut } from "./clipboard-copy.js";
-import { isFrameBox } from "./frame-scope.js";
+import { frameOf, isFrameBox } from "./frame-scope.js";
 import { keyTurns } from "./key-turns.js";
 
 const STYLE =
@@ -24,7 +24,7 @@ const STYLE =
 
 const CARET_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
 /** The Home tab acts on the selected text or its paragraphs; the clipboard has its own path. */
-const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste$|find$|replace$)|bold$|italic$|underline$|strike$)/.test(id);
+const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste$|find$|replace$)|bold$|italic$|underline$|strike$|insert\.link=)/.test(id);
 
 export function attach(el) {
   if (el._nxc) return;
@@ -1121,6 +1121,12 @@ export function attach(el) {
       }
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Ctrl+K names no address: the Link dialog opens over the ribbon and sends `insert.link=<address>`.
+    const frame = op === "cmd" && arg === "insert.link" && editable() && frameOf(el);
+    if (frame) {
+      void import("./ribbon/word-dialogs.js").then((d) => d.openWordDialog("link", frame, (id) => el.shellAction("cmd", id), { focus: () => (el._v || el).focus({ preventScroll: true }) }, el._ch, el), (e) => el._emitError(e));
+      return {};
+    }
     // A Home command goes to the selected characters, or to every paragraph the selection touches, and the selection
     // stays (#523, #928).
     if (op === "cmd" && editable() && isHomeCmd(arg)) {

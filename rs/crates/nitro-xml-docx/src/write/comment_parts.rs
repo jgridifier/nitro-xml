@@ -39,10 +39,15 @@ const IDS: &str = "word/commentsIds.xml";
 const EXTENSIBLE: &str = "word/commentsExtensible.xml";
 
 /// A relationship the document part must gain.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RelWant {
     pub type_: String,
     pub target: String,
+    /// The id the document already names it by (a picture, a link). `None`: one relationship of the type is enough, and
+    /// it gets the next free id.
+    pub id: Option<String>,
+    /// The target is outside the package (a web address).
+    pub external: bool,
 }
 
 /// What changed in the comment list since open.
@@ -432,6 +437,7 @@ pub fn write_parts(
         wants.push(RelWant {
             type_: REL_COMMENTS.into(),
             target: "comments.xml".into(),
+            ..RelWant::default()
         });
     }
 
@@ -480,6 +486,7 @@ pub fn write_parts(
             wants.push(RelWant {
                 type_: REL_COMMENTS_EXT.into(),
                 target: "commentsExtended.xml".into(),
+                ..RelWant::default()
             });
         }
     }

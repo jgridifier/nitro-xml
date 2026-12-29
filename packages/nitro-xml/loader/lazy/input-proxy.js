@@ -605,7 +605,7 @@ export function attach(el) {
     const viaKey = performance.now() - cutKeyAt < 400; // Ctrl+X already reached the keydown path
     void copyOut().then(() => !viaKey && sendKeys(["Delete"]));
   });
-  /** An image pasted onto the slide (not into text): one picture insert, in order with the keys before it. */
+  /** An image pasted onto the slide (not into text), or into a Word document: one picture insert, in order with the keys before it. */
   const pasteImage = (file) =>
     enqueue(async () => {
       try {
@@ -625,6 +625,10 @@ export function attach(el) {
       const items = e.clipboardData && e.clipboardData.items;
       const img = items && [...items].find((i) => i.kind === "file" && i.type.startsWith("image/"));
       if (img && !(shapeText && text === shapeText)) return void pasteImage(img.getAsFile());
+    }
+    if (!isPptx && !isXlsx && !text) {
+      const img = [...(e.clipboardData?.items || [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
+      if (img) return void pasteImage(img.getAsFile());
     }
     // Shapes copied in this deck paste as shapes (the system clipboard only carries their text).
     if (isPptx && !editingText() && (!text || inDeckClip(text))) return void shapeCmd("home.paste");

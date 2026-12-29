@@ -318,9 +318,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     (o.format === "pptx" || o.format === "xlsx" || o.format === "docx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
       : null;
-  // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale.
+  // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale; docx Layout > Paragraph.
   const sizeBoxes =
-    (o.format === "pptx" || o.format === "xlsx") && edit && full
+    edit && full
       ? attachSizeBoxes({ root, act, ch: () => o.el._ch, table: () => tableState(), refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
@@ -334,8 +334,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
   const tablePick =
-    o.format === "pptx" && edit && full
-      ? attachTablePicker({ root, el: o.el, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
+    o.format !== "xlsx" && edit && full
+      ? attachTablePicker({ root, el: o.el, insert: o.format === "docx" ? (r, c) => act("cmd", `insert.table=${r}x${c}`) : undefined, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   const pickers =
     edit && full
@@ -1019,6 +1019,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (!(m && m.pick)) group(null); // a colour menu still hangs from its button, which may be in an open group
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
+      if (m && m.dlg?.startsWith("word:")) return void wordDialog(m.dlg);
       if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), docFocus, ch(), m.v), fail);
       if (m && (m.dlg === "themecolors" || m.dlg === "themefonts"))
         return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), docFocus, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
@@ -1032,6 +1033,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
+      if (it.dlg?.startsWith("word:")) return void (group(null), wordDialog(it.dlg));
       if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
       if (it.dlg === "smartart") return void (group(null), import("./smartart-dialog.js").then((d) => d.openSmartArtDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
       if (it.dlg === "equation") return void (group(null), import("./equation-dialog.js").then((d) => d.openEquationDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
@@ -1122,6 +1124,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const left = !at || at === document.body || (at !== o.el && !at.getClientRects().length) || (at.localName === "button" && at.closest(".rib, .tb, .foot") && !at.closest("[role=menu], .rg[data-open]"));
     if (left) docFocus.focus();
   });
+  /** One of Word's small dialogs (`word:<kind>`, word-dialogs.js). */
+  const wordDialog = (dlg) => import("./word-dialogs.js").then((d) => d.openWordDialog(dlg.slice(5), root, (id) => act("cmd", id), docFocus, ch(), o.el)).catch(fail);
   const menuEl = $(".fm");
   function menu(open) {
     if (!menuEl) return;

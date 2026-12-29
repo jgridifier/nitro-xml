@@ -82,6 +82,8 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .cfd select,.cfd input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:6px 8px;font:inherit}
 .cfd .cfd-chk{display:flex;align-items:center;gap:6px}
 .cfd-h{margin:0;color:var(--mut);font-size:var(--nx-text-xs,11px)}
+.cfd-t{display:flex;flex-wrap:wrap;gap:6px}
+.cfd-t button{padding:3px 8px;border:1px solid var(--bd);border-radius:var(--r);background:transparent;color:inherit;font-size:var(--t-sm);cursor:pointer}
 .cfd-a{display:flex;justify-content:flex-end;gap:8px}
 .cfd-a button{padding:6px 16px;border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));color:inherit;font:inherit;cursor:pointer}
 .cfd-a button:hover:not(:disabled){background:var(--hov)}

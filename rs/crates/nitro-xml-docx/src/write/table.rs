@@ -11,6 +11,7 @@ use super::element::{
     children_w, first_w, first_w_mut, make_w, remove_w_children, replace_children_local, set_w_attr,
 };
 use super::paragraph::{create_paragraph, write_paragraph};
+use super::table_props::{sync_cell, sync_row, sync_table};
 use crate::body_blocks::{at_path_mut, kid_paths, kids};
 use crate::table::can_edit_table_structure_with_spans;
 
@@ -51,7 +52,7 @@ pub fn create_table(table: &Value) -> Result<Element, String> {
         .and_then(|r| r.as_array())
         .and_then(|rows| rows.first())
         .and_then(|row| row.as_array())
-        .map(|cells| cells.len())
+        .map(|cells| cells.iter().map(span_of).sum::<usize>())
         .unwrap_or(1)
         .max(1);
     let mut node = make_w("tbl");
@@ -269,10 +270,20 @@ fn write_table_content(
                 next_paragraphs.push(written);
             }
             let mut tc_mut = tc;
+            // A new cell already carries its template's properties, its own span and width.
+            if base_cell.is_some() || cell.get("tcFrom").is_none() {
+                sync_cell(&mut tc_mut, cell, base_cell);
+            }
             replace_kids(&mut tc_mut, "p", old_paragraphs.len(), &next_paragraphs)?;
             next_cells.push(tc_mut);
         }
         let mut tr_mut = tr;
+        let row_props = |t: &Value, i: usize| t.get("rowProperties")?.get(i).cloned();
+        sync_row(
+            &mut tr_mut,
+            row_props(table, row_index).as_ref(),
+            source_row.and_then(|r| row_props(base?, r)).as_ref(),
+        );
         replace_kids(&mut tr_mut, "tc", old_cells.len(), &next_cells)?;
         next_rows.push(tr_mut);
     }
@@ -320,6 +331,8 @@ fn write_table_content(
             }
         }
     }
+
+    sync_table(&mut out, table, base);
 
     Ok(out)
 }

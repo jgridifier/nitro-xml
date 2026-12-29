@@ -339,6 +339,9 @@ impl DocxState {
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        if let Some(done) = self.insert_spec(spec) {
+            return done;
+        }
         self.apply_edit_spec(spec)
     }
 

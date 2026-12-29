@@ -4,7 +4,8 @@
 //! `at` is the `paraId` of the paragraph that ends the section, `null` for the document's last section, `"*"` for every
 //! section. Each other key is one property; a missing key leaves that property alone:
 //! `margins` `{top,right,bottom,left}` (twips), `size` `{w,h}` (twips, the paper upright), `orient`
-//! `"portrait"|"landscape"`, `columns` `{count,space?,separator?,widths?:[[w,space],...]}`.
+//! `"portrait"|"landscape"`, `columns` `{count,space?,separator?,widths?:[[w,space],...]}`, `titlePage` (a first page
+//! without the others' header and footer), `lineNumbers` `"continuous"|"newPage"|"newSection"|""`.
 
 use serde_json::Value;
 
@@ -79,7 +80,7 @@ pub(crate) fn for_each_section(
     Ok(())
 }
 
-fn body_mut(root: &mut Element) -> Option<&mut Element> {
+pub(crate) fn body_mut(root: &mut Element) -> Option<&mut Element> {
     root.children.iter_mut().find_map(|n| match n {
         Node::Element(e) if e.local == "body" && e.ns.as_deref() == Some(ns::W) => Some(e),
         _ => None,
@@ -162,6 +163,20 @@ fn change(sect: &mut Element, op: &Value) -> Result<(), String> {
             for (name, v) in [("header", "720"), ("footer", "720"), ("gutter", "0")] {
                 set_w_attr(margins, name, v);
             }
+        }
+    }
+    if let Some(on) = op.get("titlePage").and_then(Value::as_bool) {
+        remove_w_children(sect, "titlePg");
+        if on {
+            child(sect, "titlePg");
+        }
+    }
+    if let Some(restart) = op.get("lineNumbers").and_then(Value::as_str) {
+        remove_w_children(sect, "lnNumType");
+        if !restart.is_empty() {
+            let numbers = child(sect, "lnNumType");
+            set_w_attr(numbers, "countBy", "1");
+            set_w_attr(numbers, "restart", restart);
         }
     }
     if let Some(c) = op.get("columns") {

@@ -511,7 +511,7 @@ export function attachRibbon(el) {
         input.click();
         return {};
       }
-      if (id === "insert.picture" && el.localName === "nitro-pptx") {
+      if (id === "insert.picture" && el.localName !== "nitro-xlsx") {
         // The picked file is the command's input: the engine's `insert.picture` edit needs the image, so the command opens the picker.
         // The picker opens synchronously, inside the click's user gesture (Safari ignores a file input clicked after an await); the insert code loads in parallel.
         const loaded = import("./pptx-picture.js");
@@ -519,7 +519,7 @@ export function attachRibbon(el) {
         input.type = "file";
         input.accept = "image/png,image/jpeg,image/gif,image/bmp,image/svg+xml,.png,.jpg,.jpeg,.gif,.bmp,.svg";
         input.multiple = true;
-        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: true }, bubbles: true, composed: true }));
         input.addEventListener("change", () => {
           const files = [...input.files];
           if (!files.length) return executed();

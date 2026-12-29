@@ -3,6 +3,12 @@
 
 ## Unreleased
 
+- Word: Insert > Pictures puts in the file you pick (PNG, JPEG, GIF, BMP or SVG), at its own size or fitted to the column; it used to insert a placeholder dot. An image can also be pasted.
+- Word: Insert > Table has the rows and columns grid. The table fills the text column, has lines, and takes the cursor.
+- Word: links. Insert > Link or Ctrl+K links the selected text, changes the link at the cursor or types a new one; Remove Link takes it away.
+- Word: headers, footers and page numbers. Insert > Header and Footer edit the text at the left, center and right, with page number, page count and date; Page Number puts the number at the top or bottom of the page.
+- Word: Insert has Blank Page, Comment and Date & Time. A page break goes where the cursor is, and Ctrl+Enter makes one.
+- Word: Layout has Breaks (page, column and four kinds of section break), Custom Margins, More Paper Sizes, and boxes for indents and for the space before and after a paragraph.
 - Word: every Home button works on the selected text and keeps it selected. Effects, borders, shading, spacing, indents and lists used to change the caret's paragraph and drop the selection. With nothing selected, a character button takes the word at the caret or waits for the text you type next, as in Word.
 - Word: Font Color, Text Highlight Color and Shading have palettes with the document's theme colors. A theme color is saved as one, so it follows the theme.
 - Word: Home has Format Painter, Clear All Formatting, Change Case, seven kinds of underline, bullet and number styles, a line spacing menu with a Paragraph dialog, No / All / Outside / Inside Borders, and a menu of every quick style. Ctrl+Alt+1, 2 and 3 set headings, Ctrl+Shift+C and Ctrl+Shift+V copy a format, Ctrl+Space clears it, Ctrl+Shift+> and Ctrl+Shift+< size the text.

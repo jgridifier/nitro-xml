@@ -238,8 +238,8 @@ export const CONTROL_TIPS = {
       "home.align-justify": "AJ",
       "home.replace": "R",
     },
-    Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B" },
-    Layout: { "layout.margins": "M", "layout.orientation": "O", "layout.size": "SZ", "layout.columns": "J" },
+    Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B", "insert.blank-page": "NP", link: "I", "insert.header": "H", "insert.footer": "O", "insert.page-number": "NU", "insert.date": "D" },
+    Layout: { "layout.margins": "M", "layout.orientation": "O", "layout.size": "SZ", "layout.columns": "J", "insert.break": "B" },
   },
 };
 

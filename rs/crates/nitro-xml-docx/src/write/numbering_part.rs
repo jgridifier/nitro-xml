@@ -203,12 +203,13 @@ fn ensure_numbering_rel(
     let mut wants: Vec<RelWant> = vec![RelWant {
         type_: NUMBERING.to_owned(),
         target: "numbering.xml".to_owned(),
+        ..RelWant::default()
     }];
     wants.extend(extra.iter().cloned());
     add_rels(writer, pkg, &wants)
 }
 
-/// Add each wanted document relationship the package lacks (by type), in one write.
+/// Add each wanted document relationship the package lacks (by type, or by id when it names one), in one write.
 pub fn add_rels(
     writer: &mut PackageWriter<'_>,
     pkg: &mut Package,
@@ -224,46 +225,33 @@ pub fn add_rels(
     }
     let mut changed = false;
     for want in wants {
-        if map.values().any(|r| r.type_ == want.type_) {
-            continue;
-        }
-        let id = format!("rId{next}");
-        next += 1;
+        let id = match &want.id {
+            Some(id) if map.contains_key(id) => continue,
+            Some(id) => id.clone(),
+            None if map.values().any(|r| r.type_ == want.type_) => continue,
+            None => {
+                next += 1;
+                format!("rId{}", next - 1)
+            }
+        };
         map.insert(
             id.clone(),
             Relationship {
                 id,
                 type_: want.type_.clone(),
                 target: want.target.clone(),
-                mode: RelMode::Internal,
+                mode: if want.external {
+                    RelMode::External
+                } else {
+                    RelMode::Internal
+                },
             },
         );
         changed = true;
     }
     if changed {
         let part = relationships_part_for(DOCUMENT_PART);
-        writer.add_text(part, rels_xml(&map), Some(CT_RELS));
+        writer.add_text(part, super::picture::rels_xml(&map), Some(CT_RELS));
     }
     Ok(())
-}
-
-fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
-    let mut out = String::from(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
-    );
-    for rel in rels.values() {
-        out.push_str("<Relationship Id=\"");
-        out.push_str(&xml_attr(&rel.id));
-        out.push_str("\" Type=\"");
-        out.push_str(&xml_attr(&rel.type_));
-        out.push_str("\" Target=\"");
-        out.push_str(&xml_attr(&rel.target));
-        out.push('"');
-        if rel.mode == RelMode::External {
-            out.push_str(" TargetMode=\"External\"");
-        }
-        out.push_str("/>");
-    }
-    out.push_str("</Relationships>");
-    out
 }

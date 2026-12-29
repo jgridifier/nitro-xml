@@ -9,6 +9,7 @@
 //!
 //! An op is `{"op": <kind>, ...}`; [`apply_all`] sends each to its kind's module.
 
+mod header_footer;
 mod package;
 pub(crate) mod section;
 
@@ -33,6 +34,8 @@ pub(crate) fn apply_all(host: &DocxHost, saved: Vec<u8>) -> Result<Vec<u8>, Stri
 fn apply(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), String> {
     match op.get("op").and_then(Value::as_str).unwrap_or("") {
         "section" => section::apply(package, op),
+        "sectionBreak" => header_footer::section_break(package, op),
+        "headerFooter" => header_footer::apply(package, op),
         other => Err(format!("unknown package op {other:?}")),
     }
 }

@@ -148,18 +148,83 @@ const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLAC
 
 // ---- Insert ----
 
+const pageNumbers = (place, l) => ({
+  l,
+  t: l,
+  i: "slideNumber",
+  tid: `page-number-${place}`,
+  m: [
+    ["left", "plain", "Left"],
+    ["center", "plain", "Center"],
+    ["right", "plain", "Right"],
+    ["center", "of", "Page X of Y, center"],
+    ["right", "of", "Page X of Y, right"],
+  ].map(([align, look, name]) => it(`insert.page-number=${place}:${align}:${look}`, "slideNumber", name, `${l}: ${name}`)),
+});
+
+/** Today in the ways Word's Date and Time dialog lists first, in the reader's language. */
+const dates = () => {
+  const now = new Date();
+  const as = (o) => now.toLocaleDateString(undefined, o);
+  const all = [
+    as({ year: "numeric", month: "long", day: "numeric" }),
+    as({ weekday: "long", year: "numeric", month: "long", day: "numeric" }),
+    as({ year: "numeric", month: "numeric", day: "numeric" }),
+    as({ year: "numeric", month: "short", day: "numeric" }),
+    now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+  ];
+  return [...new Set(all)].map((text, i) => it(`insert.text=${text}`, "dateTime", text, `Insert ${text}`, { tid: `date-${i}` }));
+};
+
 const insert = (symbols) => [
   {
     g: "Pages",
-    big: [it("insert.page-break", "pageBreak", "Page Break", "Page Break (Ctrl+Enter): continue on the next page")],
+    big: [
+      it("insert.blank-page", "blankPage", "Blank Page", "Blank Page: add an empty page at the cursor"),
+      it("insert.page-break", "pageBreak", "Page Break", "Page Break (Ctrl+Enter): continue on the next page"),
+    ],
   },
   {
     g: "Tables",
-    big: [it("insert.table", "table", "Table", "Insert a table")],
+    // `tbl`: the rows x columns grid (table-picker.js).
+    big: [it("insert.table", "table", "Table", "Insert a table", { tbl: 1, m: [] })],
   },
   {
     g: "Pictures",
-    big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
+    big: [it("insert.picture", "picture", "Pictures", "Insert a picture from a file")],
+  },
+  {
+    g: "Links",
+    big: [
+      menu("link", "Link", [
+        it("insert.link", "link", "Insert Link…", "Link: the selected text opens a web page or an email (Ctrl+K)", { dlg: "word:link", tid: "insert.link-dialog" }),
+        it('insert.link={"remove":true}', "link", "Remove Link", "Remove Link: the text at the cursor stops linking", { tid: "insert.link-remove" }),
+      ], "Link (Ctrl+K): link text to a web page or an email address"),
+    ],
+  },
+  {
+    g: "Comments",
+    big: [{ i: "commentNew", l: "Comment", t: "Comment (Ctrl+Alt+M): add a comment on the selection", cm: "new" }],
+  },
+  {
+    g: "Header & Footer",
+    big: [
+      it("insert.header", "headerDoc", "Header", "Header: text at the top of every page", { dlg: "word:header" }),
+      it("insert.footer", "footerDoc", "Footer", "Footer: text at the bottom of every page", { dlg: "word:footer" }),
+      {
+        ...menu("slideNumber", "Page Number", [
+          pageNumbers("top", "Top of Page"),
+          pageNumbers("bottom", "Bottom of Page"),
+          it("insert.page-number=remove", "slideNumber", "Remove Page Numbers", "Take the page numbers away"),
+        ], "Page Number: number the pages"),
+        c: "insert.page-number",
+        tid: "insert.page-number",
+      },
+    ],
+  },
+  {
+    g: "Text",
+    big: [{ ...menu("dateTime", "Date & Time", dates(), "Date and Time: put today's date in the text"), c: "insert.text", tid: "insert.date" }],
   },
   symbols,
 ];
@@ -176,6 +241,7 @@ const layout = () => [
           page("margins", "margins", "narrow", "narrowMargins", "Narrow", "Narrow: half an inch on every side"),
           page("margins", "margins", "moderate", "moderateMargins", "Moderate", "Moderate: 1 in top and bottom, 0.75 in left and right"),
           page("margins", "margins", "wide", "wideMargins", "Wide", "Wide: 1 in top and bottom, 2 in left and right"),
+          { ...it("layout.margins", "moderateMargins", "Custom Margins…", "Custom Margins: type the size of each side"), dlg: "word:margins", tid: "custom-margins" },
         ], "Margins: the white space around the text"),
         c: "layout.margins",
         tid: "layout.margins",
@@ -199,6 +265,7 @@ const layout = () => [
           page("size", "size", "a5", "pageA4", "A5", "A5: 14.8 x 21 cm"),
           page("size", "size", "b4", "pageA4", "B4 (JIS)", "B4 (JIS): 25.7 x 36.4 cm"),
           page("size", "size", "b5", "pageA4", "B5 (JIS)", "B5 (JIS): 18.2 x 25.7 cm"),
+          { ...it("layout.size", "pageA4", "More Paper Sizes…", "More Paper Sizes: type a width and a height"), dlg: "word:paper", tid: "custom-paper" },
         ], "Size: the paper the document is laid out for"),
         c: "layout.size",
         tid: "layout.size",
@@ -214,11 +281,33 @@ const layout = () => [
         c: "layout.columns",
         tid: "layout.columns",
       },
+      {
+        ...menu("pageBreak", "Breaks", [
+          it("insert.break=page", "pageBreak", "Page", "Page break: the text after it starts on the next page"),
+          it("insert.break=column", "columns", "Column", "Column break: the text after it starts in the next column"),
+          it("insert.break=nextPage", "pageBreak", "Section: Next Page", "Section break: a new section on the next page, with its own page setup"),
+          it("insert.break=continuous", "pageBreakBefore", "Section: Continuous", "Section break: a new section on the same page"),
+          it("insert.break=evenPage", "pageBreak", "Section: Even Page", "Section break: a new section on the next even page"),
+          it("insert.break=oddPage", "pageBreak", "Section: Odd Page", "Section break: a new section on the next odd page"),
+          it("home.page-break-before", "pageBreakBefore", "Page Break Before", "Page Break Before: always start this paragraph on a new page"),
+        ], "Breaks: start a new page, column or section"),
+        c: "insert.break",
+        tid: "insert.break",
+      },
     ],
   },
   {
-    g: "Breaks",
-    big: [it("home.page-break-before", "pageBreakBefore", "Page break before", "Start this paragraph on a new page")],
+    g: "Paragraph",
+    rows: [
+      [
+        it("home.paragraph", "indent", "Indent Left", "Indent Left: how far the paragraph starts from the left margin", { sz: "indl", tid: "indent-left" }),
+        it("home.paragraph", "spaceBefore", "Before", "Spacing Before: space above the paragraph", { sz: "spb", tid: "space-before" }),
+      ],
+      [
+        it("home.paragraph", "indentRight", "Indent Right", "Indent Right: how far the paragraph ends from the right margin", { sz: "indr", tid: "indent-right" }),
+        it("home.paragraph", "spaceAfter", "After", "Spacing After: space below the paragraph", { sz: "spa", tid: "space-after" }),
+      ],
+    ],
   },
 ];
 

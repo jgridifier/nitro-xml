@@ -8,7 +8,23 @@
 /** Inches a spinner press or an arrow key moves a height or width by. */
 const STEP_IN = 0.1;
 
+/** Word's Layout > Paragraph boxes: `key` of `home.paragraph=<key>:<points>`; indents are typed in inches, spacing in points. */
+const paragraphBox = (key, state, inches) => ({
+  word: (d) => (d[state] === "" ? "" : String(Math.round((Number(d[state]) / (inches ? 72 : 1)) * 100) / 100)),
+  show: (v) => (inches ? `${v}"` : `${v} pt`),
+  step: inches ? 0.1 : 6,
+  id: (text) => {
+    const [, n, unit] = /^\s*(-?[\d.]+)\s*("|in|cm|mm|pt)?\s*$/.exec(text) || [];
+    const per = { '"': 72, in: 72, cm: 72 / 2.54, mm: 72 / 25.4, pt: 1 }[unit || (inches ? "in" : "pt")];
+    return `home.paragraph=${key}:${n === undefined ? text : Math.round(Number(n) * per * 20) / 20}`;
+  },
+});
+
 const SHOWN = {
+  indl: paragraphBox("indent", "ppi", true),
+  indr: paragraphBox("right", "ppr", true),
+  spb: paragraphBox("before", "ppb", false),
+  spa: paragraphBox("after", "ppa", false),
   height: { read: (d) => d.pfh, show: (v) => `${v}"`, command: "format.height" },
   width: { read: (d) => d.pfw, show: (v) => `${v}"`, command: "format.width" },
   // Table Layout > Cell Size (#1427): the picked cell's row height and column width.
@@ -41,6 +57,10 @@ export function attachSizeBoxes(o) {
     if (box.page) {
       const s = pageState();
       return s && box.page(s) != null ? String(box.page(s)) : "";
+    }
+    if (box.word) {
+      const p = o.ch()?.querySelector("[data-ppb]");
+      return p ? box.word(p.dataset) : "";
     }
     const s = o.ch() && o.ch().querySelector("[data-pformat]");
     return s ? box.read(s.dataset) || "" : "";
@@ -76,12 +96,13 @@ export function attachSizeBoxes(o) {
     // Nothing typed, or the value already shown: nothing to ask of the engine.
     if (!text || text === shown(input)) return revert(input);
     const box = SHOWN[input.dataset.sz];
-    send(input, `${box.command}${box.sep ?? "="}${text}`);
+    send(input, box.id ? box.id(text) : `${box.command}${box.sep ?? "="}${text}`);
   };
   const step = (input, dir) => {
     if (input.disabled || input.dataset.pending) return;
     const box = SHOWN[input.dataset.sz];
     if (box.grid) return;
+    if (box.word) return send(input, box.id(String(Math.max(0, Math.round(((Number(raw(input)) || 0) + dir * box.step) * 100) / 100))));
     if (box.page) {
       // A step stops at the ends of the range the engine accepts, rather than asking for a value it would refuse.
       const now = Number(raw(input));

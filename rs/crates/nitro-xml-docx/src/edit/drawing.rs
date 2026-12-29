@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Inline picture / drawing edits on paragraph runs (#79).
 //!
-//! `append_inline_picture` stores PNG bytes on a new run (`embedToken` + `png`).
+//! `insert_picture` puts a run at the caret that names its image; the file's bytes are in `DocxHost::media`.
 //! Save writes `w:drawing`, `word/media`, and the document image relationship.
 
 use nitro_xml_opc::edit::EditError;
@@ -62,80 +62,84 @@ pub fn clear_run_image(
     Ok(())
 }
 
-/// 1×1 RGB PNG inserted by the Picture command.
-pub const INSERTED_PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
-    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
-    0x00, 0x03, 0x01, 0x01, 0x00, 0xC9, 0xFE, 0x92, 0xEF, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
-    0x44, 0xAE, 0x42, 0x60, 0x82,
-];
-
-/// Append an inline picture run on `prefer` when that block is a paragraph,
-/// otherwise on the first paragraph.
-pub fn append_inline_picture(host: &mut DocxHost, prefer: usize) -> Result<(), EditError> {
-    let index = if host.paragraph(prefer).is_ok() {
-        prefer
-    } else {
-        host.blocks
-            .iter()
-            .position(|b| b.get("type").and_then(|t| t.as_str()) == Some("paragraph"))
-            .ok_or_else(|| EditError::Other {
-                message: "no paragraph for insert.picture".into(),
-            })?
-    };
-    let n = next_picture_index(host);
-    let png: Vec<Value> = INSERTED_PNG.iter().copied().map(|b| json!(b)).collect();
-    let block = host
-        .paragraph_mut(index)
-        .map_err(|e| EditError::Other { message: e })?;
-    let runs = block
-        .as_object_mut()
-        .ok_or_else(|| EditError::Other {
-            message: format!("paragraph {index} is not an object"),
-        })?
-        .entry("runs")
-        .or_insert_with(|| json!([]));
-    let runs = runs.as_array_mut().ok_or_else(|| EditError::Other {
-        message: format!("runs on paragraph {index} are not an array"),
-    })?;
-    runs.push(json!({
-        "text": "",
-        "image": {
-            "partName": format!("word/media/nitro-edit-{n}.png"),
-            "contentType": "image/png",
-            "widthPx": 64,
-            "heightPx": 64,
-            "embedToken": format!("nitroPic{n}"),
-            "png": png,
-        }
-    }));
-    host.mark_touched(index);
-    Ok(())
+/// A picture to put in: the file's bytes, its extension and the size it is shown at, in CSS pixels (96 to the inch).
+#[derive(Debug, Clone)]
+pub struct NewPicture {
+    pub bytes: Vec<u8>,
+    pub ext: String,
+    pub width_px: f64,
+    pub height_px: f64,
+    /// The SVG a PNG copy stands in for.
+    pub svg: Option<Vec<u8>>,
+    pub alt: String,
 }
 
-fn next_picture_index(host: &DocxHost) -> u32 {
-    let mut max = 0u32;
-    for block in &host.blocks {
-        let Some(runs) = block.get("runs").and_then(|r| r.as_array()) else {
-            continue;
-        };
-        for run in runs {
-            let Some(token) = run
-                .get("image")
-                .and_then(|image| image.get("embedToken"))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
-            if let Some(n) = token
-                .strip_prefix("nitroPic")
-                .and_then(|n| n.parse::<u32>().ok())
-            {
-                max = max.max(n);
-            }
+impl NewPicture {
+    pub fn new(bytes: Vec<u8>, ext: &str, width_px: f64, height_px: f64) -> Self {
+        Self {
+            bytes,
+            ext: ext.to_owned(),
+            width_px,
+            height_px,
+            svg: None,
+            alt: String::new(),
         }
     }
+}
+
+/// Put `picture` in line with the text at a byte `offset`. Returns the new run's index.
+pub fn insert_picture(
+    host: &mut DocxHost,
+    block: usize,
+    offset: usize,
+    picture: NewPicture,
+) -> Result<usize, EditError> {
+    let mut image = json!({
+        "inserted": true,
+        "docPrId": next_drawing_id(host),
+        "contentType": crate::write::refs::content_type(&format!(".{}", picture.ext)),
+        "partName": store(host, picture.bytes, &picture.ext),
+        "widthPx": picture.width_px,
+        "heightPx": picture.height_px,
+    });
+    if let Some(svg) = picture.svg {
+        image["svgPartName"] = json!(store(host, svg, "svg"));
+    }
+    if !picture.alt.is_empty() {
+        image["altText"] = json!(picture.alt);
+    }
+    super::text::insert_atom_run(host, block, offset, "image", image)
+}
+
+/// Keep `bytes` for the save, under a part name made of what they are: the same picture put in twice is one part.
+fn store(host: &mut DocxHost, bytes: Vec<u8>, ext: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for b in &bytes {
+        hash = (hash ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let name = format!("word/media/image-{hash:016x}.{ext}");
+    host.media
+        .entry(name.clone())
+        .or_insert_with(|| std::sync::Arc::from(bytes));
+    name
+}
+
+/// An id for `wp:docPr` past the ones this session gave; Word's own count from 1.
+fn next_drawing_id(host: &DocxHost) -> i64 {
+    fn walk(v: &Value, max: &mut i64) {
+        match v {
+            Value::Object(o) => {
+                if let Some(n) = o.get("docPrId").and_then(Value::as_i64) {
+                    *max = (*max).max(n);
+                }
+                o.values().for_each(|v| walk(v, max));
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, max)),
+            _ => {}
+        }
+    }
+    let mut max = 100_000;
+    host.blocks.iter().for_each(|b| walk(b, &mut max));
     max + 1
 }
 

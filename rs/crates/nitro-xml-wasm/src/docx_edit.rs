@@ -2401,6 +2401,101 @@ mod tests {
     }
 
     #[test]
+    fn cells_copied_from_a_table_paste_as_a_table() {
+        // Catches: a selection across table cells copying as plain text, a table inside the selection lost, and a pasted
+        // table without the borders, shading, widths or merged cells of the one it was copied from.
+        let bytes = include_bytes!("../../../../demo/samples/notes.docx").as_slice();
+        let mut state = DocxState::open(bytes).expect("open");
+        state.ensure_edit(bytes).expect("edit");
+        let table_at = |s: &DocxState, from: usize| {
+            let blocks = &s.session.model.blocks;
+            let is_table = |i: &usize| blocks[*i]["type"] == "table";
+            (from..blocks.len()).find(is_table).expect("a table")
+        };
+        // What the page shows of a table, without its names.
+        fn bare(v: &Value) -> Value {
+            match v {
+                Value::Object(o) => o
+                    .iter()
+                    .filter(|(k, _)| !["id", "paraId"].contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), bare(v)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into(),
+                Value::Array(a) => a.iter().map(bare).collect(),
+                other => other.clone(),
+            }
+        }
+        let at = table_at(&state, 0);
+        let paragraph = |s: &DocxState, r: usize, c: usize| {
+            let p = &s.session.model.blocks[at]["rows"][r][c]["paragraphs"][0];
+            let runs = p["runs"].as_array().unwrap().iter();
+            let text: String = runs.filter_map(|r| r["text"].as_str()).collect();
+            (p["id"].as_str().unwrap().to_owned(), text.chars().count())
+        };
+        let rows = state.session.model.blocks[at]["rows"].clone();
+        let (last_row, last_col) = (
+            rows.as_array().unwrap().len() - 1,
+            rows[0].as_array().unwrap().len() - 1,
+        );
+        assert!(last_row >= 2 && last_col >= 1);
+        // The first two cells of the second row become one.
+        let (a, b) = (paragraph(&state, 1, 0), paragraph(&state, 1, 1));
+        let merged = state.format_selection("tablelayout.merge", (&a.0, 0, a.1), (&b.0, b.1, b.1));
+        assert!(merged.expect("merge").is_ok());
+        state.refresh_view(bytes).expect("refresh");
+        let (a, b) = (
+            paragraph(&state, 0, 0),
+            paragraph(&state, last_row, last_col),
+        );
+        let rich = state
+            .copy_rich((&a.0, 0, a.1), (&b.0, b.1, b.1))
+            .expect("rich");
+        assert_eq!(rich["lines"].as_array().map(Vec::len), Some(1));
+        let last = state.session.model.blocks.len() - 1;
+        state.set_caret(last, 0);
+        state.paste_text(None, "", Some(&rich)).expect("paste");
+        state.refresh_view(bytes).expect("refresh");
+        let (from, to) = (&state.session.model.blocks[at], table_at(&state, at + 1));
+        let to = &state.session.model.blocks[to];
+        assert_eq!(bare(&from["rows"]), bare(&to["rows"]));
+        for key in [
+            "style",
+            "borders",
+            "grid",
+            "look",
+            "rowProperties",
+            "widthTwips",
+        ] {
+            assert_eq!(from[key], to[key], "{key}");
+        }
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.refresh_view(bytes).expect("refresh");
+        // One column of two rows; and text before the table brings whole rows with it.
+        let (a, b) = (paragraph(&state, 0, 1), paragraph(&state, 2, 1));
+        let column = state
+            .copy_rich((&a.0, 0, a.1), (&b.0, b.1, b.1))
+            .expect("rich");
+        let cells = |rich: &Value, n: usize| {
+            let rows = rich["lines"][n]["table"]["rows"].as_array().cloned();
+            rows.map(|r| {
+                r.iter()
+                    .map(|r| r.as_array().map_or(0, Vec::len))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(cells(&column, 0), Some(vec![1, 1, 1]));
+        let before = state.session.model.blocks[at - 1]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let both = state
+            .copy_rich((&before, 0, 9), (&a.0, a.1, a.1))
+            .expect("rich");
+        assert!(both["lines"][0]["runs"].is_array());
+        assert_eq!(cells(&both, 1), Some(vec![last_col + 1]));
+    }
+
+    #[test]
     fn copy_and_paste_keep_the_look_in_the_saved_file_as_one_undo_step() {
         // Catches: Ctrl+C and Ctrl+V in a document losing bold (the clipboard carried plain text), the look counted as a
         // second undo step, or an undo that leaves the saved file changed.

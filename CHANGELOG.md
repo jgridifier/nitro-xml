@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- Word: cells selected in a table copy as a table, with its borders, shading, widths and merged cells, in the document and to other programs. Only their text was copied.
 - Word: Home > ¶ (Ctrl+Shift+8) shows the formatting marks: spaces, tabs, line and page breaks, paragraph and section ends, and hidden text. They are drawn over the page, so copying, Find and printing leave them out. Their color is the CSS variable `--marks`.
 - Word: Insert > Drop Cap sets the first letter of a paragraph over its first lines or in the margin, with a choice of lines and distance. Drop caps that came in a file are drawn that way too; they were a line of their own.
 - Word: text goes around a picture whose wrapping is Square or Tight, and starts under one that is Top and Bottom; it ran under the picture.

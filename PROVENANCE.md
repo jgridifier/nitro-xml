@@ -356,7 +356,6 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-docx/src/layout/balance_columns.rs` | `src/core/docx/layout/balance-columns.ts` @ e66aaec | Column balance helpers (partial wire-up). |
 | `rs/crates/nitro-xml-docx/src/layout/section_flow.rs` | `src/core/docx/layout/section-flow.ts` @ e66aaec | Section block flow; `step` resumes after each block for lazy pagination. Flow can start at a block with a saved cursor and take its blocks from a window of the section (restart after an edit). |
 | `rs/crates/nitro-xml-docx/src/layout/page_flow.rs` | `src/core/docx/layout/page-flow.ts` @ e66aaec | Multi-section layout orchestration (`&dyn TextMeasurer`). |
-| `rs/crates/nitro-xml-docx/src/layout/adapt_drop_cap.rs` | `src/core/docx/layout/adapt-drop-cap.ts` @ e66aaec | Drop-cap folding. |
 | `rs/crates/nitro-xml-docx/src/layout/adapt_floats.rs` | `src/core/docx/layout/adapt-floats.ts` @ e66aaec | Float metadata on paragraphs. |
 | `rs/crates/nitro-xml-docx/src/layout/adapt_notes.rs` | `src/core/docx/layout/adapt-notes.ts` @ e66aaec | Footnote/endnote layout paragraphs. |
 | `rs/crates/nitro-xml-docx/src/layout/adapt_paragraph_box.rs` | `src/core/docx/layout/adapt-paragraph-box.ts` @ e66aaec | Paragraph border/shading for layout. |

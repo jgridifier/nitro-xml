@@ -301,6 +301,19 @@ impl PageCursor {
         self.y_px - self.column_top_px
     }
 
+    /// The page and column the next box goes in.
+    pub fn place_key(&self) -> (usize, usize) {
+        (self.pages.len(), self.absolute_column_index())
+    }
+
+    /// Where the open column stands on its page, how far down it the next box starts, and the page's index.
+    pub fn place_on_page(&self) -> (f64, f64, usize) {
+        let page = self.page();
+        let column = page.columns.get(self.absolute_column_index());
+        let left = page.margin_left_px + column.map_or(0.0, |c| c.x_px);
+        (left, page.margin_top_px + self.y_px, page.index)
+    }
+
     pub fn at_column_top(&self) -> bool {
         self.y_px == self.column_top_px
     }

@@ -171,6 +171,25 @@ try {
 	await page.waitForTimeout(400);
 	check(!(await line('1.1.This sample')), 'undo does not take the list away');
 
+	// Insert > Drop Cap: the letter stands beside its first lines, and goes back. Home > \u00b6: marks that are no text.
+	await caretIn('This sample');
+	await press('Insert', 'insert.drop-cap', 'insert.drop-cap=drop');
+	const cap = await page.locator('nitro-docx .dve-print-line', { hasText: /^T$/ }).first().boundingBox();
+	const besideCap = await page.locator('nitro-docx .dve-print-line span', { hasText: /^his$/ }).first().boundingBox();
+	check(cap && besideCap && cap.height > 2 * besideCap.height && besideCap.x >= cap.x + cap.width - 2 && besideCap.y < cap.y + cap.height / 2, 'the drop cap does not stand beside its text');
+	part = await parts();
+	check(/<w:framePr w:dropCap="drop" w:lines="3"/.test(part('word/document.xml')), 'the drop cap is not in the saved file');
+	await page.keyboard.press('Control+z');
+	await page.waitForTimeout(400);
+	check(await line('This sample'), 'undo does not put the letter back');
+	const marks = 'nitro-docx i[data-m="\u00b6"]';
+	await press('Home', 'home.marks');
+	check((await page.locator(marks).count()) > 3 && (await line('This sample')), 'the formatting marks do not show, or became text');
+	await caretIn('This sample');
+	await page.keyboard.press('Control+Shift+Digit8');
+	await page.waitForTimeout(400);
+	check((await page.locator(marks).count()) === 0, 'Ctrl+Shift+8 does not hide the formatting marks');
+
 	// Insert > Pictures: the file picked goes in; a press picks it, its tab comes, a corner handle resizes it.
 	await caretIn('This sample');
 	const chooser = page.waitForEvent('filechooser', { timeout: 15_000 });

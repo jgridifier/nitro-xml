@@ -791,6 +791,11 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
         "home.shrink-font",
     ),
     cmd(&["Mod+ "], "Clear All Formatting", "home.clear-format"),
+    cmd(
+        &["Mod+Shift+*", "Mod+Shift+code:Digit8"],
+        "Show/Hide \u{b6}",
+        "home.marks",
+    ),
     cmd(&["Mod+K"], "Link", "insert.link"),
     cmd(&["Mod+Enter"], "Page Break", "insert.page-break"),
 ];

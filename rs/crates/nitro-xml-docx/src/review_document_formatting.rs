@@ -51,6 +51,7 @@ fn clone_model(model: &DocumentModel) -> DocumentModel {
         even_and_odd_headers: model.even_and_odd_headers,
         auto_hyphenation: model.auto_hyphenation,
         paragraph_spacing: model.paragraph_spacing,
+        show_hidden: model.show_hidden,
         page_background: model.page_background.clone(),
         comments: model.comments.clone(),
         track_changes: model.track_changes,

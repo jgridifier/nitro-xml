@@ -43,6 +43,8 @@ pub struct PrintLayoutOptions<'a> {
     pub chart_color_palettes: &'a HashMap<String, i32>,
     pub model: Option<&'a DocumentModel>,
     pub review_mode: ReviewDisplayMode,
+    /// The formatting marks, when they show.
+    pub marks: Option<&'a super::marks::MarksPaint>,
     /// Paragraph id -> margin change-bar colour (empty unless review markup is on).
     pub change_bars: &'a HashMap<String, String>,
     pub now: PrintNow,

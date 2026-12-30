@@ -16,6 +16,7 @@ use super::dom::StringIntern;
 use super::line_numbers::{
     line_numbering_from_section, suppressed_line_number_ids, PrintLineNumbering,
 };
+use super::marks::MarksPaint;
 use super::options::{PrintLayoutOptions, PrintNow};
 use super::page_borders::{page_borders_from_section, PageBorders};
 use super::pages::{
@@ -80,6 +81,8 @@ pub struct PrintSession {
     /// Paint redlines in All mode. Off until the host asks (`review.view-*`), so default and
     /// parity renders match upstream.
     pub review_markup: bool,
+    /// Show the formatting marks: spaces, tabs, breaks and paragraph ends, and hidden text.
+    pub(super) marks: bool,
     /// Highlight commented ranges (the comments pane turns it on).
     pub review_comments: bool,
     layout_session: Option<LayoutSession>,
@@ -133,6 +136,7 @@ impl PrintSession {
         let mut full = Self::open(bytes)?;
         full.review_mode = self.review_mode;
         full.review_markup = self.review_markup;
+        full.set_marks(self.marks);
         full.review_comments = self.review_comments;
         full.now = self.now;
         if self.model.paragraph_spacing == crate::layout::SpacingRule::Reference {
@@ -214,6 +218,7 @@ impl PrintSession {
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
             review_markup: false,
+            marks: false,
             review_comments: false,
             layout_session: None,
             layout_ready: false,
@@ -535,7 +540,8 @@ impl PrintSession {
         now: PrintNow,
     ) {
         let bars = self.change_bars();
-        let options = self.paint_options(&bars, zoom, current_page, now);
+        let marks = self.marks_paint();
+        let options = self.paint_options(&bars, zoom, current_page, now, marks.as_ref());
         paint_print_layout(buf, intern, &self.result, &options);
     }
 
@@ -550,7 +556,8 @@ impl PrintSession {
         paint: PagePaint,
     ) -> (PageStack, Vec<PaintedPage>) {
         let bars = self.change_bars();
-        let options = self.paint_options(&bars, zoom, current_page, now);
+        let marks = self.marks_paint();
+        let options = self.paint_options(&bars, zoom, current_page, now, marks.as_ref());
         paint_print_pages_spans(buf, intern, &self.result, &options, paint)
     }
 
@@ -567,7 +574,8 @@ impl PrintSession {
         edits: PageEdits<'_>,
     ) -> (PageStack, Vec<PaintedPage>) {
         let bars = self.change_bars();
-        let options = self.paint_options(&bars, zoom, current_page, now);
+        let marks = self.marks_paint();
+        let options = self.paint_options(&bars, zoom, current_page, now, marks.as_ref());
         paint_print_page_edits(buf, intern, &self.result, &options, stack, edits)
     }
 
@@ -605,12 +613,18 @@ impl PrintSession {
         }
     }
 
+    fn marks_paint(&self) -> Option<MarksPaint> {
+        self.marks
+            .then(|| MarksPaint::of(self.model.sections.as_deref()))
+    }
+
     fn paint_options<'a>(
         &'a self,
         bars: &'a HashMap<String, String>,
         zoom: f64,
         current_page: Option<usize>,
         now: PrintNow,
+        marks: Option<&'a MarksPaint>,
     ) -> PrintLayoutOptions<'a> {
         PrintLayoutOptions {
             change_bars: bars,
@@ -622,6 +636,7 @@ impl PrintSession {
             chart_color_palettes: &self.chart_color_palettes,
             model: Some(&self.model),
             review_mode: ReviewDisplayMode::All,
+            marks,
             now,
             page_color: self.model.page_background.as_deref(),
             zoom,
@@ -825,6 +840,7 @@ mod incremental_layout_tests {
             even_and_odd_headers: false,
             auto_hyphenation: false,
             paragraph_spacing: Default::default(),
+            show_hidden: false,
             page_background: None,
             comments: None,
             track_changes: None,
@@ -860,6 +876,7 @@ mod incremental_layout_tests {
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
             review_markup: false,
+            marks: false,
             review_comments: false,
             layout_session: None,
             layout_ready: false,
@@ -1227,6 +1244,56 @@ mod incremental_layout_tests {
             "count must grow over several frames, not jump to the end: {:?}",
             run.counts
         );
+    }
+
+    struct Strings(Vec<String>);
+    impl StringIntern for Strings {
+        fn intern(&mut self, s: &str) -> u32 {
+            self.0.push(s.to_owned());
+            self.0.len() as u32 - 1
+        }
+    }
+
+    #[test]
+    fn formatting_marks_show_without_becoming_text() {
+        // Catches: marks that end up in a copy or under the cursor, a paragraph, line, page or section end without one,
+        // hidden text that stays hidden, or marks left behind when they are turned off.
+        let mut model = multi_page_model();
+        model.blocks = vec![
+            json!({ "type": "paragraph", "id": "p0", "runs": [
+                { "text": "one two\nthree" },
+                { "text": " secret", "vanish": true },
+            ] }),
+            json!({ "type": "paragraph", "id": "p1", "runs": [{ "text": "" }] }),
+            json!({ "type": "paragraph", "id": "p2", "runs": [
+                { "text": "last" }, { "text": "", "break": "page" }, { "text": "next" },
+            ] }),
+        ];
+        let mut session = test_session(model);
+        let painted = |session: &mut PrintSession| {
+            drive(session, |s| s.layout_complete);
+            let mut strings = Strings(Vec::new());
+            let mut buf = CommandBuffer::new();
+            session.paint(&mut buf, &mut strings, 1.0, None, PrintNow::default());
+            strings.0
+        };
+        let has = |all: &[String], what: &str| all.iter().any(|s| s == what);
+        let plain = painted(&mut session);
+        assert!(!has(&plain, "data-m") && !has(&plain, "secret"));
+        session.set_marks(true);
+        let marked = painted(&mut session);
+        for mark in ["\u{b6}", "\u{21b5}", "Page Break", "secret", "hidden", "sp"] {
+            assert!(has(&marked, mark), "{mark}: {marked:?}");
+        }
+        session.set_marks(false);
+        let after = painted(&mut session);
+        assert!(!has(&after, "data-m") && !has(&after, "secret"));
+        let marks = MarksPaint::of(Some(&[
+            json!({ "endsAtBlockId": "p1" }),
+            json!({ "endsAtBlockId": "p2", "type": "continuous" }),
+        ]));
+        assert_eq!(marks.sections["p1"], "Section Break (Continuous)");
+        assert_eq!(marks.sections.len(), 1);
     }
 
     fn prose_model(paragraphs: usize) -> DocumentModel {

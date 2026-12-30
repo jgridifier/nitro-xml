@@ -9,6 +9,7 @@ mod dom;
 mod header_footer;
 mod line_numbers;
 mod load;
+mod marks;
 mod options;
 mod page_borders;
 mod pages;

@@ -485,6 +485,7 @@ fn adapt_story(
         even_and_odd_headers: false,
         auto_hyphenation: false,
         paragraph_spacing: model.paragraph_spacing,
+        show_hidden: model.show_hidden,
         page_background: None,
         comments: None,
         track_changes: None,

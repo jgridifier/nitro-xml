@@ -168,8 +168,12 @@ impl PictureLook {
     }
 }
 
-/// Take every look out of `blocks`: the upstream reference draws each picture whole and upright.
+/// Take every look and drop cap out of `blocks`: the upstream reference draws each picture whole and upright, and a drop
+/// cap as a paragraph like any other.
 pub fn drop_looks(blocks: &mut [Value]) {
+    for block in blocks.iter_mut().filter_map(Value::as_object_mut) {
+        block.remove("dropCap");
+    }
     fn walk(v: &mut Value) {
         match v {
             Value::Object(o) => {

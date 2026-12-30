@@ -204,13 +204,14 @@ impl DocxState {
         let left = twips("indentLeftTwips").or_else(|| twips("indentStartTwips"));
         let right = twips("indentRightTwips").or_else(|| twips("indentEndTwips"));
         format!(
-            "<span hidden data-ptheme=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-plist=\"{}\" data-pmulti=\"{}\" \
+            "<span hidden data-ptheme=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-plist=\"{}\" data-pmulti=\"{}\" data-pmarks=\"{}\" \
              data-ppb=\"{}\" data-ppa=\"{}\" data-ppx=\"{}\" data-ppm=\"{}\" data-ppi=\"{}\" data-ppr=\"{}\" data-ppf=\"{}\"></span>",
             esc(&theme),
             multiple,
             trim(spacing.unwrap_or(0.0) / 20.0),
             paragraph_list_name(host, p),
             multilevel_name(host, p),
+            u8::from(self.session.marks()),
             pt(twips("spacingBeforeTwips").or(Some(0.0))),
             pt(twips("spacingAfterTwips").or(Some(0.0))),
             if exact { pt(line) } else { String::new() },

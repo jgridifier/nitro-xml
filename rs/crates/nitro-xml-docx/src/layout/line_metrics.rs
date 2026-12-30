@@ -71,6 +71,7 @@ pub fn token_extent(
             comment_ids: None,
             comment_color: None,
             small_caps: None,
+            vanish: None,
             double_strike: None,
         })
     });

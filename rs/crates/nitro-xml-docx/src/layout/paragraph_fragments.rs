@@ -50,6 +50,7 @@ pub fn build_fragments(
             top_px: None,
             box_height_px: None,
             leader: placed.leader.clone(),
+            vanish: run.and_then(|r| r.vanish),
         };
         fragments.push(fragment);
         x += placed.advance_px.unwrap_or(placed.width_px);

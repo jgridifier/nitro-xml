@@ -24,7 +24,6 @@ pub enum PatchDecline {
     NotAParagraph,
     NoSlot,
     SectionEndMarker,
-    DropCap,
     Notes,
     Borders,
     Floats,
@@ -37,7 +36,6 @@ impl PatchDecline {
             PatchDecline::NotAParagraph => "block_not_a_paragraph",
             PatchDecline::NoSlot => "block_has_no_layout_slot",
             PatchDecline::SectionEndMarker => "section_end_marker",
-            PatchDecline::DropCap => "drop_cap",
             PatchDecline::Notes => "footnote_or_endnote",
             PatchDecline::Borders => "paragraph_borders",
             PatchDecline::Floats => "anchored_float",
@@ -85,15 +83,6 @@ pub fn adapt_paragraph_patch(
     let id = block.get("id").and_then(Value::as_str).unwrap_or("");
     if context.end_markers.contains(id) {
         return Err(PatchDecline::SectionEndMarker);
-    }
-    let drop_cap = |i: usize| {
-        model
-            .blocks
-            .get(i)
-            .is_some_and(|b| b.get("dropCap").is_some())
-    };
-    if drop_cap(index) || index.checked_sub(1).is_some_and(drop_cap) || drop_cap(index + 1) {
-        return Err(PatchDecline::DropCap);
     }
     let note_reference = block
         .get("runs")

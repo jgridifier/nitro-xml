@@ -166,6 +166,9 @@ pub struct LayoutRun {
     pub comment_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub small_caps: Option<bool>,
+    /// Hidden text that is shown with the formatting marks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vanish: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub double_strike: Option<bool>,
 }
@@ -293,6 +296,19 @@ pub struct LayoutParagraph {
     pub borders: Option<LayoutParagraphBorders>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<String>,
+    /// The paragraph is a drop cap: it stands beside the first lines of the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_cap: Option<LayoutDropCap>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutDropCap {
+    /// How many lines of the text it is tall.
+    pub lines: usize,
+    /// In the margin; else the text makes room for it.
+    pub margin: bool,
+    pub distance_px: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

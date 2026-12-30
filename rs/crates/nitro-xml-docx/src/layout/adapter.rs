@@ -15,14 +15,14 @@ use crate::run_formatting::{resolve_run_formatting, RunFormattingContext};
 use crate::styles::resolve_paragraph_formatting;
 use crate::theme_color::resolve_theme_color_reference;
 
-use super::adapt_drop_cap::fold_drop_caps;
+use super::adapt_drop_cap::drop_cap_of;
 use super::adapt_floats::floats_of;
 use super::adapt_notes::{endnote_paragraphs, note_labels, paragraph_footnotes};
 use super::adapt_paragraph_box::{group_paragraph_borders, paragraph_box};
 use super::adapt_table::adapt_table;
 use super::input::{
     block_to_layout_json, LayoutBlock, LayoutDocumentInput, LayoutParagraph, LayoutRun,
-    LayoutSectionSerde, LayoutTabStop,
+    LayoutSectionSerde, LayoutTabStop, SpacingRule,
 };
 use super::review_display::{review_source_length, LayoutReviewOptions};
 use super::units::twips_to_px;
@@ -35,8 +35,6 @@ const TABLE_ROW_NOTE: &str =
     "Table rows with an exact height clip content that does not fit; text in them is not shrunk.";
 const VERTICAL_MERGE_NOTE: &str =
     "Vertically merged table cells are drawn as one cell, but their text stays in the first row of the merge.";
-const DROP_CAP_NOTE: &str =
-    "Drop caps are laid out as an enlarged first letter (a raised cap), not as a dropped cap.";
 const TEXT_BOX_NOTE: &str =
     "Text boxes are shown on the editing surface but are not drawn in Print Layout.";
 const EQUATION_NOTE: &str =
@@ -260,21 +258,13 @@ pub fn adapt_document_model_with_context(
             .map(LayoutBlock::Paragraph),
     );
     group_paragraph_borders(&mut blocks, &between_borders);
-    let folded = fold_drop_caps(&model.blocks, &mut blocks);
-    if !folded.is_empty() {
-        report(DROP_CAP_NOTE.into());
-    }
     let sections = model.sections.clone();
     let mut slots: Vec<Option<(usize, usize)>> = vec![None; model.blocks.len()];
     let mut end_markers: HashSet<String> = HashSet::new();
     if sections.as_ref().map(|s| s.is_empty()).unwrap_or(true) {
         let page = &model.page;
-        let mut position = 0usize;
         for (i, slot) in slots.iter_mut().enumerate() {
-            if !folded.contains(&i) {
-                *slot = Some((0, position));
-                position += 1;
-            }
+            *slot = Some((0, i));
         }
         let input = LayoutDocumentInput {
             sections: vec![LayoutSectionSerde {
@@ -300,12 +290,7 @@ pub fn adapt_document_model_with_context(
                     chrome: None,
                 },
                 columns: None,
-                blocks: blocks
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !folded.contains(i))
-                    .map(|(_, b)| block_to_layout_json(b))
-                    .collect(),
+                blocks: blocks.iter().map(block_to_layout_json).collect(),
                 section_break: None,
                 vertical_align: None,
             }],
@@ -386,9 +371,6 @@ pub fn adapt_document_model_with_context(
             .enumerate()
             .filter_map(|(offset, block)| {
                 let absolute = slice_start + offset;
-                if folded.contains(&absolute) {
-                    return None;
-                }
                 // Empty text break markers share the preceding line. The mandatory
                 // paragraph after a table has its own line, after balancing the table.
                 if next_is_continuous {
@@ -705,6 +687,8 @@ fn adapt_paragraph_only(
         },
         borders: box_result.borders,
         shading: box_result.shading,
+        drop_cap: drop_cap_of(paragraph)
+            .filter(|_| model.paragraph_spacing != SpacingRule::Reference),
     }
 }
 
@@ -734,6 +718,7 @@ fn label_run(_paragraph: &Value, label: &Value, runs: &[LayoutRun]) -> LayoutRun
         comment_ids: None,
         comment_color: None,
         small_caps: None,
+        vanish: None,
         double_strike: None,
     });
     let text_label = label.get("text").and_then(|v| v.as_str()).unwrap_or("");
@@ -795,6 +780,7 @@ fn label_run(_paragraph: &Value, label: &Value, runs: &[LayoutRun]) -> LayoutRun
         comment_ids: None,
         comment_color: None,
         small_caps: None,
+        vanish: None,
         double_strike: None,
     }
 }
@@ -840,6 +826,7 @@ fn adapt_run(
             comment_ids: None,
             comment_color: None,
             small_caps: None,
+            vanish: None,
             double_strike: None,
         };
     }
@@ -1016,12 +1003,8 @@ fn adapt_run(
                 .get("colorTheme")
                 .and_then(|ct| theme.and_then(|t| resolve_theme_color_reference(ct, t)))
         });
-    let display_text = if image.is_some()
-        || formatting
-            .get("vanish")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    {
+    let vanish = formatting.get("vanish").and_then(|v| v.as_bool()) == Some(true);
+    let display_text = if image.is_some() || (vanish && !model.show_hidden) {
         String::new()
     } else if formatting
         .get("caps")
@@ -1092,6 +1075,7 @@ fn adapt_run(
             .and_then(|v| v.as_str())
             .map(str::to_string),
         small_caps: formatting.get("smallCaps").and_then(|v| v.as_bool()),
+        vanish: vanish.then_some(true),
         double_strike: formatting.get("doubleStrike").and_then(|v| v.as_bool()),
     }
 }
@@ -1248,6 +1232,7 @@ mod chart_part_name_tests {
             even_and_odd_headers: false,
             auto_hyphenation: false,
             paragraph_spacing: Default::default(),
+            show_hidden: false,
             page_background: None,
             comments: None,
             track_changes: None,
@@ -1309,6 +1294,7 @@ mod equation_tests {
             even_and_odd_headers: false,
             auto_hyphenation: false,
             paragraph_spacing: Default::default(),
+            show_hidden: false,
             page_background: None,
             comments: None,
             track_changes: None,

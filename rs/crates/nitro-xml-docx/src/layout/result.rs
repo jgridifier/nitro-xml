@@ -61,6 +61,9 @@ pub struct LayoutFragment {
     pub box_height_px: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leader: Option<String>,
+    /// Hidden text that is shown with the formatting marks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vanish: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,6 +83,13 @@ pub struct LayoutLine {
     /// the wrap maps to the right model offset (#1044).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailing_hidden: Option<usize>,
+    /// What the line ends with, for the formatting marks: `line`, `page` or `column` for a break, and `paragraph` on the
+    /// last line, with a space between two of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<String>,
+    /// Where the text would start in a line that has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_at_px: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_token: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +117,9 @@ pub struct LayoutParagraphBox {
     pub lines: Vec<LayoutLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<LayoutParagraphFrame>,
+    /// Where a drop cap stands: how far from the left of the column, and how wide it is. Its lines start there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -365,6 +378,8 @@ pub fn strip_layout_ir_chart_part_names(result: &mut LayoutResult) {
             for para in &mut note.paragraphs {
                 for line in &mut para.lines {
                     line.trailing_hidden = None;
+                    line.ends = None;
+                    line.empty_at_px = None;
                 }
             }
         }
@@ -379,6 +394,9 @@ fn strip_chart_part_names_value(value: &mut serde_json::Value) {
             map.remove("decorative");
             // Caret-only count of the space a wrapped line breaks at (#1044); the upstream layout IR has none.
             map.remove("trailingHidden");
+            // Only the formatting marks read these.
+            map.remove("ends");
+            map.remove("emptyAtPx");
             if let Some(chart) = map.get_mut("chart") {
                 if let Some(chart_map) = chart.as_object_mut() {
                     chart_map.remove("partName");

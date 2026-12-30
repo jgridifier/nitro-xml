@@ -84,41 +84,71 @@ pub fn same_exclusions(
     key(a) == key(b)
 }
 
-pub fn line_boxes_for(
+/// What `exclusions` leave of a line that starts `top` down the page in the column at `column_left_px`.
+pub fn line_box(
     exclusions: &[Exclusion],
-    top_px: f64,
+    top: f64,
+    height_px: f64,
     column_left_px: f64,
     column_width_px: f64,
-) -> Box<dyn Fn(f64, f64) -> LineBoxInsets + '_> {
-    Box::new(move |y_px, height_px| {
-        let top = top_px + y_px;
-        let mut left_inset_px = 0.0f64;
-        let mut right_inset_px = 0.0f64;
-        let mut gap_before_px = 0.0f64;
-        for exclusion in exclusions {
-            let overlaps_line =
-                exclusion.y_px < top + height_px && exclusion.y_px + exclusion.height_px > top;
-            let start = exclusion.x_px - column_left_px;
-            let end = start + exclusion.width_px;
-            if !overlaps_line || end <= 0.0 || start >= column_width_px {
-                continue;
-            }
-            let left: f64 = start.max(0.0);
-            let right: f64 = (column_width_px - end).max(0.0);
-            if exclusion.top_and_bottom || left.max(right) < MIN_SIDE_WIDTH_PX {
-                gap_before_px = gap_before_px.max(exclusion.y_px + exclusion.height_px - top);
-                continue;
-            }
-            if left >= right {
-                right_inset_px = right_inset_px.max(column_width_px - start);
-            } else {
-                left_inset_px = left_inset_px.max(end);
-            }
+) -> LineBoxInsets {
+    let mut left_inset_px = 0.0f64;
+    let mut right_inset_px = 0.0f64;
+    let mut gap_before_px = 0.0f64;
+    for exclusion in exclusions {
+        let overlaps_line =
+            exclusion.y_px < top + height_px && exclusion.y_px + exclusion.height_px > top;
+        let start = exclusion.x_px - column_left_px;
+        let end = start + exclusion.width_px;
+        if !overlaps_line || end <= 0.0 || start >= column_width_px {
+            continue;
         }
-        LineBoxInsets {
-            left_inset_px,
-            right_inset_px,
-            gap_before_px,
+        let left: f64 = start.max(0.0);
+        let right: f64 = (column_width_px - end).max(0.0);
+        if exclusion.top_and_bottom || left.max(right) < MIN_SIDE_WIDTH_PX {
+            gap_before_px = gap_before_px.max(exclusion.y_px + exclusion.height_px - top);
+            continue;
         }
-    })
+        if left >= right {
+            right_inset_px = right_inset_px.max(column_width_px - start);
+        } else {
+            left_inset_px = left_inset_px.max(end);
+        }
+    }
+    LineBoxInsets {
+        left_inset_px,
+        right_inset_px,
+        gap_before_px,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_goes_beside_a_picture_or_under_it() {
+        // Catches: text drawn over a picture with square wrapping, a line squeezed into a gap too narrow to read, or text
+        // beside a picture that asks for its lines alone.
+        let picture = |x_px: f64, top_and_bottom: bool| Exclusion {
+            x_px,
+            y_px: 100.0,
+            width_px: 200.0,
+            height_px: 50.0,
+            top_and_bottom,
+        };
+        let line = |e: Exclusion, top: f64| line_box(&[e], top, 20.0, 96.0, 600.0);
+        let beside = line(picture(96.0, false), 110.0);
+        assert_eq!((beside.left_inset_px, beside.right_inset_px), (200.0, 0.0));
+        let beside = line(picture(496.0, false), 110.0);
+        assert_eq!((beside.left_inset_px, beside.right_inset_px), (0.0, 200.0));
+        for above_or_below in [70.0, 151.0] {
+            let free = line(picture(96.0, false), above_or_below);
+            assert_eq!((free.left_inset_px, free.gap_before_px), (0.0, 0.0));
+        }
+        assert_eq!(line(picture(96.0, true), 110.0).gap_before_px, 40.0);
+        let mut wide = picture(96.0, false);
+        wide.width_px = 590.0;
+        assert_eq!(line(wide, 110.0).gap_before_px, 40.0);
+    }
 }

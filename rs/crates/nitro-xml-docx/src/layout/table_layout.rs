@@ -57,6 +57,7 @@ pub fn stack_paragraphs(
             height_px: layout.content_height_px,
             lines,
             frame: None,
+            cap: None,
         });
         y += layout.content_height_px + layout.spacing_after_px;
         previous = Some(paragraph);

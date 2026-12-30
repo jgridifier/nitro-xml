@@ -34,6 +34,7 @@ const PLAIN_NAMES: &[&str] = &[
     "pPr",
     "pStyle",
     "keepNext",
+    "framePr",
     "keepLines",
     "pageBreakBefore",
     "widowControl",

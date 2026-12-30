@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- Word: Home > ¶ (Ctrl+Shift+8) shows the formatting marks: spaces, tabs, line and page breaks, paragraph and section ends, and hidden text. They are drawn over the page, so copying, Find and printing leave them out. Their color is the CSS variable `--marks`.
+- Word: Insert > Drop Cap sets the first letter of a paragraph over its first lines or in the margin, with a choice of lines and distance. Drop caps that came in a file are drawn that way too; they were a line of their own.
+- Word: text goes around a picture whose wrapping is Square or Tight, and starts under one that is Top and Bottom; it ran under the picture.
 - Word: Home > Multilevel List has a gallery: 1, 1.1, 1.1.1 and three other lists, and four that number the headings of the whole document, those typed later too. Tab and Shift+Tab move an item to another level, and your own lists can be put in from code. Each level is saved with its own look; every level used to be saved with the look of the first.
 - Word: pictures can be cropped and turned. Crop puts handles on the picture, or cuts it to a shape such as 16:9; a handle above the picture turns it by hand, and Picture Format has Rotate, Flip, an angle box and Reset Picture. Pictures that came cropped, turned or mirrored in a file are drawn that way; they used to show whole and upright. The arrows of the picture size boxes work.
 - Word: headers and footers are typed right on the page. A double-click at the top or bottom of a page (or Insert > Header > Edit Header) opens one with a cursor, everything Home and Insert offer works in it, and Esc goes back to the text. A Header & Footer tab has page numbers and dates at the cursor, pictures, Different First Page, Different Odd & Even Pages and the distance from the edge of the page. A key takes about a millisecond, in a long document too.

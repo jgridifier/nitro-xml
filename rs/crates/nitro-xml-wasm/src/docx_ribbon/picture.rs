@@ -401,6 +401,27 @@ mod tests {
         assert_eq!(s.picked_json()["free"], true);
         crate::docx_refresh::tests::settle(&mut s);
         assert_eq!(s.picked_json()["key"], "float:0:0");
+        // The text goes around it.
+        let page = serde_json::to_value(&s.session.result.pages[0]).expect("page");
+        let of = |v: &Value, key: &str| v[key].as_f64().unwrap_or(0.0);
+        let float = &page["floats"][0];
+        let (fx, fy) = (of(float, "xPx"), of(float, "yPx"));
+        let mut beside = 0;
+        for block in page["columns"][0]["blocks"].as_array().expect("blocks") {
+            for line in block["lines"].as_array().into_iter().flatten() {
+                let y = of(&page, "marginTopPx") + of(block, "yPx") + of(line, "yPx");
+                if y + of(line, "heightPx") <= fy || y >= fy + of(float, "heightPx") {
+                    continue;
+                }
+                for word in line["fragments"].as_array().into_iter().flatten() {
+                    let x = of(&page, "marginLeftPx") + of(word, "xPx");
+                    let clear = x + of(word, "widthPx") <= fx || x >= fx + of(float, "widthPx");
+                    assert!(clear, "{word} runs under the picture");
+                    beside += 1;
+                }
+            }
+        }
+        assert!(beside > 0, "no text beside the picture");
         assert!(s.pick_picture("float:0:0"));
         // Turned, the picture keeps its size, and the frame and the boxes of the tab know the angle.
         run(&mut s, "picture.crop={\"left\":50}");

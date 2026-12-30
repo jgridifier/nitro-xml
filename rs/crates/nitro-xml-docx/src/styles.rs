@@ -121,8 +121,22 @@ pub fn parse_direct_paragraph_formatting(p_pr: Option<&Element>) -> Value {
         if let Some(num) = parse_style_numbering(p_pr) {
             obj.insert("numbering".into(), num);
         }
+        if let Some(cap) = parse_drop_cap(first_w(p_pr, "framePr")) {
+            obj.insert("dropCap".into(), cap);
+        }
     }
     result
+}
+
+/// `{kind: "drop" | "margin", lines, distanceTwips?}` from a `w:framePr` that makes the paragraph a drop cap.
+fn parse_drop_cap(frame: Option<&Element>) -> Option<Value> {
+    let kind = get_w(frame, "dropCap").filter(|k| k == "drop" || k == "margin")?;
+    let lines = parse_integer(get_w(frame, "lines").as_deref()).unwrap_or(1);
+    let mut cap = json!({ "kind": kind, "lines": lines.clamp(1, 10) });
+    if let Some(distance) = parse_twips(get_w(frame, "hSpace").as_deref()).filter(|d| *d > 0) {
+        cap["distanceTwips"] = json!(distance as i64);
+    }
+    Some(cap)
 }
 
 fn parse_style_numbering(p_pr: Option<&Element>) -> Option<Value> {

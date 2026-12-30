@@ -150,6 +150,7 @@ const paragraph = () => ({
       { ...menu("multilevel", "", multilevelMenu(), "Multilevel List: 1, 1.1, 1.1.1 and numbered headings. Tab and Shift+Tab change an item's level"), c: "home.multilevel", tid: "home.multilevel" },
       it("home.outdent", "outdent", "Decrease indent", "Decrease Indent (Ctrl+Shift+M)"),
       it("home.indent", "indent", "Increase indent", "Increase Indent (Ctrl+M)"),
+      it("home.marks", "pilcrow", "Show/Hide \u00b6", "Show/Hide \u00b6 (Ctrl+Shift+8): spaces, tabs, paragraph ends, breaks and hidden text", { p: 1, chk: "pmarks", v: "1" }),
     ],
     [
       it("home.align-left", "left", "Align left", "Align left (Ctrl+L)", { p: 1 }),
@@ -273,7 +274,19 @@ const insert = (symbols) => [
   },
   {
     g: "Text",
-    big: [{ ...menu("dateTime", "Date & Time", dates(), "Date and Time: put today's date in the text"), c: "insert.text", tid: "insert.date" }],
+    big: [
+      {
+        ...menu("dropCap", "Drop Cap", [
+          it("insert.drop-cap=none", "alignLeft", "None", "No drop cap: the letter goes back to its line", { chk: "pcap", v: "none" }),
+          it("insert.drop-cap=drop", "dropCap", "Dropped", "Dropped: a large first letter, with the text around it", { chk: "pcap", v: "drop" }),
+          it("insert.drop-cap=margin", "dropCapMargin", "In Margin", "In Margin: a large first letter beside the text", { chk: "pcap", v: "margin" }),
+          { ...it("insert.drop-cap", "dropCap", "Drop Cap Options\u2026", "Drop Cap Options: lines and distance from the text"), dlg: "word:dropcap", tid: "drop-cap-options" },
+        ], "Drop Cap: a large letter at the start of the paragraph"),
+        c: "insert.drop-cap",
+        tid: "insert.drop-cap",
+      },
+      { ...menu("dateTime", "Date & Time", dates(), "Date and Time: put today's date in the text"), c: "insert.text", tid: "insert.date" },
+    ],
   },
   symbols,
 ];

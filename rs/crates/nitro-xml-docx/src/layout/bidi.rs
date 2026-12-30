@@ -189,6 +189,7 @@ mod tests {
             top_px: None,
             box_height_px: None,
             leader: None,
+            vanish: None,
         }
     }
 

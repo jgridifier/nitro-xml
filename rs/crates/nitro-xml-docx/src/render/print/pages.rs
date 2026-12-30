@@ -9,6 +9,7 @@ use super::chrome::paint_chrome;
 use super::dom::{js_num, Dom, StringIntern};
 use super::header_footer::decorate_pages;
 use super::line_numbers::{paint_line_number_labels, LineCounter};
+use super::marks::{mark_fragment, paint_line_end};
 use super::options::PrintLayoutOptions;
 use super::page_borders::paint_page_border_box;
 use super::picture::{paint_picture, PicturePaint};
@@ -555,11 +556,21 @@ fn paint_paragraph<I: StringIntern>(
     }
     dom.px(el, "top", paragraph.y_px);
     dom.px(el, "height", paragraph.height_px);
+    if let Some((left, width)) = paragraph.cap {
+        // Over the lines beside it, so that it can be clicked.
+        dom.px(el, "left", left);
+        dom.px(el, "width", width);
+        dom.style(el, "z-index", "1");
+    }
     if let Some(frame) = &paragraph.frame {
         paint_paragraph_frame(dom, el, frame, paragraph.height_px);
     }
     for line in &paragraph.lines {
-        paint_line(dom, el, line, options);
+        let line_el = paint_line(dom, el, line, options);
+        if let Some(marks) = options.marks {
+            let section = marks.sections.get(&paragraph.block_id);
+            paint_line_end(dom, line_el, line, section.map(String::as_str));
+        }
     }
     el
 }
@@ -603,7 +614,7 @@ fn paint_line<I: StringIntern>(
     parent: u32,
     line: &LayoutLine,
     options: &PrintLayoutOptions<'_>,
-) {
+) -> u32 {
     let line_el = dom.el(parent, "div");
     dom.class(line_el, "dve-print-line");
     if let Some(n) = line.trailing_hidden {
@@ -641,7 +652,10 @@ fn paint_line<I: StringIntern>(
             continue;
         }
         if fragment.leader.is_some() {
-            paint_leader(dom, line_el, fragment);
+            let leader = paint_leader(dom, line_el, fragment);
+            if options.marks.is_some() {
+                mark_fragment(dom, leader, fragment);
+            }
             continue;
         }
         if fragment.text.is_empty() && fragment.width_px == 0.0 {
@@ -650,7 +664,11 @@ fn paint_line<I: StringIntern>(
         let span = dom.el(line_el, "span");
         dom.attr(span, "data-run", &fragment.run_index.to_string());
         style_fragment(dom, span, fragment);
+        if options.marks.is_some() {
+            mark_fragment(dom, span, fragment);
+        }
     }
+    line_el
 }
 
 /// An equation on the line: its built-up drawing, read out as its linear text.
@@ -676,7 +694,11 @@ fn paint_equation<I: StringIntern>(
     dom.markup(el, &math.svg);
 }
 
-fn paint_leader<I: StringIntern>(dom: &mut Dom<'_, I>, parent: u32, fragment: &LayoutFragment) {
+fn paint_leader<I: StringIntern>(
+    dom: &mut Dom<'_, I>,
+    parent: u32,
+    fragment: &LayoutFragment,
+) -> u32 {
     let el = dom.el(parent, "span");
     let mut blank = fragment.clone();
     blank.text.clear();
@@ -711,6 +733,7 @@ fn paint_leader<I: StringIntern>(dom: &mut Dom<'_, I>, parent: u32, fragment: &L
         let px = if leader == "heavy" { 2 } else { 1 };
         dom.style(el, "border-bottom", &format!("{px}px solid currentColor"));
     }
+    el
 }
 
 fn style_fragment<I: StringIntern>(dom: &mut Dom<'_, I>, el: u32, fragment: &LayoutFragment) {
@@ -940,6 +963,7 @@ mod tests {
             chart_color_palettes: &palettes,
             model: None,
             review_mode: ReviewDisplayMode::All,
+            marks: None,
             change_bars: &HashMap::new(),
             now: PrintNow::default(),
             page_color: None,
@@ -1024,6 +1048,7 @@ mod tests {
             chart_color_palettes: &palettes,
             model: None,
             review_mode: ReviewDisplayMode::All,
+            marks: None,
             change_bars: &HashMap::new(),
             now: PrintNow::default(),
             page_color: None,
@@ -1105,6 +1130,7 @@ mod tests {
             chart_color_palettes: &palettes,
             model: None,
             review_mode: ReviewDisplayMode::All,
+            marks: None,
             change_bars: &HashMap::new(),
             now: PrintNow::default(),
             page_color: None,
@@ -1177,6 +1203,7 @@ mod tests {
             even_and_odd_headers: false,
             auto_hyphenation: false,
             paragraph_spacing: Default::default(),
+            show_hidden: false,
             page_background: None,
             comments: None,
             track_changes: None,
@@ -1202,6 +1229,7 @@ mod tests {
             chart_color_palettes: &palettes,
             model: Some(&model),
             review_mode: ReviewDisplayMode::All,
+            marks: None,
             change_bars: &bars,
             now: PrintNow::default(),
             page_color: None,

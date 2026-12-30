@@ -8,6 +8,7 @@ pub mod clip;
 pub mod comment_ops;
 pub mod comments;
 pub mod drawing;
+pub mod drop_cap;
 pub mod equation;
 pub mod find;
 pub mod format;

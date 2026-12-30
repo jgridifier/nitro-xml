@@ -1081,7 +1081,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.nt) return void toggleNotes();
       if (it.gl) return void (o.el.toggleAttribute("data-gridlines"), sync());
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
-      if (it.v) return setView(it.v);
+      if (it.v && !it.c) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail), back(e));
       if (it.c) return void (group(null), act("cmd", it.c).catch(refused(it)), back(e));

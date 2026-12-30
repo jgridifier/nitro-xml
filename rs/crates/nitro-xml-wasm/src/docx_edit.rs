@@ -110,6 +110,9 @@ impl DocxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        if let Some(r) = self.marks_command(id) {
+            return r;
+        }
         if let Some(r) = self.story_command(id) {
             return r;
         }
@@ -1370,6 +1373,7 @@ impl DocxState {
         let review_mode = self.session.review_mode;
         let review_markup = self.session.review_markup;
         let review_comments = self.session.review_comments;
+        let marks = self.session.marks();
         let edit = self.edit.take();
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
@@ -1382,6 +1386,7 @@ impl DocxState {
         next.session.review_mode = review_mode;
         next.session.review_markup = review_markup;
         next.session.review_comments = review_comments;
+        next.session.set_marks(marks);
         next.session.retain_layout_input();
         next.edit = edit;
         next.typing = typing;

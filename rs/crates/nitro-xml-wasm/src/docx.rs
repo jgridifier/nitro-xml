@@ -90,6 +90,7 @@ struct PaintKey {
     review_mode: ReviewDisplayMode,
     review_markup: bool,
     review_comments: bool,
+    marks: bool,
 }
 
 /// The pages a frame left in the DOM.
@@ -251,6 +252,7 @@ impl DocxState {
             review_mode: self.session.review_mode,
             review_markup: self.session.review_markup,
             review_comments: self.session.review_comments,
+            marks: self.session.marks(),
         }
     }
 

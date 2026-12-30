@@ -98,6 +98,7 @@ fn edits_text(id: &str) -> bool {
 fn body_only(id: &str) -> bool {
     [
         "insert.break",
+        "insert.drop-cap",
         "insert.page-break",
         "insert.blank-page",
         "references.",
@@ -246,6 +247,7 @@ impl DocxState {
         doc.text_clip = self.text_clip.clone();
         doc.session.review_mode = self.session.review_mode;
         doc.session.review_markup = self.session.review_markup;
+        doc.session.set_marks(self.session.marks());
         doc.ensure_edit(bytes)?;
         doc.session.now = self.session.now;
         doc.shown_fields = Some(self.session.page_field_texts(page).into());

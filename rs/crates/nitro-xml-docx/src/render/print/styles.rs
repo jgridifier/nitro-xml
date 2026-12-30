@@ -47,6 +47,42 @@ const PRINT_CSS: &str = r#"
 	cursor: text;
 }
 .dve-print-line span { position: absolute; top: 0; }
+.dve-print-line i[data-m] {
+	position: absolute;
+	white-space: pre;
+	font-style: normal;
+	pointer-events: none;
+	user-select: none;
+}
+.dve-print-line i[data-m]::before, [data-mk="sp"]::after, [data-mk="nbsp"]::after, [data-mk="tab"]::after {
+	color: var(--marks, #6b7785);
+	font-weight: 400;
+}
+.dve-mark::before { content: attr(data-m); }
+[data-mk="sp"]::after, [data-mk="nbsp"]::after, [data-mk="tab"]::after {
+	content: "";
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: var(--mark-w);
+	pointer-events: none;
+}
+[data-mk="sp"]::after { background: radial-gradient(circle, currentColor 0.07em, transparent 0.09em) 0 0 / var(--mark) 100%; }
+[data-mk="nbsp"]::after { background: radial-gradient(circle, transparent 0.08em, currentColor 0.1em 0.13em, transparent 0.15em) 0 -0.2em / var(--mark) 100%; }
+[data-mk="tab"]::after { content: "\2192"; text-align: center; overflow: hidden; font-family: Calibri, Arial, sans-serif; }
+[data-mk="hidden"] { text-decoration: underline dotted; }
+.dve-print-line i.dve-mark-break {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 80px;
+	font: 8pt/1 Calibri, Arial, sans-serif !important;
+	background: linear-gradient(to right, var(--marks, #6b7785) 50%, transparent 0) 0 50% / 4px 1px repeat-x;
+}
+.dve-print-line i.dve-mark-section { background-size: 3px 1px; }
+.dve-mark-break::before { content: attr(data-m); padding: 0 6px; background: var(--dve-page-color, #fff); }
+@media print {
+	.dve-print-line i[data-m], [data-mk="sp"]::after, [data-mk="nbsp"]::after, [data-mk="tab"]::after { display: none !important; }
+}
 .dve-print-change-bar { position: absolute; width: 2px; pointer-events: none; }
 .dve-print-row { position: absolute; left: 0; width: 100%; }
 .dve-print-cell { position: absolute; top: 0; box-sizing: border-box; overflow: hidden; }

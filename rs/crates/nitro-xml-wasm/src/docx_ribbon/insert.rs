@@ -2,6 +2,8 @@
 //! The Insert tab: breaks, tables, pictures, links, text, headers, footers and page numbers.
 
 use nitro_xml_docx::edit::drawing::{insert_picture, NewPicture};
+use nitro_xml_docx::edit::drop_cap::{cap_of, read, set_drop_cap, DropCap};
+use nitro_xml_docx::edit::format::effective_run_font_pt;
 use nitro_xml_docx::edit::home::{Pos, Span};
 use nitro_xml_docx::edit::insert::{
     insert_break, insert_link, insert_section_break, insert_table_at, link_at, set_link,
@@ -19,6 +21,7 @@ pub(super) const ITEMS: &[Item] = &[
     ("insert.blank-page", "Blank Page"),
     ("insert.break", "Breaks"),
     ("insert.link", "Link"),
+    ("insert.drop-cap", "Drop Cap"),
     ("insert.text", "Date and Time"),
     ("insert.field", "Field"),
     ("insert.header", "Header"),
@@ -40,6 +43,7 @@ impl DocxState {
             ("insert.break", Some(kind)) => self.break_at_caret(kind),
             ("insert.blank-page", None) => self.blank_page(),
             ("insert.table", Some(size)) => self.table_at_caret(size),
+            ("insert.drop-cap", Some(kind)) => self.drop_cap(kind),
             ("insert.text", Some(text)) => self.text_at_caret(text),
             ("insert.field", Some(code)) => self.field_at_caret(code),
             ("insert.link", arg) => self.link(arg.unwrap_or(""), None),
@@ -74,6 +78,80 @@ impl DocxState {
             .map_err(|e| e.to_string())?;
         self.set_caret(to.0, to.1);
         Ok(OfficeEffect::Applied)
+    }
+
+    /// `none`, `drop` or `margin`, or `{"kind", "lines", "distance"}` with the distance in points.
+    fn drop_cap(&mut self, arg: &str) -> Result<OfficeEffect, String> {
+        let bad = || {
+            "drop_cap_invalid: drop, margin, none, or {kind, lines from 1 to 10, distance in points}"
+        };
+        let spec = match arg {
+            "none" | "drop" | "margin" => json!({ "kind": arg }),
+            _ => serde_json::from_str::<Value>(arg).map_err(|_| bad())?,
+        };
+        let kind = spec.get("kind").and_then(Value::as_str).unwrap_or("drop");
+        if !["none", "drop", "margin"].contains(&kind) {
+            return Err(bad().into());
+        }
+        let (at, offset, _) = self.caret_paragraph().ok_or("no paragraph at the caret")?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let host = &edit.session.host;
+        let now = cap_of(host, at);
+        let had = now.and_then(|at| read(host, at));
+        let number = |key: &str, was: i64, scale: f64, most: f64| match spec.get(key) {
+            None => Some(was),
+            Some(v) => v
+                .as_f64()
+                .filter(|n| (0.0..=most).contains(n))
+                .map(|n| (n * scale).round() as i64),
+        };
+        let lines = number("lines", had.as_ref().map_or(3, |c| c.lines), 1.0, 10.0);
+        let distance = had.as_ref().map_or(0, |c| c.distance_twips);
+        let distance = number("distance", distance, 20.0, 144.0);
+        let (Some(lines @ 1..), Some(distance_twips)) = (lines, distance) else {
+            return Err(bad().into());
+        };
+        let cap = (kind != "none").then_some(DropCap {
+            margin: kind == "margin",
+            lines,
+            distance_twips,
+        });
+        // The text whose lines it stands beside.
+        let text = now.map_or(at, |cap| cap + 1);
+        let size = effective_run_font_pt(host, text, 0) * 2.0;
+        let line = self
+            .line_height_px(text)
+            .map_or(size * 12.0, |px| px * TWIPS_PX);
+        let letters = |host: &DocxHost, at: usize| {
+            let runs = host.block_at(at).and_then(|b| b.get("runs")?.as_array());
+            let texts = runs
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["text"].as_str());
+            texts.map(str::len).sum::<usize>()
+        };
+        // The caret keeps its place in the words.
+        let before = now
+            .filter(|cap| *cap != at)
+            .map_or(0, |cap| letters(host, cap));
+        self.at_caret("drop cap", |host, block, _| {
+            let to =
+                set_drop_cap(host, block, cap.as_ref(), line, size).map_err(|e| e.to_string())?;
+            let caret = before + offset;
+            Ok(match cap_of(host, to).filter(|cap| *cap < to) {
+                Some(cap) => (to, caret.saturating_sub(letters(host, cap))),
+                None => (to, caret),
+            })
+        })
+    }
+
+    /// How far apart the lines of paragraph `at` stand on the page.
+    fn line_height_px(&self, at: usize) -> Option<f64> {
+        let id = self.session.model.blocks.get(at)?.get("id")?.as_str()?;
+        let pages = self.session.result.pages.iter();
+        let mut boxes = pages.flat_map(|p| &p.columns).flat_map(|c| &c.blocks);
+        let shown = boxes.find(|b| b.get("blockId").and_then(Value::as_str) == Some(id))?;
+        shown.get("lines")?.get(0)?.get("heightPx")?.as_f64()
     }
 
     fn break_at_caret(&mut self, kind: &str) -> Result<OfficeEffect, String> {
@@ -367,7 +445,27 @@ impl DocxState {
             return String::new();
         }
         let hf = self.header_footer_text();
-        format!("<span hidden data-whf=\"{}\"></span>", esc(&hf.to_string()))
+        let cap = self.caret_cap();
+        let kind = cap.as_ref().map_or("none", |cap| match cap.margin {
+            true => "margin",
+            false => "drop",
+        });
+        let cap = cap.map_or_else(String::new, |cap| {
+            let points = cap.distance_twips as f64 / 20.0;
+            json!({ "lines": cap.lines, "distance": points }).to_string()
+        });
+        format!(
+            "<span hidden data-whf=\"{}\"></span><span hidden data-pcap=\"{kind}\"></span><span hidden data-wcap=\"{}\"></span>",
+            esc(&hf.to_string()),
+            esc(&cap)
+        )
+    }
+
+    /// The drop cap of the paragraph the caret is in.
+    fn caret_cap(&self) -> Option<DropCap> {
+        let host = &self.edit.as_ref()?.session.host;
+        let at = self.caret_block()?;
+        cap_of(host, at).and_then(|at| read(host, at))
     }
 
     fn header_footer_text(&self) -> Value {
@@ -686,6 +784,82 @@ mod tests {
         assert!(blocks(&s).len() > before);
         assert_eq!(shown(&s).matches(r#""break":"page""#).count(), 2);
         undo_all(&mut s, NOTES, 1);
+    }
+
+    /// The painted box of block `at`, and its lines.
+    fn shown_lines(s: &mut DocxState, at: usize) -> (Value, Vec<Value>) {
+        crate::docx_refresh::tests::settle(s);
+        let id = s.session.model.blocks[at]["id"].clone();
+        let pages = s.session.result.pages.iter();
+        let mut boxes = pages.flat_map(|p| &p.columns).flat_map(|c| &c.blocks);
+        let b = boxes.find(|b| b["blockId"] == id).expect("box").clone();
+        let lines = b["lines"].as_array().expect("lines").clone();
+        (b, lines)
+    }
+
+    #[test]
+    fn a_drop_cap_stands_beside_the_first_lines_and_goes_back() {
+        // Catches: a drop cap drawn as a line of its own above the text, text running under it, a caret that leaves its
+        // word, or a letter lost when the drop cap is taken away.
+        let mut s = state(NOTES);
+        let (at, text) = text_paragraph(&s);
+        s.set_caret(at, text.len());
+        let long = " and so on".repeat(40);
+        run(&mut s, NOTES, &format!("insert.text={long}"));
+        let (first, _) = shown_lines(&mut s, at);
+        let left = |line: &Value| line["fragments"][0]["xPx"].as_f64().unwrap();
+        s.set_caret(at, 6);
+        run(&mut s, NOTES, "insert.drop-cap=drop");
+        let (cap, letter) = shown_lines(&mut s, at);
+        let (beside, lines) = shown_lines(&mut s, at + 1);
+        assert_eq!(letter.len(), 1);
+        assert_eq!(cap["yPx"], beside["yPx"], "both start at the same height");
+        assert_eq!(cap["yPx"], first["yPx"], "where the paragraph stood");
+        let width = cap["cap"][1].as_f64().unwrap();
+        assert!(width > 20.0, "{width}");
+        for (i, line) in lines.iter().enumerate() {
+            let expect = if i < 3 { width } else { 0.0 };
+            assert!(
+                (left(line) - expect).abs() < 0.5,
+                "line {i}: {}",
+                left(line)
+            );
+        }
+        // It stands on the third line.
+        let foot = |b: &Value, l: &Value| {
+            [&b["yPx"], &l["yPx"], &l["baselinePx"]]
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .sum::<f64>()
+        };
+        assert!((foot(&cap, &letter[0]) - foot(&beside, &lines[2])).abs() < 0.01);
+        let (block, offset, _) = s.caret_paragraph().unwrap();
+        assert_eq!((block, offset), (at + 1, 5));
+        assert_eq!(s.caret_cap().map(|c| (c.margin, c.lines)), Some((false, 3)));
+        // In the margin, two lines tall, a little away from the text.
+        run(
+            &mut s,
+            NOTES,
+            r#"insert.drop-cap={"kind":"margin","lines":2,"distance":6}"#,
+        );
+        let (cap, _) = shown_lines(&mut s, at);
+        let (_, lines) = shown_lines(&mut s, at + 1);
+        assert!(left(&lines[0]).abs() < 0.5);
+        let (x, width) = (
+            cap["cap"][0].as_f64().unwrap(),
+            cap["cap"][1].as_f64().unwrap(),
+        );
+        assert!((x + width + 8.0).abs() < 0.01, "{x} {width}");
+        run(&mut s, NOTES, "insert.drop-cap=none");
+        let joined = blocks(&s)[at]["runs"].as_array().unwrap().clone();
+        let joined: String = joined.iter().filter_map(|r| r["text"].as_str()).collect();
+        assert_eq!(joined, format!("{text}{long}"));
+        assert_eq!(s.caret_paragraph().map(|c| (c.0, c.1)), Some((at, 6)));
+        for bad in ["sideways", r#"{"lines":0}"#, r#"{"lines":11}"#, "{"] {
+            let e = s.dispatch_chrome(&format!("insert.drop-cap={bad}"));
+            assert!(e.expect_err(bad).starts_with("drop_cap_invalid: "));
+        }
+        undo_all(&mut s, NOTES, 4);
     }
 
     #[test]

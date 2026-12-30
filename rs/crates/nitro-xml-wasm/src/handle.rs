@@ -4221,6 +4221,11 @@ impl Handle {
                 );
                 office_applied = true;
             }
+            // So are the formatting marks.
+            if let Some(r) = self.docx.as_mut().and_then(|d| d.marks_command(id)) {
+                r.map_err(|e| JsValue::from(OoxmlError::with_code("marks_invalid", e)))?;
+                office_applied = true;
+            }
             // Comment highlights are display only, so a read-only viewer toggles them too.
             if let (Some(docx), true) = (
                 self.docx.as_mut(),

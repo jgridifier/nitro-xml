@@ -18,6 +18,7 @@ cannot run changes nothing and says why.
 | `home.font-color`, `home.highlight`, `home.shading` | `RRGGBB`, `none`, or a theme color such as `scheme:accent1:20000:80000` (its lightness times 20%, plus 80%) |
 | `home.borders` | `all`, `outside`, `inside`, `none`, `top`, `bottom`, `left`, `right` |
 | `home.multilevel` | `decimal` (1. 1.1. 1.1.1.), `parentheses`, `outline`, `bullets`, `none`; for the headings `headings-decimal`, `headings-outline`, `headings-article`, `headings-chapter`; or your own, below |
+| `home.marks` | `on`, `off`, or nothing to turn the formatting marks the other way. Nothing is saved; works in a viewer too |
 | `home.line-spacing` | lines: `1.5` |
 | `home.change-case` | `sentence`, `lower`, `upper`, `each-word`, `toggle` |
 | `layout.margins` | `normal`, `narrow`, `moderate`, `wide`, or inches for top, right, bottom and left: `1,0.75,1,0.75` |
@@ -25,6 +26,7 @@ cannot run changes nothing and says why.
 | `layout.size` | `letter`, `legal`, `a4` and so on, or inches: `8.5,11` |
 | `layout.columns` | `1`, `2`, `3`, `left`, `right` |
 | `insert.break` | `page`, `column`, `nextPage`, `continuous`, `evenPage`, `oddPage` |
+| `insert.drop-cap` | `drop`, `margin`, `none`, or `{"kind":"drop","lines":3,"distance":4}` (points) |
 | `insert.table` | rows x columns: `3x4` |
 | `insert.link` | `{"href","text"}`, or `{"remove":true}` |
 | `insert.header`, `insert.footer` | `{"left","center","right","differentFirst"}`; `{page}`, `{pages}` and `{date}` in the text are fields |

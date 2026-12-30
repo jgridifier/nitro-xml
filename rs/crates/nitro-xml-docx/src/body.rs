@@ -61,6 +61,8 @@ pub struct DocumentModel {
     pub even_and_odd_headers: bool,
     pub auto_hyphenation: bool,
     pub paragraph_spacing: SpacingRule,
+    /// Lay hidden text out too: the formatting marks are on.
+    pub show_hidden: bool,
     /// The colour Word paints the pages in (Design > Page Color), as `#RRGGBB`.
     pub page_background: Option<String>,
     pub comments: Option<Vec<Value>>,
@@ -92,6 +94,7 @@ impl DocumentModel {
             && self.even_and_odd_headers == other.even_and_odd_headers
             && self.auto_hyphenation == other.auto_hyphenation
             && self.paragraph_spacing == other.paragraph_spacing
+            && self.show_hidden == other.show_hidden
             && self.page_background == other.page_background
             && self.comments == other.comments
             && self.track_changes == other.track_changes
@@ -685,6 +688,7 @@ pub fn read_package_with_opts(
         even_and_odd_headers: parts.even_and_odd_headers,
         auto_hyphenation: parts.auto_hyphenation,
         paragraph_spacing: parts.paragraph_spacing,
+        show_hidden: false,
         page_background: page_background.filter(|_| parts.display_background),
         comments,
         track_changes,

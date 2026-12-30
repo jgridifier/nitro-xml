@@ -143,7 +143,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 /* Word's Styles gallery: two rows show, the rest scrolls (the caret's style is kept in view), and the arrow lists them all. */
 .ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2{display:block;height:56px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;scroll-snap-type:y mandatory}
 .ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1{height:28px;scroll-snap-align:start}
-.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{height:26px;line-height:1.2}
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{height:26px;padding:0 calc(var(--sp) * 0.625);line-height:1.2}
 .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .r1>.rb{flex:1 0 76px;max-width:104px}
 .rb.lg[data-testid="ribbon-command-styles-more"]{order:1;min-width:16px;width:16px;height:56px;padding:0;justify-content:center;border-color:var(--bd)}
 .rb.g-title span{font-size:15px;font-weight:300}

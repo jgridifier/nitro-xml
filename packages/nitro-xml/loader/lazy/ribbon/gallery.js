@@ -71,7 +71,7 @@ export function previewStyles(root, byKey) {
     if (!span) continue;
     if (typeof x.pf === "string") span.style.fontFamily = x.pf;
     // A tile is one line high: a title shows its face and weight, not its size.
-    if (Number.isFinite(x.ps)) span.style.fontSize = Math.min(x.ps, 13) + "pt";
+    if (Number.isFinite(x.ps)) span.style.fontSize = Math.min(x.ps, 12) + "pt";
     if (x.b) span.style.fontWeight = "700";
   }
 }

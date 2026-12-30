@@ -10,9 +10,9 @@ use serde_json::{json, Map, Value};
 
 use super::home::{self, Command, Pos, Span};
 use super::host::DocxHost;
-use super::insert::set_link;
+use super::insert::{insert_table_at, set_link, TABLE_COLUMNS_MAX, TABLE_ROWS_MAX};
 use super::numbering::{apply_numbering, paragraph_list, set_list, ListStyle};
-use super::paste::{same_story, LINE_BREAK, PAGE_BREAK};
+use super::paste::{same_story, PastedText, LINE_BREAK, PAGE_BREAK, PASTE_MAX_BYTES};
 use super::restore_format::{DIRECT_RUN_PROPERTY_KEYS, PARAGRAPH_FORMAT_KEYS};
 use super::text::is_atom_run;
 
@@ -36,9 +36,19 @@ pub struct RichLine {
     pub list: Option<(bool, u32)>,
 }
 
+/// A copied table: its cells, each the lines in it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RichTable {
+    pub rows: Vec<Vec<Vec<RichLine>>>,
+    /// Column widths in twips, when the source gave them all.
+    pub widths: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RichText {
     pub lines: Vec<RichLine>,
+    /// Tables, each with the line it stands before. The last line is always text: Word keeps a paragraph after a table.
+    pub tables: Vec<(usize, RichTable)>,
     /// The looks are complete, from a document with these styles and lists; otherwise they say only what stands out.
     pub exact: bool,
 }
@@ -65,54 +75,234 @@ fn known(value: Option<&Value>, keys: &[&str]) -> Map<String, Value> {
     all
 }
 
+fn read_line(line: &Value) -> Option<RichLine> {
+    let mut out = RichLine {
+        paragraph: known(line.get("paragraph"), PARAGRAPH_FORMAT_KEYS),
+        whole: line.get("whole").and_then(Value::as_bool) == Some(true),
+        ..RichLine::default()
+    };
+    if let Some([kind, level]) = line
+        .get("list")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        let level = level.as_u64().unwrap_or(0).min(8) as u32;
+        out.list = Some((kind.as_str() == Some("bullet"), level));
+    }
+    for run in line.get("runs")?.as_array()? {
+        let text = run.get("text")?.as_str()?;
+        let carried = |c: char| !c.is_control() || matches!(c, '\t' | LINE_BREAK | PAGE_BREAK);
+        out.runs.push(RichRun {
+            // A break inside a paragraph stays inside it; what XML cannot carry goes, as in plain text.
+            text: text
+                .replace("\r\n", "\n")
+                .replace(['\r', '\n'], "\u{B}")
+                .replace(|c| !carried(c), ""),
+            look: known(run.get("look"), DIRECT_RUN_PROPERTY_KEYS),
+            link: run.get("link").filter(|l| l.is_object()).cloned(),
+        });
+    }
+    Some(out)
+}
+
+fn read_table(table: &Value) -> Option<RichTable> {
+    let cell = |c: &Value| {
+        c.as_array()?
+            .iter()
+            .map(read_line)
+            .collect::<Option<Vec<_>>>()
+    };
+    let row = |r: &Value| r.as_array()?.iter().map(cell).collect::<Option<Vec<_>>>();
+    let mut rows = table
+        .get("rows")?
+        .as_array()?
+        .iter()
+        .map(row)
+        .collect::<Option<Vec<_>>>()?;
+    let cols = rows.iter().map(Vec::len).max().filter(|n| *n > 0)?;
+    for row in &mut rows {
+        row.resize(cols, Vec::new());
+    }
+    let widths = table.get("widths").and_then(Value::as_array);
+    let widths: Vec<i64> = widths
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect();
+    let whole = widths.len() == cols && widths.iter().all(|w| (100..=31680).contains(w));
+    Some(RichTable {
+        rows,
+        widths: if whole { widths } else { Vec::new() },
+    })
+}
+
 impl RichText {
     /// Read the JSON [`capture`] writes. `None` when it is not one.
     pub fn parse(value: &Value) -> Option<Self> {
-        let mut lines = Vec::new();
-        for line in value.get("lines")?.as_array()? {
-            let mut out = RichLine {
-                paragraph: known(line.get("paragraph"), PARAGRAPH_FORMAT_KEYS),
-                whole: line.get("whole").and_then(Value::as_bool) == Some(true),
-                ..RichLine::default()
-            };
-            if let Some([kind, level]) = line
-                .get("list")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-            {
-                let level = level.as_u64().unwrap_or(0).min(8) as u32;
-                out.list = Some((kind.as_str() == Some("bullet"), level));
-            }
-            for run in line.get("runs")?.as_array()? {
-                let text = run.get("text")?.as_str()?;
-                out.runs.push(RichRun {
-                    // A break inside a paragraph stays inside it; what XML cannot carry goes, as in plain text.
-                    text: text
-                        .replace("\r\n", "\n")
-                        .replace(['\r', '\n'], "\u{B}")
-                        .replace(
-                            |c: char| {
-                                c.is_control() && !matches!(c, '\t' | LINE_BREAK | PAGE_BREAK)
-                            },
-                            "",
-                        ),
-                    look: known(run.get("look"), DIRECT_RUN_PROPERTY_KEYS),
-                    link: run.get("link").filter(|l| l.is_object()).cloned(),
-                });
-            }
-            lines.push(out);
-        }
-        (!lines.is_empty()).then_some(Self {
-            lines,
+        let mut out = Self {
             exact: value.get("exact").and_then(Value::as_bool) == Some(true),
-        })
+            ..Self::default()
+        };
+        for line in value.get("lines")?.as_array()? {
+            let Some(table) = line.get("table") else {
+                out.lines.push(read_line(line)?);
+                continue;
+            };
+            // Word joins two tables that touch: a line keeps them apart.
+            if out
+                .tables
+                .last()
+                .is_some_and(|(at, _)| *at == out.lines.len())
+            {
+                out.lines.push(RichLine::default());
+            }
+            out.tables.push((out.lines.len(), read_table(table)?));
+        }
+        if out.lines.is_empty()
+            || out
+                .tables
+                .last()
+                .is_some_and(|(at, _)| *at == out.lines.len())
+        {
+            out.lines.push(RichLine::default());
+        }
+        let any = |l: &RichLine| l.runs.iter().any(|r| !r.text.is_empty());
+        (out.lines.len() > 1 || !out.tables.is_empty() || out.lines.iter().any(any)).then_some(out)
     }
 
-    /// The text to insert: one line per paragraph.
-    pub fn text(&self) -> String {
-        let line = |l: &RichLine| l.runs.iter().map(|r| r.text.as_str()).collect::<String>();
-        self.lines.iter().map(line).collect::<Vec<_>>().join("\n")
+    /// Ready to go in at `at`. A table cell takes no table yet, so there its rows become lines with tabs, as they do for
+    /// a table too big to make; and a table pasted into the middle of a paragraph splits it.
+    pub fn fit(mut self, host: &DocxHost, at: Pos) -> Self {
+        let in_cell = host.cell_path(at.0).is_some();
+        let fits = |t: &RichTable| {
+            !in_cell && t.rows.len() <= TABLE_ROWS_MAX && t.rows[0].len() <= TABLE_COLUMNS_MAX
+        };
+        for (at, table) in std::mem::take(&mut self.tables).into_iter().rev() {
+            if fits(&table) {
+                self.tables.insert(0, (at, table));
+                continue;
+            }
+            let rows: Vec<RichLine> = table.rows.into_iter().map(tabbed).collect();
+            for later in &mut self.tables {
+                later.0 += rows.len();
+            }
+            self.lines.splice(at..at, rows);
+        }
+        if at.1 > 0 && self.tables.first().is_some_and(|(at, _)| *at == 0) {
+            self.lines.insert(0, RichLine::default());
+            self.tables.iter_mut().for_each(|t| t.0 += 1);
+        }
+        self
     }
+
+    /// The text to insert: one line per paragraph. None of it may be there, when a table is.
+    pub fn text(&self) -> Result<PastedText, EditError> {
+        let line = |l: &RichLine| l.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+        let lines: Vec<String> = self.lines.iter().map(line).collect();
+        if lines.iter().map(String::len).sum::<usize>() > PASTE_MAX_BYTES {
+            return Err(EditError::refused(
+                "paste_bad_argument",
+                format!("text is larger than {PASTE_MAX_BYTES} bytes"),
+            ));
+        }
+        Ok(PastedText { lines, removed: 0 })
+    }
+}
+
+/// A row as one line, its cells apart by tabs.
+fn tabbed(row: Vec<Vec<RichLine>>) -> RichLine {
+    let mut line = RichLine::default();
+    for (i, cell) in row.into_iter().enumerate() {
+        let tab = |text: &str| RichRun {
+            text: text.into(),
+            ..RichRun::default()
+        };
+        if i > 0 {
+            line.runs.push(tab("\t"));
+        }
+        for (j, part) in cell.into_iter().enumerate() {
+            if j > 0 {
+                line.runs.push(tab(" "));
+            }
+            line.runs.extend(part.runs);
+        }
+    }
+    line
+}
+
+/// Put the tables of a paste in, before the paragraphs its lines went to. `width` is the text column's, in twips.
+pub(super) fn place_tables(
+    host: &mut DocxHost,
+    rich: &RichText,
+    at: &[Pos],
+    width: i64,
+) -> Result<(), EditError> {
+    for (before, table) in rich.tables.iter().rev() {
+        let Some(&(block, _)) = at.get(*before) else {
+            continue;
+        };
+        let (rows, cols) = (table.rows.len(), table.rows[0].len());
+        let i = insert_table_at(host, block, 0, rows, cols, width)?;
+        let made = &mut host.blocks[i];
+        if !table.widths.is_empty() {
+            let sum: i64 = table.widths.iter().sum();
+            let scale = |w: &i64| if sum > width { w * width / sum } else { *w };
+            let widths: Vec<i64> = table.widths.iter().map(scale).collect();
+            made["widthTwips"] = json!(widths.iter().sum::<i64>());
+            for r in 0..rows {
+                for (c, w) in widths.iter().enumerate() {
+                    made["rows"][r][c]["widthTwips"] = json!(w);
+                }
+            }
+            made["grid"] = json!(widths);
+        }
+        for (r, row) in table.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let id = made["rows"][r][c]["paragraphs"][0]["id"].clone();
+                let id = id.as_str().unwrap_or_default().to_owned();
+                let paragraphs: Vec<Value> = cell
+                    .iter()
+                    .enumerate()
+                    .map(|(n, line)| {
+                        cell_paragraph(
+                            line,
+                            if n == 0 {
+                                id.clone()
+                            } else {
+                                format!("{id}-{n}")
+                            },
+                        )
+                    })
+                    .collect();
+                if !paragraphs.is_empty() {
+                    made["rows"][r][c]["paragraphs"] = json!(paragraphs);
+                }
+            }
+        }
+        host.mark_touched(i);
+    }
+    Ok(())
+}
+
+fn cell_paragraph(line: &RichLine, id: String) -> Value {
+    let mut paragraph = Value::Object(line.paragraph.clone());
+    paragraph["type"] = json!("paragraph");
+    paragraph["id"] = json!(id);
+    let runs = line.runs.iter().map(|run| {
+        let mut out = Value::Object(run.look.clone());
+        out["text"] = json!(run.text.replace(LINE_BREAK, "\n").replace(PAGE_BREAK, ""));
+        if let Some(link) = &run.link {
+            out["link"] = link.clone();
+        }
+        out
+    });
+    let runs: Vec<Value> = runs.collect();
+    paragraph["runs"] = if runs.is_empty() {
+        json!([{ "text": "" }])
+    } else {
+        json!(runs)
+    };
+    paragraph
 }
 
 /// The selected text with its look. `None` when the selection crosses a table cell edge or holds no text.
@@ -286,8 +476,8 @@ mod tests {
     }
 
     fn put(host: &mut DocxHost, rich: &Value, at: Pos, to: Option<Pos>) {
-        let rich = RichText::parse(rich).expect("rich");
-        paste_text(host, at, to, &rich.text(), Some(&rich)).expect("paste");
+        let rich = RichText::parse(rich).expect("rich").fit(host, at);
+        paste_text(host, at, to, "", Some((&rich, 9000))).expect("paste");
     }
 
     fn runs(host: &DocxHost, p: usize) -> Vec<(String, bool)> {
@@ -414,5 +604,69 @@ mod tests {
         );
         assert!(!h.blocks.iter().any(|b| b.to_string().contains("evil")));
         assert_eq!(runs(&h, 6), [("abcd".to_owned(), true)]);
+    }
+
+    #[test]
+    fn a_table_from_a_spreadsheet_becomes_a_table() {
+        // Catches: cells copied in Excel or on a web page pasted as text with tabs, a table put in the wrong place or run
+        // together with the next, the text after the cursor lost, and a table written inside a table cell.
+        let cell =
+            |t: &str| json!([{ "runs": [{ "text": t }], "paragraph": { "align": "right" } }]);
+        let table = json!({ "table": { "rows": [[cell("a"), cell("b")], [cell("c")]], "widths": [1000, 3000] } });
+        let mut h = host();
+        let rich = json!({ "lines": [table, table, { "runs": [{ "text": "after" }] }, table] });
+        put(&mut h, &rich, (1, 6), None);
+        let kinds = |h: &DocxHost| -> Vec<String> {
+            let kind = |b: &Value| {
+                b["type"]
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .next()
+                    .unwrap()
+                    .to_string()
+            };
+            h.blocks.iter().map(kind).collect()
+        };
+        assert_eq!(kinds(&h).concat(), "pptptptppp"[..].to_owned());
+        assert_eq!(runs(&h, 1), [("plain ".to_owned(), false)]);
+        assert_eq!(
+            (runs(&h, 5), runs(&h, 7)[0].clone()),
+            (vec![("after".to_owned(), false)], ("bold".to_owned(), true))
+        );
+        let t = &h.blocks[2];
+        assert_eq!(
+            (&t["grid"], t["rows"][1].as_array().unwrap().len()),
+            (&json!([1000, 3000]), 2)
+        );
+        assert_eq!(
+            (
+                &t["rows"][0][1]["paragraphs"][0]["runs"][0]["text"],
+                &t["rows"][0][1]["paragraphs"][0]["align"]
+            ),
+            (&json!("b"), &json!("right"))
+        );
+
+        // In an empty paragraph the table stands before it, and in a cell the rows are text.
+        let mut h = host();
+        put(&mut h, &json!({ "lines": [table] }), (2, 0), None);
+        assert_eq!(kinds(&h).concat(), "pptpp");
+        let first = h
+            .cell_index(super::super::host::CellPath {
+                block: 2,
+                row: 0,
+                col: 0,
+                para: 0,
+            })
+            .unwrap();
+        put(&mut h, &json!({ "lines": [table] }), (first, 1), None);
+        assert_eq!(kinds(&h).concat(), "pptpp");
+        let texts: Vec<_> = h.blocks[2]["rows"][0][0]["paragraphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["runs"].to_string())
+            .collect();
+        assert_eq!(texts.len(), 3, "{texts:?}");
     }
 }

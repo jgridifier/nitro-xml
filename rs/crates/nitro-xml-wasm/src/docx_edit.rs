@@ -1133,10 +1133,7 @@ impl DocxState {
         self.typing = None;
         // The look comes with its own text (`docx-copy`, or another program's HTML).
         let own = rich.and_then(nitro_xml_docx::edit::clip::RichText::parse);
-        let own = own.map(|r| r.text());
         let rich = rich.filter(|_| own.is_some());
-        let text = own.as_deref().unwrap_or(text);
-        let pasted = nitro_xml_docx::edit::paste::paste_lines(text).map_err(edit_err)?;
         let (from, to) = match sel {
             Some((a, b)) => {
                 let a = self.view_to_block(a.0, a.1, a.2).ok_or_else(|| {
@@ -1153,8 +1150,15 @@ impl DocxState {
                 ((bi, off), None)
             }
         };
+        let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
+        let own = own.map(|r| r.fit(host, from));
+        let pasted = match &own {
+            Some(own) => own.text(),
+            None => nitro_xml_docx::edit::paste::paste_lines(text),
+        }
+        .map_err(edit_err)?;
         let mut args = serde_json::json!({
-            "blockIndex": from.0, "offset": from.1, "text": text, "rich": rich,
+            "blockIndex": from.0, "offset": from.1, "text": text, "rich": rich, "width": self.column_width(),
         });
         if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
             obj.insert("endBlockIndex".into(), to.0.into());
@@ -1169,7 +1173,10 @@ impl DocxState {
         };
         let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
         let land_cell = host.cell_path(land.0);
-        let from_end = host.blocks.len().saturating_sub(land.0 + 1);
+        let from_end = host
+            .blocks
+            .len()
+            .saturating_sub(to.map_or(land.0, |t| t.0) + 1);
         let tail = self.paragraph_len(land.0).saturating_sub(land.1);
         let edit = self.edit.as_mut().ok_or("no edit session")?;
         edit.dispatch_command("pasteText", &args)
@@ -1183,7 +1190,10 @@ impl DocxState {
                     ..p
                 })
                 .ok_or("the table cell lost a paragraph")?,
-            None if tracked_range => host.blocks.len().saturating_sub(from_end + 1),
+            // The tables of the paste stand before it, and add blocks too.
+            None if tracked_range || own.is_some_and(|o| !o.tables.is_empty()) => {
+                host.blocks.len().saturating_sub(from_end + 1)
+            }
             None => land.0 + n,
         };
         let last = pasted.tail_len();
@@ -2273,6 +2283,40 @@ mod tests {
             (1, &serde_json::json!("Page"))
         );
         state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_pasted_table_is_saved_and_the_caret_lands_after_it() {
+        // Catches: cells copied in Excel missing from the saved file, the caret left inside or before the new table so that
+        // the next key goes to the wrong place, or more than one undo step for the paste.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let saved = state.save_bytes(&bytes).unwrap();
+        let id0 = block_id_at(&state, 0);
+        let before = para_texts(&state);
+        let t0 = before[0].chars().count();
+        let had = state.edit.as_ref().unwrap().session.host.blocks.len();
+        let cell =
+            |t: &str| serde_json::json!([{ "runs": [{ "text": t, "look": { "bold": true } }] }]);
+        let rich = serde_json::json!({ "lines": [{ "table": { "rows": [[cell("Q1"), cell("Q2")], [cell("1"), cell("2")]] } }] });
+        state
+            .paste_text(Some(((&id0, 4, t0), (&id0, 4, t0))), "Q1\tQ2", Some(&rich))
+            .unwrap();
+        assert_eq!(done_len(&state), 1);
+        let blocks = state.edit.as_ref().unwrap().session.host.blocks.clone();
+        assert_eq!(
+            (&blocks[1]["type"], blocks.len()),
+            (&serde_json::json!("table"), had + 2)
+        );
+        assert_eq!(caret_bid(&mut state), block_id_at(&state, 2));
+        assert_eq!(state.caret_json().unwrap()[1], 0);
+        state.refresh_view(&bytes).unwrap();
+        let again = state.save_bytes(&bytes).unwrap();
+        let mut pkg = nitro_xml::opc::opc::Package::open(&again).expect("reopen");
+        let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+        assert!(xml.contains("<w:tbl>") && xml.contains("Q2"), "{xml}");
         state.dispatch_chrome("edit.undo").expect("undo");
         assert_eq!(state.save_bytes(&bytes).unwrap(), saved);
     }

@@ -196,6 +196,20 @@ try {
 	check(/<w:numPr>/.test(para('alpha')) && /<w:i[ /]/.test(para('alpha')), 'a list item from a web page is not one, or lost its italics');
 	check(/<w:hyperlink /.test(para('beta')), 'a link from a web page is not a link');
 	await shot('after-rich-paste.png');
+	// Cells copied in a spreadsheet come in as a table, and the caret goes on after it.
+	const tables = xml.split('<w:tbl>').length;
+	await page.evaluate(() => {
+		const as = (type, body) => new Blob([body], { type });
+		return navigator.clipboard.write([new ClipboardItem({ 'text/plain': as('text/plain', 'Region\tSales\nNorth\t42\n'), 'text/html': as('text/html', '<table><col width=90><col width=70><tr><th>Region</th><th>Sales</th></tr><tr><td>North</td><td align=right>42</td></tr></table>') })]);
+	});
+	await page.keyboard.press('End');
+	await page.keyboard.press('Control+v');
+	await page.keyboard.type('Z9');
+	await until(() => /Region/.test(document.querySelector('nitro-docx').shadowRoot.textContent || '') && /Z9/.test(document.querySelector('nitro-docx').shadowRoot.textContent || ''), null, 'the pasted cells and the text typed after them');
+	xml = await docXml();
+	check(xml.split('<w:tbl>').length === tables + 1, 'cells from a spreadsheet did not become a table');
+	const pasted = (xml.split('<w:tbl>').find((t) => t.includes('Region')) || '').split('</w:tbl>');
+	check(/North/.test(pasted[0]) && !/Z9/.test(pasted[0]) && /Z9/.test(pasted[1] || ''), 'the text typed after pasting cells is not right behind the table');
 } finally {
 	await browser.close();
 	server.close();

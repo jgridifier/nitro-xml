@@ -133,7 +133,7 @@ impl DocxState {
     }
 
     /// The text column's width where the caret is, in twips.
-    pub(super) fn column_width(&self) -> i64 {
+    pub(crate) fn column_width(&self) -> i64 {
         let Some((_, s)) = self.caret_section() else {
             return 9360;
         };

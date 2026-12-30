@@ -135,8 +135,46 @@ function lookOf(node, tag, look, heading) {
   return k;
 }
 
-/** Copied HTML as lines of runs, or null when it holds no text. `root` is the parsed body. */
-export function readHtml(root) {
+const PLAIN = { look: {}, paragraph: {}, list: null, href: null, pre: false, heading: false };
+const elements = (node, tag) => [...node.childNodes].filter((c) => c.nodeType === 1 && (!tag || tag.test(c.localName)));
+const holds = (node, tag) => elements(node).some((c) => c.localName === tag || holds(c, tag));
+const px = (node, i = 0) => {
+  const w = parseFloat((node.style && /px$/.test(node.style.width || "") && node.style.width) || node.getAttribute("width") || "");
+  return Number.isFinite(w) && !/%/.test(node.getAttribute("width") || "") ? Math.round(w * 15) : i;
+};
+
+/**
+ * A `<table>` as rows of cells, each the lines in it, with its column widths in twips; null for one that only lays a page
+ * out (one cell, or tables inside it), whose text is read as text. A merged cell keeps its place: the ones it covers are empty.
+ */
+function readTable(node, at) {
+  if (holds(node, "table")) return null;
+  const trs = elements(node, /^(tr|thead|tbody|tfoot)$/).flatMap((c) => (c.localName === "tr" ? [c] : elements(c, /^tr$/)));
+  const rows = trs.map(() => []);
+  let widths = elements(node, /^(col|colgroup)$/)
+    .flatMap((c) => (c.localName === "col" ? [c] : elements(c, /^col$/)))
+    .flatMap((c) => Array(Math.min(63, +c.getAttribute("span") || 1)).fill(px(c)));
+  trs.forEach((tr, r) => {
+    let c = 0;
+    const own = [];
+    for (const td of elements(tr, /^t[dh]$/)) {
+      while (rows[r][c]) c++;
+      const span = Math.min(63, +td.getAttribute("colspan") || 1);
+      const down = Math.min(trs.length - r, +td.getAttribute("rowspan") || 1);
+      for (let y = 0; y < down; y++) for (let x = 0; x < span; x++) rows[r + y][c + x] = [];
+      rows[r][c] = linesOf(td, { ...PLAIN, look: at.look, cell: true });
+      own.push(span === 1 ? px(td) : 0);
+      c += span;
+    }
+    if (!widths.length && own.length && own.every(Boolean)) widths = own;
+  });
+  const cols = Math.max(0, ...rows.map((r) => r.length));
+  if (rows.length * cols < 2) return null;
+  return { rows: rows.map((r) => Array.from({ length: cols }, (_, i) => r[i] || [])), widths: widths.length === cols && widths.every(Boolean) ? widths : undefined };
+}
+
+/** The lines of runs, and the tables between them, in `root`. */
+function linesOf(root, from) {
   const lines = [];
   let line = null;
   let space = true; // at the start of a line, or after a space: the next space collapses
@@ -191,8 +229,10 @@ export function readHtml(root) {
       if (line && node.previousElementSibling) add("\t", at);
       space = true;
     }
-    const block = BLOCK.test(tag);
+    const block = BLOCK.test(tag) || node === root;
     if (block) end();
+    const table = tag === "table" && !at.cell && readTable(node, at);
+    if (table) return void lines.push({ table });
     const h = /^h([1-6])$/.exec(tag) || /^heading ?([1-6])$/i.exec((node.className || "").toString().replace(/^MsoHeading/, "heading"));
     const to = { ...at, look: lookOf(node, tag, at.look, h || at.heading), heading: at.heading || !!h, pre: at.pre || tag === "pre" || /^pre/.test((node.style && node.style.whiteSpace) || "") };
     if (block) {
@@ -211,19 +251,20 @@ export function readHtml(root) {
     for (const c of node.childNodes) walk(c, to);
     if (block) end();
   };
-  walk(root, { look: {}, paragraph: {}, list: null, href: null, pre: false, heading: false });
+  walk(root, from);
   end();
-  if (!lines.length) return null;
-  // Whole paragraphs were copied when the source says so with a block; the paste then ends its last one as well.
-  return {
-    exact: false,
-    lines: lines.map((l) => ({
-      whole: true,
-      paragraph: l.paragraph,
-      list: l.list,
-      runs: l.runs.map((r) => ({ text: r.text, look: { ...r.look }, link: r.href ? { href: r.href } : undefined })),
-    })),
-  };
+  return lines.map((l) => l.table ? l : {
+    whole: true,
+    paragraph: l.paragraph,
+    list: l.list,
+    runs: l.runs.map((r) => ({ text: r.text, look: { ...r.look }, link: r.href ? { href: r.href } : undefined })),
+  });
+}
+
+/** Copied HTML as lines of runs and tables, or null when it holds neither. `root` is the parsed body. */
+export function readHtml(root) {
+  const lines = linesOf(root, PLAIN);
+  return lines.length ? { exact: false, lines } : null;
 }
 
 export const fromHtml = (html) => readHtml(new DOMParser().parseFromString(html, "text/html").body);

@@ -35,16 +35,31 @@ describe("Word clipboard", () => {
     assert.equal(r.exact, false);
   });
 
-  it("reads Word's, Google Docs' and a spreadsheet's HTML", () => {
-    // Catches: Word's painted list number pasted as text, the wrapper Google Docs puts round a copy (`<b>` that is not bold)
+  it("reads Word's and Google Docs' HTML", () => {
+    // Catches: Word's painted list number pasted as text, or the wrapper Google Docs puts round a copy (`<b>` that is not bold)
     // making everything bold, or the cells of a row run together.
     const word = readHtml(h("body", null, h("p", { class: "MsoListParagraph", style: "mso-list:l0 level2 lfo1" }, h("span", { style: "mso-list:Ignore" }, "1."), "item")));
     assert.deepEqual([texts(word), word.lines[0].list], [["item"], ["number", 1]]);
     const docs = readHtml(h("body", null, h("b", { style: "font-weight:normal" }, h("p", null, h("span", { style: "font-weight:700;color:#ff0000;font-size:14pt;background-color:rgb(255, 255, 255)" }, "x"), h("span", null, "y")))));
     assert.deepEqual(docs.lines[0].runs.map((x) => x.look), [{ bold: true, color: "#FF0000", fontSize: 14, highlight: undefined }, {}]);
-    const sheet = readHtml(h("body", null, h("table", null, h("tr", null, h("td", null, "a"), h("td", null, "b")), h("tr", null, h("td", null, "c"), h("td", null, "d")))));
-    assert.deepEqual(texts(sheet), ["a\tb", "c\td"]);
     assert.equal(readHtml(h("body", null, h("p", null, " "))), null);
+  });
+
+  it("reads the cells of a spreadsheet as a table, and a page laid out with one as text", () => {
+    // Catches: cells copied in Excel pasted as lines, a merged cell shifting the ones after it into the wrong column, numbers
+    // losing their right alignment, or a mail built from nested tables turning into tables.
+    const td = (attrs, ...kids) => h("td", attrs, ...kids);
+    const sheet = readHtml(h("body", null, h("table", null,
+      h("col", { width: "64" }), h("col", { width: "128" }), h("col", { width: "64" }),
+      h("tbody", null,
+        h("tr", null, td({ rowspan: "2" }, "a"), td({ colspan: "2" }, h("b", null, "b"))),
+        h("tr", null, td({ align: "right" }, "12"), td(null, "x", h("br"), "y"))))));
+    const { rows, widths } = sheet.lines[0].table;
+    assert.deepEqual(widths, [960, 1920, 960]);
+    assert.deepEqual(rows.map((r) => r.map((c) => c.map((l) => l.runs.map((x) => x.text).join("")).join("|"))), [["a", "b", ""], ["", "12", "x\ny"]]);
+    assert.deepEqual([rows[0][1][0].runs[0].look, rows[1][1][0].paragraph], [{ bold: true }, { align: "right" }]);
+    const mail = readHtml(h("body", null, h("table", null, h("tr", null, td(null, h("table", null, h("tr", null, td(null, "Hi"))))))));
+    assert.deepEqual(texts(mail), ["Hi"]);
   });
 
   it("reads CSS colours and sizes, and the nearest highlighter", () => {

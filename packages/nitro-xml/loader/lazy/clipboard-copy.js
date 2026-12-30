@@ -17,8 +17,8 @@ export async function copyText(el, text, html) {
   if (html && cb && cb.write && typeof ClipboardItem !== "undefined") {
     const as = (type) => (body) => new Blob([body], { type });
     // The item is made at once and filled in later: a browser takes a write only while the key press is still fresh.
-    const rich = html.then((h) => (h ? as("text/html")(h) : Promise.reject(new Error("no HTML"))));
-    rich.catch(() => {}); // `write` below answers for it
+    const plain = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+    const rich = html.then((h) => as("text/html")(h || plain));
     try {
       await cb.write([new ClipboardItem({ "text/plain": Promise.resolve(as("text/plain")(text)), "text/html": rich })]);
       return true;

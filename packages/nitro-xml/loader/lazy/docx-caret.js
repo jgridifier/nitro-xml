@@ -1136,8 +1136,7 @@ export function attach(el) {
         // The same text with its look, asked for before Cut takes it away: a paste here uses it as it is, other programs get HTML.
         const copy = { text, d: el._d, rich: editable() ? origAction("docx-copy", selArg()).then((r) => (r && r.rich) || null) : Promise.resolve(null) };
         el._nxWordCopy = copy;
-        const html = copy.rich.then(async (rich) => rich && (await import("./docx-clip.js")).toHtml(rich));
-        html.catch((e) => el._emitError(e));
+        const html = copy.rich.then(async (rich) => rich && (await import("./docx-clip.js")).toHtml(rich)).catch((e) => el._emitError(e));
         await copyOrCut(el, text, isCut && (async () => {
           const sa = selArg();
           const dr = sa && (await origAction("docx-sel-delete", sa));

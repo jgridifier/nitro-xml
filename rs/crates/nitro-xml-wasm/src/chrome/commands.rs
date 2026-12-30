@@ -37,6 +37,32 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("home.paste-formatting", "Paste Formatting", None, true),
     chrome_cmd!("home.paste-transpose", "Transpose", None, true),
     chrome_cmd!(
+        "home.paste-values-number",
+        "Paste Values and Number Formatting",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.paste-values-source",
+        "Paste Values and Source Formatting",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.paste-formulas-number",
+        "Paste Formulas and Number Formatting",
+        None,
+        true
+    ),
+    chrome_cmd!("home.paste-no-borders", "Paste with No Borders", None, true),
+    chrome_cmd!(
+        "home.paste-column-widths",
+        "Paste and Keep Source Column Widths",
+        None,
+        true
+    ),
+    chrome_cmd!("home.paste-link", "Paste Link", None, true),
+    chrome_cmd!(
         "home.paste-special",
         "Paste Special...",
         Some("Ctrl+Alt+V"),
@@ -550,6 +576,12 @@ mod tests {
             "home.paste-formulas",
             "home.paste-formatting",
             "home.paste-transpose",
+            "home.paste-values-number",
+            "home.paste-values-source",
+            "home.paste-formulas-number",
+            "home.paste-no-borders",
+            "home.paste-column-widths",
+            "home.paste-link",
             "home.paste-special",
             "home.cut",
             "home.copy",

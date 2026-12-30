@@ -261,6 +261,8 @@ export const MENU_TIPS = {
   xlsx: {
     // Paste
     "home.paste": "P", "home.paste-values": "V", "home.paste-formulas": "F", "home.paste-formatting": "R", "home.paste-transpose": "T",
+    "home.paste-formulas-number": "O", "home.paste-no-borders": "B", "home.paste-column-widths": "W", "home.paste-values-number": "A",
+    "home.paste-values-source": "E", "home.paste-link": "N", "home.paste-special": "S",
     // Borders
     "home.border-bottom": "O", "home.border-top": "P", "home.border-left": "L", "home.border-right": "R", "home.border-none": "N",
     "home.border-all": "A", "home.border-outside": "S", "home.border-thick-outside": "T", "home.border-bottom-double": "B",

@@ -16,7 +16,7 @@
  * candidate window opens next to the text being edited.
  */
 import { applyChromePatch } from "./chrome-patch.js";
-import { PASTE_MODES, pasteBlock } from "./xlsx-paste-modes.js";
+import { CLIP_OPTIONS, PASTE_MODES, TEXT_OPTIONS, needsFormulas, pasteBlock, specOf } from "./xlsx-paste-modes.js";
 
 const STYLE =
   ".nxp{position:absolute;z-index:6;margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;" +
@@ -397,15 +397,15 @@ export function attach(el) {
   /** Whether the copy carries the in-workbook snapshot (formats, merges, validations) that `pasteCells` writes. */
   const hasClip = (cells) => !!cells && Array.isArray(cells.styles);
   /**
-   * One undoable `pasteCells`: the in-workbook copy `clip` written at `row`, `col` (mode `all` or `formats`). `fill` is the
-   * selection's size: the engine fills it with copies of the block when it is a whole multiple of it (Excel's tiling).
+   * One undoable `pasteCells`: the in-workbook copy `clip` written at `row`, `col` as `spec` says (its mode, operation,
+   * skip blanks, transpose: xlsx-paste-modes.js). `fill` is the selection's size: the engine fills it with copies of the block when it is a whole multiple of it (Excel's tiling).
    */
-  const pasteClip = async (clip, mode, sheet, row, col, fill) => {
+  const pasteClip = async (clip, spec, sheet, row, col, fill) => {
     const d = el.document;
     if (!d || !d.applyEdit) return false;
     let last;
     try {
-      last = await d.applyEdit(JSON.stringify({ command: "pasteCells", sheet, row, col, mode, clip, fill }));
+      last = await d.applyEdit(JSON.stringify({ command: "pasteCells", sheet, row, col, ...spec, clip, fill }));
     } catch (e) {
       // A refused paste changed nothing; any failure of this command is the engine's answer, never swallowed.
       await refused(e, "Paste");
@@ -665,16 +665,12 @@ export function attach(el) {
   const refusal = (code, message) => Object.assign(new Error(message), { code });
   /**
    * One paste of `text` (the clipboard's text) at `row`, `col`: `all` (Excel's Paste: the copied cells with their formats,
-   * merges and validations when this workbook made the copy, else the text), `values`, `formulas`, `transpose` or `formats`.
+   * merges and validations when this workbook made the copy, else the text) or another of the Paste options, by its name or
+   * as the spec Paste Special put together (xlsx-paste-modes.js).
    * Resolves to what was written, or null when nothing was (a move of a cut, a refusal that was said).
    */
   /** Copies of an `h` by `w` block that fill a selection of `fill.rows` by `fill.cols`: as many as fit whole, else one (the engine's rule). */
   const tilesOf = (fill, h, w) => (fill && fill.rows % h === 0 && fill.cols % w === 0 ? { down: fill.rows / h, across: fill.cols / w } : { down: 1, across: 1 });
-  const tileGrid = (rows, t) => {
-    const out = [];
-    for (let i = 0; i < t.down; i++) for (const r of rows) out.push(Array.from({ length: t.across }, () => r).flat());
-    return out;
-  };
   const pasteInto = async (...args) => {
     // A paste of the copied cells is no reason to end their marks: the history position after it is the new one to compare with.
     const c = copied && args[1] === copied.text ? copied : null;
@@ -690,44 +686,42 @@ export function attach(el) {
   };
   const pasteNow = async (mode, text, sheet, row, col, fill) => {
     const ours = !!lastCells && text === lastCopy;
-    const clip = ours && hasClip(lastCells) && !lastCells.cut ? lastCells : null;
-    if (mode === "formats") {
-      if (!clip) throw refusal("paste_formatting_nothing_copied", "Copy cells in this workbook first, then use Paste Formatting.");
-      const t = tilesOf(fill, clip.rows.length, clip.rows[0].length);
-      if (!(await pasteClip(clip, "formats", sheet, row, col, fill))) return null;
-      return { sheet, row, col, h: clip.rows.length * t.down, w: clip.rows[0].length * t.across, text, ours, clipped: true, mode, fill, tiled: t.down * t.across > 1 };
+    const spec = specOf(mode);
+    const whole = ours && hasClip(lastCells) && !lastCells.cut ? lastCells : null;
+    // An array formula cannot be pasted cell by cell: a paste of formulas falls back to what was typed.
+    const clip = whole && whole.array && needsFormulas(spec.mode) ? null : whole;
+    if (mode === "all" && ours && pendingCut && pendingCut.text === text) {
+      // The clipboard still holds our own cut: the cells move.
+      await moveBlock(pendingCut, sheet, row, col);
+      return null; // Excel offers no Paste Options for it
+    }
+    if (clip) {
+      const [h, w] = [clip.rows.length, clip.rows[0].length];
+      const [down, across] = spec.transpose ? [w, h] : [h, w];
+      const t = tilesOf(fill, down, across);
+      if (!(await pasteClip(clip, spec, sheet, row, col, fill))) return null;
+      return { sheet, row, col, h: down * t.down, w: across * t.across, text, ours, clipped: true, mode, fill };
+    }
+    if (typeof mode !== "string" || !TEXT_OPTIONS.includes(mode)) {
+      const why = !ours ? "Copy cells in this workbook first, then use this Paste option." : lastCells.cut ? "Cut cells can only be moved with Paste. Copy them to use this Paste option." : whole ? "The copied cells hold an array formula: use Paste, Values, Formatting or Paste Link." : "Too many cells were copied for this Paste option. Copy fewer cells.";
+      throw refusal("paste_formatting_nothing_copied", why);
     }
     if (mode === "all") {
       // The clipboard still holds our own copy: paste its formulas (relative references shift with the move) instead of the displayed text.
-      if (ours && pendingCut && pendingCut.text === text) {
-        await moveBlock(pendingCut, sheet, row, col);
-        return null; // a move of the cut cells: Excel offers no Paste Options for it
-      }
-      let rows;
-      let t = { down: 1, across: 1 };
-      if (clip) {
-        t = tilesOf(fill, clip.rows.length, clip.rows[0].length);
-        if (!(await pasteClip(clip, "all", sheet, row, col, fill))) return null;
-        rows = tileGrid(clip.rows, t);
-      } else {
-        rows = ours ? lastCells.rows : parseTsv(text);
-        if (!(await writeBlock(sheet, row, col, rows, ours && !lastCells.cut ? lastCells : null, true))) return null;
-      }
-      return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode, fill, tiled: t.down * t.across > 1 };
+      const rows = ours ? lastCells.rows : parseTsv(text);
+      if (!(await writeBlock(sheet, row, col, rows, ours && !lastCells.cut ? lastCells : null, true))) return null;
+      return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: false, mode, fill };
     }
     // Values, Formulas, Transpose: one block write, never a move of a pending cut.
     const block = pasteBlock(mode, { text, copied: lastCells, copiedText: lastCopy, parse: parseTsv });
-    // Values of cells copied here fill a larger selection the same way the cells do (formulas and Transpose do not tile).
-    const t = mode === "values" && clip ? tilesOf(fill, block.rows.length, Math.max(1, ...block.rows.map((r) => r.length))) : { down: 1, across: 1 };
-    const rows = t.down * t.across > 1 ? tileGrid(block.rows, t) : block.rows;
+    const rows = block.rows;
     if (!(await writeBlock(sheet, row, col, rows, block.from && !block.from.cut ? block.from : null))) return null;
-    return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode, fill, tiled: t.down * t.across > 1 };
+    return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: false, mode, fill };
   };
   /**
-   * The options a paste can be re-done as: all five for cells copied here, the ones that make sense for text from
-   * elsewhere. A paste that filled a larger selection offers the ones that fill it too (Formulas and Transpose do not).
+   * The options a paste can be re-done as: all of them for cells copied here, the ones that make sense for text from elsewhere.
    */
-  const modesOf = (p) => (p.tiled ? ["all", "values", "formats"] : p.ours ? (hasClip(lastCells) ? ["all", "values", "formulas", "transpose", "formats"] : ["all", "values", "formulas", "transpose"]) : ["all", "transpose"]);
+  const modesOf = (p) => (!p.ours ? ["all", "transpose"] : !hasClip(lastCells) || lastCells.cut ? TEXT_OPTIONS : lastCells.array ? CLIP_OPTIONS.filter((m) => m === "all" || !needsFormulas(specOf(m).mode)) : CLIP_OPTIONS);
   const infoOf = (p) => ({ range: { r0: p.row, c0: p.col, r1: p.row + p.h - 1, c1: p.col + p.w - 1 }, mode: p.mode, modes: modesOf(p) });
   /** A paste was made: remember it for the Paste Options and show the button. */
   const afterPaste = async (paste) => {
@@ -747,7 +741,7 @@ export function attach(el) {
           const paste = lastPaste;
           if (!paste || (await editPos()) !== paste.ep) return void resolve(null);
           // What would be refused before anything changes is refused now (Transpose of formulas), so no undo is needed.
-          if (mode === "formulas" || mode === "values" || mode === "transpose") pasteBlock(mode, { text: paste.text, copied: lastCells, copiedText: lastCopy, parse: parseTsv });
+          if (!paste.clipped && (mode === "formulas" || mode === "values" || mode === "transpose")) pasteBlock(mode, { text: paste.text, copied: lastCells, copiedText: lastCopy, parse: parseTsv });
           await el.shellAction("cmd", "edit.undo");
           let next = null;
           let refusedBy = null;
@@ -792,11 +786,12 @@ export function attach(el) {
           paste = await pasteInto(mode || "all", text, sheet, rg.r0, rg.c0, fill);
         } catch (err) {
           // A refusal is an answer: nothing was written.
-          if (err && err.code === "paste_formatting_nothing_copied") return void (await refused(err, "Paste Formatting"));
+          if (err && err.code === "paste_formatting_nothing_copied") return void (await refused(err, "Paste Special"));
           if (err && /^paste_/.test(err.code || "")) return void pasteFail(err);
           throw err;
         }
-        if (paste) await afterPaste(paste);
+        // What the Paste Special dialog put together is none of the button's options.
+        if (paste && typeof paste.mode === "string") await afterPaste(paste);
       });
     }
     const job = isXlsx ? () => pasteCellEdit(text) : isDocx ? () => (el._nxInTurn ? el._nxInTurn(() => pasteDocx(text, mode, html)) : pasteDocx(text, mode, html)) : () => pastePptx(text);
@@ -865,6 +860,17 @@ export function attach(el) {
     el._tick();
   };
   el._nxpPaste = pasteText;
+  /** A Paste command (ribbon, menu, key): the browser clipboard's text, or the last copy where the browser keeps it to itself. */
+  const pasteCommand = async (mode) => {
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch (err) {
+      // Denied or unsupported: the last in-app copy still pastes; with none, say so instead of pasting nothing.
+      if (!lastCopy) return void (await import("./clipboard-denied.js")).report(el, err, "paste");
+    }
+    await pasteText(text || lastCopy, mode);
+  };
   if (isXlsx) {
     // Drag-move (xlsx-drag-move.js): the same engine writes a cut-paste and a paste make, one undo step each.
     el._nxClip = {
@@ -875,12 +881,16 @@ export function attach(el) {
         el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
         const r = await el._d.shellAction("copy", "");
         const clip = r && r.cells;
-        if (!hasClip(clip)) {
+        if (!hasClip(clip) || clip.array) {
           await refused(refusal("drag_copy_unsupported", "These cells cannot be copied by dragging yet (an array formula is in them, or there are too many). Use Copy and Paste."), "Copy");
           return false;
         }
-        return pasteClip(clip, "all", clip.sheet, row, col);
+        return pasteClip(clip, specOf("all"), clip.sheet, row, col);
       },
+      /** What Paste Special can offer: `cells` (everything), `array` (no formulas) or `text`. */
+      kind: () => (!hasClip(lastCells) || lastCells.cut ? "text" : lastCells.array ? "array" : "cells"),
+      /** The Paste Special dialog's OK: one paste as `spec` says. */
+      pasteSpecial: (spec) => pasteCommand(spec),
     };
   }
   if (isXlsx) {
@@ -894,16 +904,7 @@ export function attach(el) {
       // Paste Formatting (Home > Paste, and Ctrl+Shift+V while the copied cells are the newest copy): formats only, one undo step.
       // Ctrl+Shift+V after Copy Formatting (Format Painter) still paints what the painter holds.
       const pasteFormats = arg === "home.paste-formatting" || (arg === "home.format-paste" && !painterNewer && hasClip(lastCells));
-      if (op === "cmd" && (arg === "home.paste" || PASTE_MODES[arg] || pasteFormats)) {
-        let text = "";
-        try {
-          text = await navigator.clipboard.readText();
-        } catch (err) {
-          // Denied or unsupported: the last in-app copy still pastes; with none, say so instead of pasting nothing.
-          if (!lastCopy) return void (await import("./clipboard-denied.js")).report(el, err, "paste");
-        }
-        return void (await pasteText(text || lastCopy, pasteFormats ? "formats" : PASTE_MODES[arg]));
-      }
+      if (op === "cmd" && (arg === "home.paste" || PASTE_MODES[arg] || pasteFormats)) return void (await pasteCommand(pasteFormats ? "formats" : PASTE_MODES[arg]));
       let r;
       try {
         r = await shell(op, arg);

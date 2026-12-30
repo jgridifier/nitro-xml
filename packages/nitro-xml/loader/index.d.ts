@@ -978,6 +978,8 @@ export type NitroTheme = import("../theme/index.js").NitroTheme;
  */
 export type NitroCommandId =
   | "home.paste" | "home.paste-values" | "home.paste-formulas" | "home.paste-formatting"
+  | "home.paste-values-number" | "home.paste-values-source" | "home.paste-formulas-number"
+  | "home.paste-no-borders" | "home.paste-column-widths" | "home.paste-link"
   | "home.paste-transpose" | "home.paste-special" | "home.cut" | "home.copy"
   | "home.format-painter" | "home.format-copy" | "home.format-paste" | "home.font-name" | "home.font-size" | "home.grow-font"
   | "home.shrink-font" | "home.bold" | "home.italic" | "home.underline"

@@ -1747,6 +1747,15 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 args.get("fillGradient").and_then(|v| v.as_str()),
             )
             .map_err(map_err)?;
+            if let Some(t) = args.get("lineTransparency").and_then(|v| v.as_u64()) {
+                h.set_line_transparency(
+                    slide,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                    t.min(255) as u8,
+                )
+                .map_err(map_err)?;
+            }
             Ok(change(h, slide, ChangeKind::Format, "setShapeEffects"))
         }),
     );

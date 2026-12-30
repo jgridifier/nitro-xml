@@ -96,6 +96,105 @@ pub fn shadow_preset(name: &str) -> Option<&'static ShadowPreset> {
     SHADOW_PRESETS.iter().find(|p| p.name == name)
 }
 
+/// A shadow as it is written: a preset's numbers, or the ones typed in the Format Shape pane. The model keeps it as one
+/// string: the preset's name, or [`ShadowSpec::encode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShadowSpec {
+    pub outer: bool,
+    /// EMU.
+    pub blur: i64,
+    pub dist: i64,
+    /// 60000ths of a degree, clockwise from the right.
+    pub dir: i64,
+    pub algn: &'static str,
+    /// 1000ths of a percent of the shape (outer only).
+    pub size: i64,
+    /// Opacity, 1000ths of a percent.
+    pub alpha: i64,
+    /// The `edit::color` encoding; `None` is the presets' black.
+    pub color: Option<String>,
+}
+
+const CUSTOM_SHADOW: &str = "custom:";
+
+impl From<&ShadowPreset> for ShadowSpec {
+    fn from(p: &ShadowPreset) -> Self {
+        Self {
+            outer: p.outer,
+            blur: p.blur,
+            dist: p.dist,
+            dir: p.dir,
+            algn: p.algn,
+            size: p.size,
+            alpha: p.alpha,
+            color: None,
+        }
+    }
+}
+
+impl ShadowSpec {
+    /// The corner the shadow grows from, by its direction, as the presets have it.
+    pub fn align_of(outer: bool, dist: i64, dir: i64) -> &'static str {
+        if !outer || dist == 0 {
+            return "ctr";
+        }
+        const ALIGN: [&str; 8] = ["l", "tl", "t", "tr", "r", "br", "b", "bl"];
+        let eighth = (dir.rem_euclid(21_600_000) + 1_350_000) / 2_700_000;
+        ALIGN[(eighth % 8) as usize]
+    }
+
+    /// The model's string for these numbers.
+    pub fn encode(&self) -> String {
+        format!(
+            "{CUSTOM_SHADOW}{};{};{};{};{};{};{}",
+            if self.outer { "outer" } else { "inner" },
+            self.blur,
+            self.dist,
+            self.dir,
+            self.size,
+            self.alpha,
+            self.color.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        // The colour is last: a theme colour's own string holds `;`.
+        let mut parts = text.splitn(7, ';');
+        let outer = match parts.next()? {
+            "outer" => true,
+            "inner" => false,
+            _ => return None,
+        };
+        let mut number = || parts.next()?.parse::<i64>().ok();
+        let (blur, dist, dir, size, alpha) =
+            (number()?, number()?, number()?, number()?, number()?);
+        let ok = blur >= 0
+            && dist >= 0
+            && (0..21_600_000).contains(&dir)
+            && size >= 0
+            && (0..=100_000).contains(&alpha);
+        let color = parts.next()?;
+        ok.then(|| Self {
+            outer,
+            blur,
+            dist,
+            dir,
+            algn: Self::align_of(outer, dist, dir),
+            size,
+            alpha,
+            color: (!color.is_empty()).then(|| color.to_owned()),
+        })
+    }
+}
+
+/// The shadow a model string names: a preset or typed numbers. `None` for `none` and anything unknown.
+pub fn shadow_spec(name: &str) -> Option<ShadowSpec> {
+    match name.strip_prefix(CUSTOM_SHADOW) {
+        Some(rest) => ShadowSpec::decode(rest),
+        None => shadow_preset(name).map(ShadowSpec::from),
+    }
+}
+
 /// One Shape Fill > Gradient preset: a light or dark variation of the shape's fill colour, linear at `angle`
 /// (60000ths of a degree) or, with `angle` `None`, from the centre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,4 +357,42 @@ pub const WORDART_STYLES: &[WordArtStyle] = &[
 /// A WordArt style by name.
 pub fn wordart_style(name: &str) -> Option<&'static WordArtStyle> {
     WORDART_STYLES.iter().find(|s| s.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_typed_shadow_numbers_not_surviving_the_models_string() {
+        // Catches: a shadow typed in the Format Shape pane read back with a number in another's place, or its theme
+        // colour cut at the `;` inside it.
+        let spec = ShadowSpec {
+            outer: true,
+            blur: 76_200,
+            dist: 50_800,
+            dir: 13_500_000,
+            algn: "br",
+            size: 105_000,
+            alpha: 65_000,
+            color: Some("scheme:accent2;lumMod=75000".to_owned()),
+        };
+        assert_eq!(shadow_spec(&spec.encode()), Some(spec));
+        for p in SHADOW_PRESETS {
+            assert_eq!(
+                ShadowSpec::align_of(p.outer, p.dist, p.dir),
+                p.algn,
+                "{}",
+                p.name
+            );
+        }
+        for bad in [
+            "custom:",
+            "custom:outer;1;2",
+            "custom:outer;-1;0;0;0;0;",
+            "nope",
+        ] {
+            assert_eq!(shadow_spec(bad), None, "{bad}");
+        }
+    }
 }

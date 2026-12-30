@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- PowerPoint: a Format Shape pane (Shape Format or Picture Format > Format Pane, and Format Shape on the right-click menu) sets the exact size and position of the selected shapes, from the slide's corner or its center, with rotation, fill, line, shadow, text box, picture and alt text settings. Lengths take in, cm, mm or pt, the arrow keys step a value, and each change is one undo step for all the selected shapes.
+- PowerPoint: AutoCorrect as you type: the first letter of a sentence, TWo INitial capitals, days, curly quotes, fractions, dashes, (c) and common slips, and `* ` or `1. ` starts a list. Ctrl+Z right after a correction takes it back and keeps what you typed. Review > AutoCorrect Options turns each one off, and `autocorrect="off"` on the element all of them.
+- PowerPoint: a list started in a text box has PowerPoint's space between the bullet and the text, one level in too; the bullet touched the text.
 - Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.
 - Word: Insert > Table uses Word's Table Grid style, so rows are one line tall.
 - Word: the space before a heading or any paragraph is drawn above it, not under it; between two paragraphs stands the larger of the two spaces, as in Word; and list items whose style says "don't add space" stay close together.

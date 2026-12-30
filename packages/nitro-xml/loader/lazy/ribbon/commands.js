@@ -112,7 +112,7 @@ const OUTLINE_WEIGHTS = [
   ["6", "6 pt"],
 ].map(([v, l]) => it(`home.shape-outline=weight:${v}`, "outline", l, `Weight ${l}`, { grp: "weight" }));
 /** Shape Outline > Dashes: the preset dashes the renderer draws. `dash` keeps the old Dashed Outline test id. */
-const OUTLINE_DASHES = [
+export const OUTLINE_DASHES = [
   ["solid", "Solid"],
   ["sysDot", "Dot"],
   ["sysDash", "Short Dash"],
@@ -152,7 +152,7 @@ const GRADIENT_DIRECTIONS = [
   ["up", "Linear Up"],
   ["diagonal-bottom-right", "Linear Diagonal - Bottom Right to Top Left"],
 ];
-const FILL_GRADIENTS = [
+export const FILL_GRADIENTS = [
   it("format.gradient=none", "fill", "No Gradient", "No Gradient: a solid fill of the gradient's colour", { grp: "gradient" }),
   ...["light", "dark"].flatMap((v) =>
     GRADIENT_DIRECTIONS.map(([d, l]) => it(`format.gradient=${v}-${d}`, "fill", `${v === "light" ? "Light" : "Dark"}: ${l}`, `Gradient, ${v} variation: ${l}`, { grp: "gradient" })),
@@ -1739,7 +1739,7 @@ const SHAPE_STYLES = SHAPE_STYLE_ROWS.flatMap(([row, rl, look]) =>
   ),
 );
 /** Shape Effects > Shadow (#1285): No Shadow, then PowerPoint's Outer and Inner presets. */
-const SHADOW_PRESETS = [
+export const SHADOW_PRESETS = [
   ["none", "No Shadow", ""],
   ...[
     ["bottom-right", "Bottom Right"],
@@ -1862,11 +1862,14 @@ const arrangeGroup = () => ({
 const sizeGroup = () => ({
   // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
   g: "Size",
+  big: [formatPaneButton()],
   rows: [
     [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height"), sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")],
     [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width"), it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
   ],
 });
+/** Shape Format and Picture Format > Size > Format Pane: every number of the selected shapes in one pane (lazy/pptx-format-pane.js). */
+const formatPaneButton = () => ({ i: "sizeHeight", l: "Format Pane", t: "Format Pane: exact size and position, fill, line, shadow and text box of the selected shapes", fp: 1, p: 1, tid: "format-pane" });
 const altText = () => ({ ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" });
 const PPTX_SHAPE_FORMAT = [
   {
@@ -1911,6 +1914,7 @@ const PPTX_PICTURE_FORMAT = [
  * selected shape, or to the slide; Delete removes the current thread, this slide's or the whole deck's.
  */
 const PPTX_REVIEW = [
+  { g: "Proofing", big: [{ i: "caps", l: "AutoCorrect Options", t: "AutoCorrect Options: capitals, curly quotes and automatic lists as you type", dlg: "autocorrect", tid: "autocorrect-options" }] },
   {
     g: "Comments",
     big: [

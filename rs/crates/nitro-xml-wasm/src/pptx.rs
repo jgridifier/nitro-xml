@@ -139,6 +139,9 @@ pub struct PptxState {
     pub(crate) cell_marks: Vec<crate::pptx_edit::CellMark>,
     /// The marks of undone cell edits, for Redo.
     pub(crate) cell_redo: Vec<crate::pptx_edit::CellMark>,
+    /// AutoCorrect as you type; `None` is off. The viewer turns it on (op `pptx-autocorrect`), so a host that drives the
+    /// engine by keys gets exactly the characters it sends.
+    pub(crate) autocorrect: Option<nitro_xml_pptx::autocorrect::Options>,
     /// A text edit just ran: the next `refresh_view` asks the shapes whose text changed to refit.
     pub(crate) text_edited: bool,
     /// Any edit ran: the next `refresh_view` asks the shapes that shrink their text to fit, where their look changed.
@@ -209,6 +212,7 @@ impl PptxState {
             typing: None,
             cell_marks: Vec::new(),
             cell_redo: Vec::new(),
+            autocorrect: None,
             text_edited: false,
             fit_edited: false,
             refit_marks: std::collections::BTreeMap::new(),

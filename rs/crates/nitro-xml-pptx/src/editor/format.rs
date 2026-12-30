@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Shape Format > Size: Height, Width, Lock Aspect Ratio and Rotation of every selected shape.
+//! Shape Format > Size: Height, Width, Lock Aspect Ratio and Rotation of every selected shape, and the Format Shape
+//! pane's Position.
 //!
 //! A typed length is read the way PowerPoint reads it (`2`, `2 in`, `3"`, `5 cm`, `72 pt`: a bare number is inches).
 //! Every command here acts on all selected shapes that can be sized, as ONE undo step; a value that cannot be
@@ -20,12 +21,15 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     "format.width-step",
     "format.rotation",
     "format.lock-aspect",
+    "format.position",
 ];
 
 /// Slide pixels (CSS, 96 dpi) per inch.
 pub const PX_PER_INCH: f64 = 96.0;
 /// Largest height or width PowerPoint's size boxes take, in inches.
 pub const MAX_SIZE_IN: f64 = 56.0;
+/// How far from the slide's corner a shape can be put, in inches either way.
+pub const MAX_POSITION_IN: f64 = 169.0;
 const MAX_SIZE_PX: f64 = MAX_SIZE_IN * PX_PER_INCH;
 /// One EMU in slide pixels: nothing smaller can be written to `a:ext`.
 const MIN_SIZE_PX: f64 = 1.0 / 9525.0;
@@ -48,6 +52,33 @@ pub fn parse_length_px(id: &str, text: &str) -> Result<f64, EditError> {
             format!("`{t}` is not a size: it must be more than 0 and at most {MAX_SIZE_IN} in."),
         ));
     }
+    check_size(id, length_px(id, t)?)
+}
+
+/// A typed position in slide pixels: like a size, but it can be 0 or negative (off the slide's left or top edge).
+pub fn parse_position_px(id: &str, text: &str) -> Result<f64, EditError> {
+    let t = text.trim();
+    // Word processors and phones type a real minus sign.
+    let (sign, body) = match t.strip_prefix(['-', '\u{2212}']) {
+        Some(rest) => (-1.0, rest.trim_start()),
+        None => (1.0, t),
+    };
+    let px = sign * length_px(id, body)?;
+    if !px.is_finite() || px.abs() > MAX_POSITION_IN * PX_PER_INCH {
+        return Err(position_refusal(
+            id,
+            format!("a position is at most {MAX_POSITION_IN} in from the slide's corner."),
+        ));
+    }
+    Ok(px)
+}
+
+fn position_refusal(id: &str, why: impl std::fmt::Display) -> EditError {
+    EditError::refused("position_invalid", format!("{id}: {why}"))
+}
+
+/// An unsigned number and its unit as slide pixels.
+fn length_px(id: &str, t: &str) -> Result<f64, EditError> {
     let digits = t
         .char_indices()
         .find(|(_, c)| !(c.is_ascii_digit() || *c == '.'))
@@ -59,7 +90,9 @@ pub fn parse_length_px(id: &str, text: &str) -> Result<f64, EditError> {
     let value: f64 = number.parse().map_err(|_| {
         size_refusal(
             id,
-            format!("`{t}` is not a size: type a number, optionally with a unit (in, cm, mm, pt)."),
+            format!(
+                "`{t}` is not a length: type a number, optionally with a unit (in, cm, mm, pt)."
+            ),
         )
     })?;
     let per_unit = match unit.trim().to_lowercase().as_str() {
@@ -76,7 +109,7 @@ pub fn parse_length_px(id: &str, text: &str) -> Result<f64, EditError> {
             ))
         }
     };
-    check_size(id, value * per_unit)
+    Ok(value * per_unit)
 }
 
 /// `px` as a size a shape can take: more than 0 and at most 56 in.
@@ -293,6 +326,9 @@ pub fn dispatch_format(
     session: &mut EditSession<PptxHost, EditHistory>,
 ) -> Result<(), EditError> {
     let slide = selection.slide_index;
+    if id == "format.position" {
+        return dispatch_position(id, args, selection, session);
+    }
     let els = targets(session, slide, &selection.element_ids);
     if els.is_empty() {
         return Err(EditError::refused(
@@ -384,6 +420,85 @@ pub fn dispatch_format(
             })
         }
     }
+    apply_patches(id, slide, &patches, session)
+}
+
+/// `format.position` (the Format Shape pane): `x` and / or `y` as typed, measured from the slide's top left corner or,
+/// with `from: "center"`, from its centre; or `dx` / `dy`, a step in inches. Every selected shape gets the position
+/// (tables too: they have one), measured to the top left corner of its unturned frame, as PowerPoint does.
+fn dispatch_position(
+    id: &str,
+    args: &Value,
+    selection: &SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let slide = selection.slide_index;
+    let centre = match args.get("from").and_then(Value::as_str) {
+        None | Some("corner") => (0.0, 0.0),
+        Some("center" | "centre") => Some(session.host.slide_px)
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .map(|(w, h)| (w / 2.0, h / 2.0))
+            .ok_or_else(|| position_refusal(id, "the slide has no size to measure from."))?,
+        Some(other) => {
+            return Err(position_refusal(
+                id,
+                format!("`from` is corner or center, not {other}."),
+            ))
+        }
+    };
+    let typed = |key: &str| -> Result<Option<f64>, EditError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) => parse_position_px(id, t).map(Some),
+            Some(Value::Number(n)) => parse_position_px(id, &n.to_string()).map(Some),
+            Some(_) => Err(position_refusal(id, format!("`{key}` must be a length."))),
+        }
+    };
+    let (x, y) = (typed("x")?, typed("y")?);
+    let (dx, dy) = (typed("dx")?, typed("dy")?);
+    if [x, y, dx, dy].iter().all(Option::is_none) {
+        return Err(position_refusal(
+            id,
+            "give `x` or `y` (or a step, `dx` or `dy`).",
+        ));
+    }
+    let limit = MAX_POSITION_IN * PX_PER_INCH;
+    let place = |now: f64, to: Option<f64>, by: Option<f64>, origin: f64| {
+        let next = to.map_or(now, |v| v + origin) + by.unwrap_or(0.0);
+        next.clamp(-limit, limit)
+    };
+    let patches: Vec<(String, GeometryPatch)> = session
+        .host
+        .slide(slide)
+        .map_err(|message| EditError::Other { message })?
+        .elements
+        .iter()
+        .filter(|e| selection.element_ids.contains(&e.id))
+        .filter_map(|e| {
+            let (nx, ny) = (place(e.x, x, dx, centre.0), place(e.y, y, dy, centre.1));
+            let moved = (nx - e.x).abs() >= SAME_PX || (ny - e.y).abs() >= SAME_PX;
+            moved.then(|| {
+                (
+                    e.id.clone(),
+                    GeometryPatch {
+                        x: Some(nx),
+                        y: Some(ny),
+                        ..GeometryPatch::default()
+                    },
+                )
+            })
+        })
+        .collect();
+    apply_patches(id, slide, &patches, session)
+}
+
+/// Every patch as one undo step; none is no step.
+fn apply_patches(
+    id: &str,
+    slide: u32,
+    patches: &[(String, GeometryPatch)],
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
     if patches.is_empty() {
         return Ok(());
     }
@@ -393,7 +508,7 @@ pub fn dispatch_format(
             ChangeKind::Structure,
             vec![EditScope::Workbook],
             |host| {
-                for (target, patch) in &patches {
+                for (target, patch) in patches {
                     host.patch_geometry(slide, Some(target), None, *patch)
                         .map_err(|message| EditError::Other { message })?;
                 }

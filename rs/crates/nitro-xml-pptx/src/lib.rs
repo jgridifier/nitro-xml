@@ -5,6 +5,7 @@
 //! Ported modules carry Apache-2.0 headers; see `PROVENANCE.md`.
 
 mod auto_number;
+pub mod autocorrect;
 mod east_asian_breaks;
 pub mod edit;
 pub mod editor;

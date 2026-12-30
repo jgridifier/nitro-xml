@@ -72,6 +72,7 @@ export const ICONS = {
   slideShowCurrent: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M9 7.5v5l4-2.5zM15.5 7.5v5"/><path d="M12 16v4M8 20h8"/>',
   borderAll: '<path d="M5 5h14v14H5z"/><path class="a" d="M12 5v14M5 12h14"/>',
   borderNone: '<path d="M5 5h14v14H5z" stroke-dasharray="1.5 2.5"/>',
+  borderInside: '<path class="a" d="M12 5v14M5 12h14"/><path d="M5 5h14v14H5z" stroke-dasharray="1.5 2.5"/>',
   borderOutside: '<path class="a" d="M5 5h14v14H5z"/><path d="M12 8v8M8 12h8" stroke-dasharray="1.5 2"/>',
   borderThick: '<path class="a" d="M4 4h16v16H4z"/><path d="M7.5 7.5h9v9h-9z"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',

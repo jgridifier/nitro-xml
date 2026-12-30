@@ -3,6 +3,13 @@
 
 ## Unreleased
 
+- Word: every Home button works on the selected text and keeps it selected. Effects, borders, shading, spacing, indents and lists used to change the caret's paragraph and drop the selection. With nothing selected, a character button takes the word at the caret or waits for the text you type next, as in Word.
+- Word: Font Color, Text Highlight Color and Shading have palettes with the document's theme colors. A theme color is saved as one, so it follows the theme.
+- Word: Home has Format Painter, Clear All Formatting, Change Case, seven kinds of underline, bullet and number styles, a line spacing menu with a Paragraph dialog, No / All / Outside / Inside Borders, and a menu of every quick style. Ctrl+Alt+1, 2 and 3 set headings, Ctrl+Shift+C and Ctrl+Shift+V copy a format, Ctrl+Space clears it, Ctrl+Shift+> and Ctrl+Shift+< size the text.
+- Word: the ribbon shows the font, size, color, style, alignment and list of the text at the caret inside table cells too, and what a style gives counts (a bold heading lights Bold).
+- Word: Layout has menus for margins, orientation, paper size and columns that show what the page has now. They change the caret's section only.
+- Word: borders added from the ribbon are half a point wide, as in Word; they were 1.5 points.
+- Word: a number list started away from another list starts at 1.
 - Word: Find and Replace. Ctrl+H or Home > Replace opens it; it covers the text and the tables, keeps the look of the words it replaces, is one undo step, and marks the change when Track Changes is on. 1,600 replacements in a 300-page contract take a fraction of a second (#1457).
 - Word: Enter, joining paragraphs, undo, typing beside a picture, and typing in a paragraph you just commented no longer redraw the whole document. Enter in a 300-page contract went from about 450 ms to 20 ms (#1456).
 - Word: paragraphs with bookmarks, links or footnote marks type as fast as any other, also in very large files (#1456, #1459).

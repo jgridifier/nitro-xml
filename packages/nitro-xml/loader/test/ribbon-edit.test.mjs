@@ -11,6 +11,14 @@ const enginePath = fileURLToPath(new URL("../../../../rs/crates/nitro-xml-xlsx/s
 // Fill / font colour apply the last-used colour in the wasm xlsx dispatcher, not in the shared command map.
 const wasmPath = fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/xlsx_edit.rs", import.meta.url));
 const engine = readFileSync(enginePath, "utf8") + readFileSync(wasmPath, "utf8");
+/** What the Word strip offers: the ids listed in each ribbon tab's module. */
+const wordStrip = new Set([
+  "file.save", "edit.undo", "edit.redo",
+  ...["mod", "home", "insert", "layout", "table", "picture"].flatMap((name) => {
+    const src = readFileSync(new URL(`../../../../rs/crates/nitro-xml-wasm/src/docx_ribbon/${name}.rs`, import.meta.url), "utf8");
+    return [...src.matchAll(/^    \("([a-z0-9.-]+)", "/gm)].map((m) => m[1]);
+  }),
+]);
 const ids = (tabs) =>
   Object.values(tabs)
     .flat()
@@ -19,6 +27,9 @@ const ids = (tabs) =>
     // A list choice carries its value after `=` (`home.font-size=12`): the command is what comes before it.
     .map((x) => x.c && x.c.split("=")[0])
     .filter(Boolean);
+
+/** Every entry as the ribbon sends it, value included (`home.borders=top`). */
+const choices = (tabs) => Object.values(tabs).flat().flatMap((g) => [...g.big, ...g.rows.flat()]).flatMap((x) => [x, ...(x.m || [])]).map((x) => x.c).filter(Boolean);
 
 describe("Office ribbon manifests", () => {
   it("only binds editor commands the xlsx engine maps", () => {
@@ -315,186 +326,28 @@ describe("Office ribbon manifests", () => {
   });
 
   it("lists only Word commands that change the saved package", () => {
-    // Catches: Word advertising a slide command, or omitting the table insert that writes w:tbl.
+    // Catches: Word advertising a slide command, or a button for a command the engine does not have (it stays hidden).
     const bound = [...ids(tabsFor("docx", "Page", true)), ...QAT.map((x) => x.c)];
-    const allowed = new Set([
-      "file.save",
-      "edit.undo",
-      "edit.redo",
-      "home.cut",
-      "home.copy",
-      "home.paste",
-      "home.bold",
-      "home.italic",
-      "home.underline",
-      "home.strikethrough",
-      "home.highlight",
-      "home.align-left",
-      "home.align-center",
-      "home.align-right",
-      "home.align-justify",
-      "home.numbering",
-      "home.style-normal",
-      "home.style-title",
-      "home.style-heading-1",
-      "home.style-heading-2",
-      "home.style-heading-3",
-      "insert.page-break",
-      "home.font-size",
-      "home.grow-font",
-      "home.shrink-font",
-      "home.font-color",
-      "home.font-name",
-      "home.indent",
-      "home.outdent",
-      "home.line-spacing",
-      "home.shading",
-      "home.border-bottom",
-      "home.border-top",
-      "home.border-left",
-      "home.border-right",
-      "home.border-double",
-      "home.border-dash",
-      "home.border-dot",
-      "home.landscape",
-      "home.narrow-margins",
-      "home.moderate-margins",
-      "home.wide-margins",
-      "home.page-a4",
-      "home.page-legal",
-      "home.page-break-before",
-      "review.view-all",
-      "review.view-simple",
-      "review.view-final",
-      "review.view-original",
-      "review.accept",
-      "review.reject",
-      "review.prev",
-      "review.next",
-      "review.accept-all",
-      "review.reject-all",
-      "home.space-before",
-      "home.space-after",
-      "home.hanging-indent",
-      "home.first-line",
-      "home.indent-right",
-      "home.outdent-right",
-      "home.double-underline",
-      "home.caps",
-      "home.small-caps",
-      "home.double-strike",
-      "home.hidden",
-      "home.expand-spacing",
-      "home.condense-spacing",
-      "home.scale-up",
-      "home.scale-down",
-      "home.subscript",
-      "home.superscript",
-      "home.bullets",
-      "insert.picture",
-      "insert.table",
-      "table.insert-row",
-      "table.delete-row",
-      "table.insert-column",
-      "table.delete-column",
-      "table.cell-text",
-      "table.delete",
-      // Table Layout tab (contextual): each is an engine command that rewrites w:tbl.
-      "tablelayout.row-above",
-      "tablelayout.row-below",
-      "tablelayout.col-left",
-      "tablelayout.col-right",
-      "tablelayout.delete-row",
-      "tablelayout.delete-column",
-      "tablelayout.delete-table",
-      // Insert > Equation (#1441): puts an Office Math run at the caret.
-      "insert.equation",
-    ]);
-    for (const id of bound) assert.ok(allowed.has(id), `unexpected docx command ${id}`);
-    assert.ok(bound.includes("insert.picture"));
-    assert.ok(bound.includes("insert.table"));
-    assert.ok(bound.includes("table.insert-row"));
-    assert.ok(bound.includes("table.cell-text"));
-    assert.ok(bound.includes("table.delete"));
-    assert.ok(bound.includes("home.font-color"));
-    assert.ok(bound.includes("home.cut"));
-    assert.ok(bound.includes("home.copy"));
-    assert.ok(bound.includes("home.paste"));
-    assert.ok(bound.includes("home.bold"));
-    assert.ok(bound.includes("home.align-justify"));
-    assert.ok(bound.includes("home.numbering"));
-    assert.ok(bound.includes("home.strikethrough"));
-    assert.ok(ids(tabsFor("pptx", "Slide", true)).includes("home.small-caps"));
-    assert.ok(bound.includes("home.highlight"));
-    assert.ok(bound.includes("home.bullets"));
-    assert.ok(bound.includes("home.indent"));
-    assert.ok(bound.includes("home.shading"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.shading"));
-    assert.ok(bound.includes("home.border-bottom"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.border-bottom"));
-    assert.ok(bound.includes("home.border-top"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.border-top"));
-    assert.ok(bound.includes("home.border-left"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.border-left"));
-    assert.ok(bound.includes("home.border-right"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.border-right"));
-    assert.ok(bound.includes("home.border-double"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.border-double"));
-    assert.ok(bound.includes("home.border-dash"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.border-dash"));
-    assert.ok(bound.includes("home.border-dot"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.border-dot"));
-    assert.ok(bound.includes("home.landscape"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.landscape"));
-    assert.ok(bound.includes("home.narrow-margins"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.narrow-margins"));
-    assert.ok(bound.includes("home.moderate-margins"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.moderate-margins"));
-    assert.ok(bound.includes("home.wide-margins"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.wide-margins"));
-    assert.ok(bound.includes("home.page-a4"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.page-a4"));
-    assert.ok(bound.includes("home.page-legal"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.page-legal"));
-    assert.ok(bound.includes("home.page-break-before"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.page-break-before"));
-    assert.ok(bound.includes("home.space-before"));
-    assert.ok(bound.includes("home.space-after"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.space-before"));
-    assert.ok(bound.includes("home.hanging-indent"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.hanging-indent"));
-    assert.ok(bound.includes("home.first-line"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.first-line"));
-    assert.ok(bound.includes("home.indent-right"));
-    assert.ok(bound.includes("home.outdent-right"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.indent-right"));
-    assert.ok(bound.includes("home.double-underline"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.double-underline"));
-    assert.ok(bound.includes("home.caps"));
-    assert.ok(ids(tabsFor("pptx", "Slide", true)).includes("home.caps"));
-    assert.ok(!bound.includes("home.shape-dash"));
-    assert.ok(ids(tabsFor("pptx", "Slide", true)).includes("home.shape-dash"));
-    assert.ok(bound.includes("home.small-caps"));
-    assert.ok(bound.includes("home.double-strike"));
-    assert.ok(ids(tabsFor("pptx", "Slide", true)).includes("home.double-strike"));
-    assert.ok(ids(tabsFor("pptx", "Slide", true)).includes("home.small-caps"));
-    assert.ok(bound.includes("home.hidden"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.hidden"));
-    assert.ok(bound.includes("home.expand-spacing"));
-    assert.ok(bound.includes("home.condense-spacing"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.expand-spacing"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.condense-spacing"));
-    assert.ok(bound.includes("home.scale-up"));
-    assert.ok(bound.includes("home.scale-down"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.scale-up"));
-    assert.ok(!ids(tabsFor("pptx", "Slide", true)).includes("home.scale-down"));
-    assert.ok(bound.includes("home.font-name"));
-    assert.ok(bound.includes("home.style-heading-1"));
-    assert.ok(bound.includes("insert.page-break"));
-    assert.ok(!bound.includes("insert.slide"));
-    assert.ok(!bound.includes("insert.text-box"));
-    assert.ok(!bound.includes("home.group"));
-    assert.ok(!bound.includes("home.ungroup"));
+    const offered = choices(tabsFor("docx", "Page", true));
+    for (const id of bound) assert.ok(wordStrip.has(id), `unexpected docx command ${id}`);
+    // Catches: a control everyday Word users reach for dropping out of the ribbon.
+    for (const id of [
+      "home.cut", "home.copy", "home.paste", "home.format-painter", "home.font-name", "home.bold", "home.strikethrough",
+      "home.underline=double", "home.font-color", "home.highlight", "home.clear-format", "home.change-case=upper",
+      "home.caps", "home.small-caps", "home.hidden", "home.double-strike", "home.expand-spacing", "home.scale-up",
+      "home.align-justify", "home.bullets", "home.numbering", "home.indent", "home.paragraph",
+      "home.line-spacing=1.5", "home.space-before", "home.space-after", "home.shading",
+      "home.borders=none", "home.borders=bottom", "home.borders=top", "home.borders=left", "home.borders=right",
+      "home.borders=all", "home.borders=outside", "home.borders=inside", "home.page-break-before",
+      "layout.margins=narrow", "layout.orientation=landscape", "layout.size=a4", "layout.columns=2",
+      "insert.picture", "insert.table", "insert.page-break",
+    ]) assert.ok(offered.includes(id), `Word lost ${id}`);
+    // Catches: a Word-only command offered in PowerPoint, or a slide command in Word.
+    const slide = choices(tabsFor("pptx", "Slide", true));
+    for (const id of ["home.shading", "home.borders=bottom", "home.page-break-before", "home.space-before", "home.hanging-indent",
+      "home.first-line", "home.hidden", "home.expand-spacing", "home.scale-up", "layout.margins=narrow"]) assert.ok(!slide.includes(id), id);
+    for (const id of ["insert.slide", "insert.text-box", "home.group", "home.ungroup", "home.shape-dash"]) assert.ok(!bound.includes(id), id);
+    for (const id of ["home.shape-dash", "home.caps", "home.small-caps", "home.double-strike"]) assert.ok(ids(tabsFor("pptx", "Slide", true)).includes(id), id);
   });
 
   it("Word ribbon groups match Office conventions: Font is char-only, Picture is own group, Layout tab holds page-setup, nav is on View", () => {
@@ -539,8 +392,8 @@ describe("Office ribbon manifests", () => {
     assert.ok(tabs.Layout, "Layout tab must exist for docx");
     const layoutCmds = tabCmds("Layout");
     for (const pg of [
-      "home.landscape", "home.narrow-margins", "home.moderate-margins", "home.wide-margins",
-      "home.page-a4", "home.page-legal", "home.page-break-before",
+      "layout.margins=normal", "layout.margins=narrow", "layout.margins=wide", "layout.orientation=landscape",
+      "layout.size=a4", "layout.size=legal", "layout.columns=2", "home.page-break-before",
     ]) {
       assert.ok(layoutCmds.has(pg), `Layout tab must contain ${pg}`);
     }
@@ -572,10 +425,10 @@ describe("Office ribbon manifests", () => {
     const wordFont = word.Home.find((g) => g.g === "Font");
     const wordPara = word.Home.find((g) => g.g === "Paragraph");
     const inMenu = (g, id) => [...g.big, ...g.rows.flat()].some((x) => (x.m || []).some((m) => m.c === id));
-    for (const id of ["home.double-underline", "home.double-strike", "home.caps", "home.small-caps", "home.hidden", "home.expand-spacing", "home.scale-up"]) {
+    for (const id of ["home.underline=double", "home.double-strike", "home.caps", "home.small-caps", "home.hidden", "home.expand-spacing", "home.scale-up"]) {
       assert.ok(inMenu(wordFont, id), `Word Font dropdown must contain ${id}`);
     }
-    for (const id of ["home.line-spacing", "home.space-before", "home.hanging-indent", "home.shading", "home.border-bottom"]) {
+    for (const id of ["home.line-spacing=1.5", "home.paragraph", "home.space-before", "home.borders=bottom", "home.bullets=check", "home.numbering=romanLcPeriod"]) {
       assert.ok(inMenu(wordPara, id), `Word Paragraph dropdown must contain ${id}`);
     }
     const xlsxFont = tabsFor("xlsx", "Sheet", true).Home.find((g) => g.g === "Font");
@@ -649,7 +502,7 @@ describe("Office ribbon manifests", () => {
       return [...body.matchAll(/id: "([^"]+)"/g)].map((m) => m[1]);
     };
     const pptx = new Set(strip("../../../../rs/crates/nitro-xml-wasm/src/pptx_edit.rs"));
-    const docx = new Set(strip("../../../../rs/crates/nitro-xml-wasm/src/docx_edit.rs"));
+    const docx = wordStrip;
     const manifestIds = (format) =>
       MANIFEST[format].groups.flatMap((g) => g.items || []).map((x) => x.c).filter(Boolean);
     const off = [];

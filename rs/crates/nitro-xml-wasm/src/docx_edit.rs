@@ -2,7 +2,6 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::{cell_paragraph, find_cell_paragraph, CellPath, DocxHost};
-use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have, step_font_range};
 use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{is_run_hidden_for_review, save_docx, DocxEditor};
 use serde_json::Value;
@@ -116,39 +115,8 @@ impl DocxState {
         if let Some(r) = self.dispatch_review(id) {
             return r;
         }
-        // Quick-style gallery (#928): `home.style-apply=<styleId>` carries the style as `{styleId}`.
-        if let Some(style_id) = id.strip_prefix("home.style-apply=") {
-            let args = serde_json::json!({ "styleId": style_id });
-            let edit = self
-                .edit
-                .as_mut()
-                .ok_or_else(|| "no edit session".to_string())?;
-            edit.dispatch_command("style-apply", &args)
-                .map_err(edit_err)?;
-            return Ok(OfficeEffect::Applied);
-        }
-        // The Font box and its list: `home.font-name=<name>` sets that font on the caret's run.
-        if let Some(name) = id.strip_prefix("home.font-name=") {
-            let name = font_name_arg(name)?;
-            let args = serde_json::json!({ "fontFamily": name });
-            let edit = self
-                .edit
-                .as_mut()
-                .ok_or_else(|| "no edit session".to_string())?;
-            edit.dispatch_command("font-name", &args)
-                .map_err(edit_err)?;
-            return Ok(OfficeEffect::Applied);
-        }
-        // The Font Size box and its list (#544).
-        if let Some(size) = id.strip_prefix("home.font-size=") {
-            let args = serde_json::json!({ "fontSize": font_size_arg(size)? });
-            let edit = self
-                .edit
-                .as_mut()
-                .ok_or_else(|| "no edit session".to_string())?;
-            edit.dispatch_command("font-size", &args)
-                .map_err(edit_err)?;
-            return Ok(OfficeEffect::Applied);
+        if let Some(r) = self.ribbon_command(id) {
+            return r;
         }
         if let Some(op) = id.strip_prefix("tablelayout.") {
             return self.table_layout_command(op);
@@ -597,13 +565,37 @@ impl DocxState {
                     && t.offset == off
                     && Some(t.done_len) == self.done_len()
             });
+        let held = self
+            .edit
+            .as_mut()
+            .filter(|_| kind == "ins")
+            .map(|e| e.take_held())
+            .unwrap_or_default();
         self.apply_edit_spec(&spec.to_string())?;
+        if let Some(edit) = self
+            .edit
+            .as_mut()
+            .filter(|_| !held.is_empty() && key != "Enter")
+        {
+            // A format chosen with nothing selected goes on the text typed there, in the same undo step.
+            edit.session
+                .batch("typing", |host: &mut DocxHost| {
+                    nitro_xml_docx::edit::home::format_typed(host, bi, off, off + key.len(), &held)
+                })
+                .map_err(edit_err)?;
+            edit.session.history.merge_last_into_previous();
+        }
         if continues {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
             }
         }
         self.set_caret(caret.0, caret.1);
+        if key == "Enter" {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.hold_formats(held);
+            }
+        }
         self.typing = (!kind.is_empty()).then(|| Typing {
             kind,
             block_id: self.block_id(caret.0),
@@ -1152,157 +1144,6 @@ impl DocxState {
         self.caret_json()
     }
 
-    /// Toggle bold/italic/underline/strike on exactly the selected characters as one undo step
-    /// (#523). Positions are `(block_id, shown_before, shown_total)`. Returns the caret JSON, or
-    /// None when `cmd` is not a character toggle or the range is empty.
-    pub fn format_range(
-        &mut self,
-        cmd: &str,
-        start: (&str, usize, usize),
-        end: (&str, usize, usize),
-    ) -> Option<serde_json::Value> {
-        let change = RangeChange::of(cmd)?;
-        let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
-        let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
-        let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
-            (bi1, off1, bi2, off2)
-        } else {
-            (bi2, off2, bi1, off1)
-        };
-        if bi_from == bi_to && off_from == off_to {
-            return None;
-        }
-        self.typing = None;
-        let edit = self.edit.as_mut()?;
-        if bi_from != bi_to && bi_to >= edit.session.host.blocks.len() {
-            return None; // a selection ending in a table cell: not modelled
-        }
-        edit.session
-            .batch(change.label(), |host: &mut DocxHost| {
-                // Slice of each paragraph inside the selection (non-paragraphs are skipped).
-                let mut slices = Vec::new();
-                let last = if bi_from == bi_to {
-                    bi_to
-                } else {
-                    bi_to.min(host.blocks.len().saturating_sub(1))
-                };
-                for bi in bi_from..=last {
-                    let Some(block) = host.block_at(bi) else {
-                        continue;
-                    };
-                    if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
-                        continue;
-                    }
-                    let len = paragraph_text(block).len();
-                    let a = if bi == bi_from { off_from.min(len) } else { 0 };
-                    let b = if bi == bi_to { off_to.min(len) } else { len };
-                    if a < b {
-                        slices.push((bi, a, b));
-                    }
-                }
-                let mut patch = serde_json::Map::new();
-                match &change {
-                    RangeChange::Font(name) => {
-                        patch.insert("fontFamily".into(), serde_json::json!(name));
-                    }
-                    RangeChange::Size(pt) => {
-                        patch.insert("fontSize".into(), serde_json::json!(pt));
-                    }
-                    RangeChange::Step(grow) => {
-                        for (bi, a, b) in slices {
-                            step_font_range(host, bi, a, b, *grow)?;
-                        }
-                        return Ok(());
-                    }
-                    RangeChange::Toggle(key) => {
-                        // Word: if the whole selection already has it, turn it off; otherwise on.
-                        let on = !slices
-                            .iter()
-                            .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
-                        patch.insert((*key).into(), serde_json::json!(on));
-                        if *key == "underline" {
-                            patch.insert("underlineStyle".into(), serde_json::json!(""));
-                        }
-                    }
-                }
-                for (bi, a, b) in slices {
-                    format_text_range(host, bi, a, b, &patch)?;
-                }
-                Ok(())
-            })
-            .ok()?;
-        // The runs were cut at the selection's edges: the font boxes show the run the caret is in now.
-        self.set_caret(bi2, off2);
-        self.caret_json()
-    }
-
-    /// Apply a paragraph style to every paragraph the selection touches, as one undo step (#928).
-    /// `cmd` is `home.style-apply=<styleId>` or one of the fixed `home.style-*` buttons. Returns the
-    /// caret JSON; `Ok(None)` when `cmd` is not a style command or the selection is not modelled;
-    /// `Err` for a style the document does not define.
-    pub fn style_range(
-        &mut self,
-        cmd: &str,
-        start: (&str, usize, usize),
-        end: (&str, usize, usize),
-    ) -> Result<Option<serde_json::Value>, String> {
-        let style_id = match cmd.strip_prefix("home.style-apply=") {
-            Some(id) => id,
-            None => match canonical_command(cmd) {
-                "style-normal" => "Normal",
-                "style-title" => "Title",
-                "style-heading-1" => "Heading1",
-                "style-heading-2" => "Heading2",
-                "style-heading-3" => "Heading3",
-                _ => return Ok(None),
-            },
-        };
-        let Some((bi1, _)) = self.view_to_block(start.0, start.1, start.2) else {
-            return Ok(None);
-        };
-        let Some((bi2, _)) = self.view_to_block(end.0, end.1, end.2) else {
-            return Ok(None);
-        };
-        let (bi_from, bi_to) = (bi1.min(bi2), bi1.max(bi2));
-        self.typing = None;
-        let Some(edit) = self.edit.as_mut() else {
-            return Ok(None);
-        };
-        if bi_from != bi_to && bi_to >= edit.session.host.blocks.len() {
-            return Ok(None); // a selection ending in a table cell: not modelled
-        }
-        // The gallery checks its own id; the fixed buttons predate the check and keep their behaviour.
-        if cmd.starts_with("home.style-apply=")
-            && !nitro_xml_docx::paragraph_style_defined(
-                edit.session.host.paragraph_styles.as_ref(),
-                style_id,
-            )
-        {
-            return Err(format!(
-                "paragraph style \"{style_id}\" is not defined in this document"
-            ));
-        }
-        let targets: Vec<usize> = (bi_from..=bi_to)
-            .filter(|&bi| {
-                edit.session.host.block_at(bi).is_some_and(|b| {
-                    b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-                        && b.get("style").and_then(|v| v.as_str()) != Some(style_id)
-                })
-            })
-            .collect();
-        if !targets.is_empty() {
-            edit.session
-                .batch(format!("style {style_id}"), |host: &mut DocxHost| {
-                    for &bi in &targets {
-                        nitro_xml_docx::edit::format::set_paragraph_style(host, bi, style_id)?;
-                    }
-                    Ok(())
-                })
-                .map_err(edit_err)?;
-        }
-        Ok(self.caret_json())
-    }
-
     /// Delete the selected range and insert `key`, atomically as a single undo step (#561).
     /// Returns the new caret JSON, or None on failure.
     pub fn delete_range_and_type(
@@ -1506,539 +1347,26 @@ impl DocxState {
             return String::new();
         };
         let pressed = edit.pressed_commands();
-        let strip = command_ribbon(
-            "Document",
-            &[
-                RibbonItem {
-                    id: "file.save",
-                    label: "Save",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "edit.undo",
-                    label: "Undo",
-                    enabled: edit.session.can_undo(),
-                },
-                RibbonItem {
-                    id: "edit.redo",
-                    label: "Redo",
-                    enabled: edit.session.can_redo(),
-                },
-                RibbonItem {
-                    id: "home.cut",
-                    label: "Cut",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.copy",
-                    label: "Copy",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.paste",
-                    label: "Paste",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bold",
-                    label: "Bold",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.italic",
-                    label: "Italic",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.underline",
-                    label: "Underline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.double-underline",
-                    label: "Double Underline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.caps",
-                    label: "All Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.small-caps",
-                    label: "Small Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.double-strike",
-                    label: "Double Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.hidden",
-                    label: "Hidden",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.expand-spacing",
-                    label: "Expand",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.condense-spacing",
-                    label: "Condense",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.scale-up",
-                    label: "Scale Up",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.scale-down",
-                    label: "Scale Down",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.strikethrough",
-                    label: "Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.highlight",
-                    label: "Highlight",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.subscript",
-                    label: "Subscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.superscript",
-                    label: "Superscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-name",
-                    label: "Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.indent",
-                    label: "Increase Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.outdent",
-                    label: "Decrease Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.indent-right",
-                    label: "Increase Right Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.outdent-right",
-                    label: "Decrease Right Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.line-spacing",
-                    label: "Line Spacing",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shading",
-                    label: "Shade",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-bottom",
-                    label: "Bottom Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-top",
-                    label: "Top Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-left",
-                    label: "Left Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-right",
-                    label: "Right Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-double",
-                    label: "Double Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-dash",
-                    label: "Dashed Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-dot",
-                    label: "Dotted Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.landscape",
-                    label: "Landscape",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.narrow-margins",
-                    label: "Narrow Margins",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.moderate-margins",
-                    label: "Moderate Margins",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.wide-margins",
-                    label: "Wide Margins",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.page-a4",
-                    label: "A4",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.page-legal",
-                    label: "Legal",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-all",
-                    label: "All Markup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-simple",
-                    label: "Simple Markup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-final",
-                    label: "No Markup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-original",
-                    label: "Original",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.accept",
-                    label: "Accept",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.reject",
-                    label: "Reject",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.prev",
-                    label: "Previous Change",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.next",
-                    label: "Next Change",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.accept-all",
-                    label: "Accept All",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.reject-all",
-                    label: "Reject All",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.page-break-before",
-                    label: "Page Break Before",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.space-before",
-                    label: "Space Before",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.space-after",
-                    label: "Space After",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.hanging-indent",
-                    label: "Hanging",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.first-line",
-                    label: "First Line",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bullets",
-                    label: "Bullets",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-left",
-                    label: "Align Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-center",
-                    label: "Center",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-right",
-                    label: "Align Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-justify",
-                    label: "Justify",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.numbering",
-                    label: "Numbering",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-normal",
-                    label: "Normal",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-title",
-                    label: "Title",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-heading-1",
-                    label: "Heading 1",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-heading-2",
-                    label: "Heading 2",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-heading-3",
-                    label: "Heading 3",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-size",
-                    label: "Font Size",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.grow-font",
-                    label: "Grow Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shrink-font",
-                    label: "Shrink Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-color",
-                    label: "Font Color",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-row",
-                    label: "Insert Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-row",
-                    label: "Delete Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-column",
-                    label: "Insert Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-column",
-                    label: "Delete Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.cell-text",
-                    label: "Cell Text",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.table",
-                    label: "Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.picture",
-                    label: "Picture",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.equation",
-                    label: "Equation",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.page-break",
-                    label: "Page Break",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete",
-                    label: "Delete Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.row-above",
-                    label: "Insert Above",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.row-below",
-                    label: "Insert Below",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.col-left",
-                    label: "Insert Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.col-right",
-                    label: "Insert Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-row",
-                    label: "Delete Rows",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-column",
-                    label: "Delete Columns",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-table",
-                    label: "Delete Table",
-                    enabled: true,
-                },
-            ],
-            &pressed,
-        );
+        let item = |id, label, enabled| RibbonItem { id, label, enabled };
+        let mut items = vec![
+            item("file.save", "Save", true),
+            item("edit.undo", "Undo", edit.session.can_undo()),
+            item("edit.redo", "Redo", edit.session.can_redo()),
+        ];
+        items.extend(crate::docx_ribbon::items().map(|(id, label)| item(id, label, true)));
+        let strip = command_ribbon("Document", &items, &pressed);
         // The caret paragraph's style rides the same chrome refresh as the toggles above; the
         // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
         // The Font box shows the caret run's font from here (`data-pfont`, as PowerPoint and Excel do).
         let (font, pt) = edit.caret_font();
         format!(
-            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"></span>",
+            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"></span>{}",
             esc(&edit.caret_style_id()),
             esc(&font),
-            pt
+            pt,
+            self.ribbon_state()
         )
     }
-}
-
-/// What a character command does to the selected text.
-enum RangeChange {
-    /// `home.font-name=<name>`: set, not toggled.
-    Font(String),
-    /// `home.font-size=<pt>`.
-    Size(f64),
-    /// Grow Font (`true`) and Shrink Font.
-    Step(bool),
-    /// Bold, italic, underline, strikethrough, by their run key.
-    Toggle(&'static str),
-}
-
-impl RangeChange {
-    fn of(cmd: &str) -> Option<Self> {
-        if let Some(name) = cmd.strip_prefix("home.font-name=") {
-            return font_name_arg(name).ok().map(Self::Font);
-        }
-        if let Some(size) = cmd.strip_prefix("home.font-size=") {
-            return font_size_arg(size).ok().map(Self::Size);
-        }
-        Some(match canonical_command(cmd) {
-            "grow-font" => Self::Step(true),
-            "shrink-font" => Self::Step(false),
-            "bold" => Self::Toggle("bold"),
-            "italic" => Self::Toggle("italic"),
-            "underline" => Self::Toggle("underline"),
-            "strike" => Self::Toggle("strike"),
-            _ => return None,
-        })
-    }
-
-    /// The name of the undo step.
-    fn label(&self) -> String {
-        match self {
-            Self::Font(name) => format!("font {name}"),
-            Self::Size(pt) => format!("font size {pt}"),
-            Self::Step(true) => "grow font".into(),
-            Self::Step(false) => "shrink font".into(),
-            Self::Toggle(key) => format!("toggle {key}"),
-        }
-    }
-}
-
-/// The size after `home.font-size=`, in points: 1 to 1638 as in Word, to the nearest half point (what `w:sz` holds).
-fn font_size_arg(raw: &str) -> Result<f64, String> {
-    raw.trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|n| (1.0..=1638.0).contains(n))
-        .map(|n| (n * 2.0).round() / 2.0)
-        .ok_or_else(|| {
-            format!(
-                "font_size_invalid: \"{}\" is not a size from 1 to 1638",
-                raw.trim()
-            )
-        })
-}
-
-/// The font name after `home.font-name=`: trimmed, not empty, at most 64 characters, and with
-/// no control characters (Word's own box takes any name the user types).
-fn font_name_arg(raw: &str) -> Result<String, String> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err("font_name_empty: name a font, for example home.font-name=Arial".into());
-    }
-    if name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(format!("font_name_invalid: \"{name}\" is not a font name"));
-    }
-    Ok(name.to_string())
 }
 
 /// Chrome and shortcut ids (`home.bold`) share the xlsx table. The docx editor
@@ -2479,7 +1807,10 @@ mod tests {
         let n = para_texts(&state)[0].chars().count();
         // "Page 1 seed=4": select "seed" (chars 7..11).
         let (a, b) = ((bid.as_str(), 7, n), (bid.as_str(), 11, n));
-        assert!(state.format_range("home.bold", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.bold", a, b),
+            Some(Ok(_))
+        ));
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         let bold: Vec<(&str, bool)> = runs
             .as_array()
@@ -2495,7 +1826,10 @@ mod tests {
         assert_eq!(bold, [("Page 1 ", false), ("seed", true), ("=4", false)]);
         assert_eq!(done_len(&state), 1);
         // Toggling again on the all-bold selection turns it off.
-        assert!(state.format_range("home.bold", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.bold", a, b),
+            Some(Ok(_))
+        ));
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         assert!(runs
             .as_array()
@@ -2523,9 +1857,10 @@ mod tests {
         let n = para_texts(&state)[0].chars().count();
         assert!(n > 4, "the first paragraph has text");
         let (a, b) = ((bid.as_str(), 0, n), (bid.as_str(), 4, n));
-        assert!(state
-            .format_range("home.font-name=Courier New", a, b)
-            .is_some());
+        assert!(matches!(
+            state.format_selection("home.font-name=Courier New", a, b),
+            Some(Ok(_))
+        ));
         assert_eq!(done_len(&state), 1, "one undo step");
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         let runs = runs.as_array().unwrap();
@@ -2535,11 +1870,11 @@ mod tests {
             runs[1..].iter().all(|r| r["fontFamily"] != "Courier New"),
             "only the selection changes: {runs:?}"
         );
-        // The caret's run (no selection) takes a name too, and the Font box reports it.
-        state.set_caret(0, 0);
+        // The word the caret is in (no selection) takes a name too, and the Font box reports it.
+        state.set_caret(0, 2);
         state
             .dispatch_chrome("home.font-name=Segoe UI")
-            .expect("named font on the caret run");
+            .expect("named font on the caret's word");
         let html = state.ribbon_html();
         assert!(html.contains("data-pfont=\"Segoe UI\""), "{html}");
         let saved = state.save_bytes(&bytes).expect("save");
@@ -2552,7 +1887,10 @@ mod tests {
         // An empty name is refused and changes nothing.
         let before = done_len(&state);
         assert!(state.dispatch_chrome("home.font-name=  ").is_err());
-        assert!(state.format_range("home.font-name=", a, b).is_none());
+        assert!(matches!(
+            state.format_selection("home.font-name=", a, b),
+            Some(Err(_))
+        ));
         assert_eq!(done_len(&state), before);
     }
 
@@ -2566,7 +1904,10 @@ mod tests {
             .to_owned();
         let n = para_texts(&state)[0].chars().count();
         let (a, b) = ((bid.as_str(), 0, n), (bid.as_str(), 4, n));
-        assert!(state.format_range("home.font-size=10.5", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.font-size=10.5", a, b),
+            Some(Ok(_))
+        ));
         assert_eq!(done_len(&state), 1, "one undo step");
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         assert_eq!(runs[0]["fontSize"], 10.5);
@@ -2574,13 +1915,20 @@ mod tests {
         assert!(state.ribbon_html().contains("data-psize=\"10.5\""));
         // A selection from the middle: the box shows its size, not that of the run it was cut from.
         let c = (bid.as_str(), 6, n);
-        assert!(state.format_range("home.font-size=40", b, c).is_some());
+        assert!(matches!(
+            state.format_selection("home.font-size=40", b, c),
+            Some(Ok(_))
+        ));
         assert!(state.ribbon_html().contains("data-psize=\"40\""));
-        assert!(state.format_range("home.grow-font", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.grow-font", a, b),
+            Some(Ok(_))
+        ));
         assert!(state.ribbon_html().contains("data-psize=\"11\""));
+        state.set_caret(0, 2);
         state
             .dispatch_chrome("home.font-size=30")
-            .expect("caret run");
+            .expect("the caret's word");
         assert!(state.ribbon_html().contains("data-psize=\"30\""));
         let saved = state.save_bytes(&bytes).expect("save");
         let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
@@ -2590,7 +1938,10 @@ mod tests {
         for bad in ["", "abc", "NaN", "0", "-3", "1639", "inf"] {
             let cmd = format!("home.font-size={bad}");
             assert!(state.dispatch_chrome(&cmd).is_err(), "{bad}");
-            assert!(state.format_range(&cmd, a, b).is_none(), "{bad}");
+            assert!(
+                matches!(state.format_selection(&cmd, a, b), Some(Err(_))),
+                "{bad}"
+            );
         }
         assert_eq!(done_len(&state), before);
     }
@@ -2698,35 +2049,33 @@ mod tests {
                 .unwrap_or("")
                 .to_owned()
         };
-        // Selection from inside the first paragraph to the start of the third.
-        let (a, b) = ((id0.as_str(), n0.min(2), n0), (id2.as_str(), 0, n2));
-        let err = state
-            .style_range("home.style-apply=NoSuchStyle", a, b)
-            .unwrap_err();
-        assert!(err.contains("NoSuchStyle"), "{err}");
+        // Selection from inside the first paragraph into the third.
+        let (a, b) = ((id0.as_str(), n0.min(2), n0), (id2.as_str(), 1, n2));
+        let refused = state.format_selection("home.style-apply=NoSuchStyle", a, b);
+        assert!(
+            matches!(&refused, Some(Err(e)) if e.contains("NoSuchStyle")),
+            "a style the document does not have"
+        );
         assert_eq!(done_len(&state), 0);
 
-        assert!(state
-            .style_range("home.style-apply=Quote", a, b)
-            .expect("apply")
-            .is_some());
+        assert!(matches!(
+            state.format_selection("home.style-apply=Quote", a, b),
+            Some(Ok(_))
+        ));
         for &i in &paras {
             assert_eq!(style(&state, i), "Quote", "paragraph {i}");
         }
         assert_eq!(done_len(&state), 1, "one undo step");
         // A fixed button takes the same path.
-        assert!(state
-            .style_range("home.style-heading-2", b, a)
-            .expect("heading 2")
-            .is_some());
+        assert!(matches!(
+            state.format_selection("home.style-heading-2", b, a),
+            Some(Ok(_))
+        ));
         for &i in &paras {
             assert_eq!(style(&state, i), "Heading2", "paragraph {i}");
         }
-        // Not a style command: left to the caret path.
-        assert!(state
-            .style_range("home.bold", a, b)
-            .expect("bold")
-            .is_none());
+        // Not a Home command: left to the caret path.
+        assert!(state.format_selection("insert.page-break", a, b).is_none());
 
         let saved = state.save_bytes(&bytes).expect("save");
         let mut reopened = DocxState::open(&saved).expect("reopen");
@@ -2739,6 +2088,50 @@ mod tests {
         for &i in &paras {
             assert_ne!(style(&state, i), "Quote", "undone paragraph {i}");
         }
+    }
+
+    #[test]
+    fn bold_with_nothing_selected_waits_for_the_typed_text_or_takes_the_word() {
+        // Catches: Ctrl+B with only a caret making the whole paragraph bold (Word bolds the word the caret is in, and at
+        // a word's edge the text typed next), or the typed text needing two presses of Undo.
+        let mut state = doc_state();
+        let text = para_texts(&state)[0].clone();
+        assert!(text.len() > 4, "{text}");
+        let bold = |state: &DocxState| -> String {
+            let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+            let runs = runs.as_array().unwrap().iter();
+            runs.filter(|r| r["bold"] == true)
+                .map(|r| r["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        state.set_caret(0, text.len());
+        state.dispatch_chrome("home.bold").expect("held");
+        assert_eq!(done_len(&state), 0, "nothing changed yet");
+        assert!(state
+            .edit
+            .as_ref()
+            .unwrap()
+            .pressed_commands()
+            .contains(&"home.bold"));
+        type_keys(&mut state, &["n", "e", "w"]);
+        assert_eq!(bold(&state), "new");
+        assert_eq!(done_len(&state), 1, "typing is one undo step");
+        state.dispatch_chrome("home.bold").expect("released");
+        type_keys(&mut state, &[" ", "o"]);
+        assert_eq!(bold(&state), "new", "pressed again, the next text is plain");
+        // Moving away lets go of a format that was only held.
+        state.dispatch_chrome("home.italic").expect("held");
+        state.set_caret(0, 0);
+        assert!(!state
+            .edit
+            .as_ref()
+            .unwrap()
+            .pressed_commands()
+            .contains(&"home.italic"));
+        let word = text.split(' ').next().unwrap();
+        state.set_caret(0, 1);
+        state.dispatch_chrome("home.bold").expect("the word");
+        assert_eq!(bold(&state), format!("{word}new"));
     }
 
     fn paged_state() -> (Vec<u8>, DocxState) {
@@ -2967,9 +2360,11 @@ mod tests {
         let id0 = block_id_at(&state, 0);
         let n = para_texts(&state)[0].chars().count();
         // Property change.
-        assert!(state
-            .format_range("home.bold", (id0.as_str(), 7, n), (id0.as_str(), 11, n))
-            .is_some());
+        let word = ((id0.as_str(), 7, n), (id0.as_str(), 11, n));
+        assert!(matches!(
+            state.format_selection("home.bold", word.0, word.1),
+            Some(Ok(_))
+        ));
         let saved = state.save_bytes(&bytes).unwrap();
         assert_ne!(saved, clean);
         let runs = reopen(&saved).edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();

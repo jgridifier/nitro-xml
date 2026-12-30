@@ -56,6 +56,12 @@ export function quickStyleRows(list) {
   return rows;
 }
 
+/** The arrow beside the gallery: every quick style by name, the caret's one ticked. */
+export function moreStyles(list) {
+  const m = list.map((s, i) => ({ k: `Home:style-more:${i}`, c: "home.style-apply=" + s.id, l: s.name, t: s.name, tid: "style-more-" + s.id, chk: "pstyle", v: s.id }));
+  return { k: "Home:style-more", i: "chevDown", l: "", t: "More styles", tid: "styles-more", arr: 1, m };
+}
+
 /** Previews each tile in its own font, size and weight, from the engine fields only. */
 export function previewStyles(root, byKey) {
   for (const b of root.querySelectorAll(".rb[data-k]")) {
@@ -78,6 +84,10 @@ export function markCurrentStyle(root, byKey, styleId) {
   for (const b of root.querySelectorAll(".rb.g-quick[data-k]")) {
     const x = byKey.get(b.dataset.k);
     const on = styleId != null && !!x && x.sid === styleId;
+    const was = b.getAttribute("aria-pressed") === "true";
     b.setAttribute("aria-pressed", String(on));
+    // The gallery shows two rows: scroll the caret's style into them (never the page).
+    const box = on && !was && b.closest(".col2");
+    if (box && box.scrollHeight > box.clientHeight) box.scrollTop = b.closest(".r1").offsetTop - box.offsetTop;
   }
 }

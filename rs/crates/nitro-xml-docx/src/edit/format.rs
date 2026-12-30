@@ -8,7 +8,7 @@ use std::any::Any;
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Map, Value};
 
-use crate::run_formatting::{resolve_run_formatting, RunFormattingContext};
+use crate::run_formatting::resolve_run_formatting_in;
 
 use super::host::DocxHost;
 
@@ -35,8 +35,8 @@ pub const INDENT_STEP_TWIPS: i64 = 720;
 pub const PARAGRAPH_SPACE_TWIPS: i64 = 240;
 /// Word paragraph shading (`w:pPr/w:shd/@w:fill`). One click paints yellow.
 pub const PARAGRAPH_SHADE: &str = "#FFFF00";
-/// Word Bottom Border (`w:pBdr/w:bottom`), 1.5 pt single. Eighths of a point.
-pub const PARAGRAPH_BORDER_SZ: i64 = 12;
+/// Word Bottom Border (`w:pBdr/w:bottom`), half a point, single. Eighths of a point.
+pub const PARAGRAPH_BORDER_SZ: i64 = 4;
 /// Gap between the text and that rule, in points.
 pub const PARAGRAPH_BORDER_SPACE: i64 = 1;
 /// Word hanging indent (`w:ind/@w:hanging`). Half an inch, the same step as Increase Indent.
@@ -289,7 +289,7 @@ fn style_paragraph_borders(host: &DocxHost, style_id: Option<&str>) -> Map<Strin
 }
 
 /// Toggle the paragraph bottom border. A visible rule is removed; anything else becomes a
-/// 1.5 pt single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
+/// half-point single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
 /// Other sides on the effective border are kept.
 pub fn toggle_paragraph_bottom_border(
     host: &mut DocxHost,
@@ -356,7 +356,7 @@ fn border_side_visible(borders: &Map<String, Value>, side: &str) -> bool {
 }
 
 /// Toggle the paragraph top border. A visible rule is removed; anything else becomes a
-/// 1.5 pt single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
+/// half-point single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
 /// Other sides on the effective border are kept.
 pub fn toggle_paragraph_top_border(
     host: &mut DocxHost,
@@ -366,7 +366,7 @@ pub fn toggle_paragraph_top_border(
 }
 
 /// Toggle the paragraph left border. A visible rule is removed; anything else becomes a
-/// 1.5 pt single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
+/// half-point single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
 /// Other sides on the effective border are kept.
 pub fn toggle_paragraph_left_border(
     host: &mut DocxHost,
@@ -432,7 +432,7 @@ fn toggle_paragraph_border_side(
 }
 
 /// Toggle the paragraph right border. A visible rule is removed; anything else becomes a
-/// 1.5 pt single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
+/// half-point single black rule. A styled rule is cleared with `w:val="nil"` so it does not stick.
 /// Other sides on the effective border are kept.
 pub fn toggle_paragraph_right_border(
     host: &mut DocxHost,
@@ -748,23 +748,17 @@ pub fn effective_run_font_pt(host: &DocxHost, block_index: usize, run_index: usi
 /// The run's formatting with its character and paragraph styles and the document defaults worked in.
 pub fn resolved_run(host: &DocxHost, block_index: usize, run_index: usize) -> Value {
     let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
+    let none = json!({});
     let run = block
         .and_then(|b| b.get("runs"))
         .and_then(|r| r.as_array())
         .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
+        .unwrap_or(&none);
+    resolve_run_formatting_in(
+        run,
+        block.and_then(|b| b.get("style")).and_then(|v| v.as_str()),
+        host.paragraph_styles.as_ref(),
+        host.character_styles.as_ref(),
     )
 }
 
@@ -785,26 +779,7 @@ pub fn effective_character_spacing_twips(
     block_index: usize,
     run_index: usize,
 ) -> i64 {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    resolved
+    resolved_run(host, block_index, run_index)
         .get("characterSpacingTwips")
         .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|n| n.round() as i64)))
         .unwrap_or(0)
@@ -864,26 +839,7 @@ pub fn set_character_spacing(
 
 /// Direct `w:w`, or the style's scale, or 100 when nothing sets it.
 pub fn effective_text_scale_percent(host: &DocxHost, block_index: usize, run_index: usize) -> i64 {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    resolved
+    resolved_run(host, block_index, run_index)
         .get("textScalePercent")
         .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|n| n.round() as i64)))
         .filter(|n| *n > 0)
@@ -975,26 +931,7 @@ pub fn toggle_first_line_indent(host: &mut DocxHost, block_index: usize) -> Resu
 /// Direct `w:caps`, or the style chain when the run does not set it.
 /// A title style can be all caps with no direct flag on the run.
 pub fn effective_caps(host: &DocxHost, block_index: usize, run_index: usize) -> bool {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    resolved
+    resolved_run(host, block_index, run_index)
         .get("caps")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
@@ -1018,26 +955,7 @@ pub fn toggle_caps(
 
 /// Direct `w:smallCaps`, or the style chain when the run does not set it.
 pub fn effective_small_caps(host: &DocxHost, block_index: usize, run_index: usize) -> bool {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    resolved
+    resolved_run(host, block_index, run_index)
         .get("smallCaps")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
@@ -1062,52 +980,14 @@ pub fn toggle_small_caps(
 
 /// Direct `w:dstrike`, or the style chain when the run does not set it.
 pub fn effective_double_strike(host: &DocxHost, block_index: usize, run_index: usize) -> bool {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    resolved
+    resolved_run(host, block_index, run_index)
         .get("doubleStrike")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
 }
 
 fn effective_strike(host: &DocxHost, block_index: usize, run_index: usize) -> bool {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    resolved
+    resolved_run(host, block_index, run_index)
         .get("strike")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
@@ -1132,26 +1012,7 @@ pub fn toggle_double_strike(
 
 /// Direct `w:vanish`, or the style chain when the run does not set it.
 pub fn effective_vanish(host: &DocxHost, block_index: usize, run_index: usize) -> bool {
-    let block = host.paragraph(block_index).ok();
-    let style_id = block
-        .and_then(|b| b.get("style"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let run = block
-        .and_then(|b| b.get("runs"))
-        .and_then(|r| r.as_array())
-        .and_then(|runs| runs.get(run_index))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
-        &run,
-        RunFormattingContext {
-            paragraph_style_id: style_id,
-            paragraph_catalog: host.paragraph_styles.clone(),
-            run_catalog: host.character_styles.clone(),
-        },
-    );
-    resolved
+    resolved_run(host, block_index, run_index)
         .get("vanish")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
@@ -1226,11 +1087,18 @@ pub fn set_run_formatting(
         message: format!("run {run_index} missing on block {block_index}"),
     })?;
     if let Some(obj) = run.as_object_mut() {
+        // A new colour replaces a theme colour the run had, and a named font a theme font.
+        for (key, theme) in [("color", "colorTheme"), ("fontFamily", "fontTheme")] {
+            if patch.contains_key(key) && !patch.contains_key(theme) {
+                obj.remove(theme);
+            }
+        }
         for key in [
             "bold",
             "italic",
             "fontSize",
             "color",
+            "colorTheme",
             "underline",
             "underlineStyle",
             "strike",
@@ -1245,10 +1113,11 @@ pub fn set_run_formatting(
             "textScalePercent",
         ] {
             if let Some(v) = patch.get(key) {
-                let clear = matches!(
-                    key,
-                    "highlight" | "verticalAlign" | "fontFamily" | "underlineStyle"
-                ) && v.as_str().is_some_and(|s| s.is_empty());
+                let clear = v.is_null()
+                    || matches!(
+                        key,
+                        "highlight" | "verticalAlign" | "fontFamily" | "underlineStyle"
+                    ) && v.as_str().is_some_and(|s| s.is_empty());
                 if clear {
                     obj.remove(key);
                 } else {
@@ -1743,7 +1612,7 @@ mod tests {
         })]);
         toggle_paragraph_bottom_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
         assert_eq!(host.blocks[0]["runs"][0]["text"], "Hi");
         toggle_paragraph_bottom_border(&mut host, 0).unwrap();
         assert!(host.blocks[0].get("borders").is_none());
@@ -1767,7 +1636,7 @@ mod tests {
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "nil");
         toggle_paragraph_bottom_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
     }
 
     #[test]
@@ -1800,7 +1669,7 @@ mod tests {
         })]);
         toggle_paragraph_left_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["left"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["left"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["left"]["sizeEighthPoints"], 4);
         assert_eq!(host.blocks[0]["runs"][0]["text"], "Hi");
         toggle_paragraph_left_border(&mut host, 0).unwrap();
         assert!(host.blocks[0].get("borders").is_none());
@@ -1824,7 +1693,7 @@ mod tests {
         assert_eq!(host.blocks[0]["borders"]["left"]["style"], "nil");
         toggle_paragraph_left_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["left"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["left"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["left"]["sizeEighthPoints"], 4);
     }
 
     #[test]
@@ -1857,7 +1726,7 @@ mod tests {
         })]);
         toggle_paragraph_double_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "double");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
         assert_eq!(host.blocks[0]["runs"][0]["text"], "Hi");
         toggle_paragraph_double_border(&mut host, 0).unwrap();
         assert!(host.blocks[0].get("borders").is_none());
@@ -1881,7 +1750,7 @@ mod tests {
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "nil");
         toggle_paragraph_double_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "double");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
     }
 
     #[test]
@@ -1916,7 +1785,7 @@ mod tests {
         })]);
         toggle_paragraph_dashed_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "dashed");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
         assert_eq!(host.blocks[0]["runs"][0]["text"], "Hi");
         toggle_paragraph_dashed_border(&mut host, 0).unwrap();
         assert!(host.blocks[0].get("borders").is_none());
@@ -1940,7 +1809,7 @@ mod tests {
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "nil");
         toggle_paragraph_dashed_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "dashed");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
     }
 
     #[test]
@@ -1994,7 +1863,7 @@ mod tests {
         })]);
         toggle_paragraph_dotted_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "dotted");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
         assert_eq!(host.blocks[0]["runs"][0]["text"], "Hi");
         toggle_paragraph_dotted_border(&mut host, 0).unwrap();
         assert!(host.blocks[0].get("borders").is_none());
@@ -2018,7 +1887,7 @@ mod tests {
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "nil");
         toggle_paragraph_dotted_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["bottom"]["style"], "dotted");
-        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["bottom"]["sizeEighthPoints"], 4);
     }
 
     #[test]
@@ -2109,7 +1978,7 @@ mod tests {
         })]);
         toggle_paragraph_top_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["top"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["top"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["top"]["sizeEighthPoints"], 4);
         assert_eq!(host.blocks[0]["runs"][0]["text"], "Hi");
         toggle_paragraph_top_border(&mut host, 0).unwrap();
         assert!(host.blocks[0].get("borders").is_none());
@@ -2133,7 +2002,7 @@ mod tests {
         assert_eq!(host.blocks[0]["borders"]["top"]["style"], "nil");
         toggle_paragraph_top_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["top"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["top"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["top"]["sizeEighthPoints"], 4);
     }
 
     #[test]
@@ -2166,7 +2035,7 @@ mod tests {
         })]);
         toggle_paragraph_right_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["right"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["right"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["right"]["sizeEighthPoints"], 4);
         assert_eq!(host.blocks[0]["runs"][0]["text"], "Hi");
         toggle_paragraph_right_border(&mut host, 0).unwrap();
         assert!(host.blocks[0].get("borders").is_none());
@@ -2190,7 +2059,7 @@ mod tests {
         assert_eq!(host.blocks[0]["borders"]["right"]["style"], "nil");
         toggle_paragraph_right_border(&mut host, 0).unwrap();
         assert_eq!(host.blocks[0]["borders"]["right"]["style"], "single");
-        assert_eq!(host.blocks[0]["borders"]["right"]["sizeEighthPoints"], 12);
+        assert_eq!(host.blocks[0]["borders"]["right"]["sizeEighthPoints"], 4);
     }
 
     #[test]

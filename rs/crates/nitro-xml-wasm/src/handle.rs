@@ -3377,8 +3377,7 @@ impl Handle {
         Ok(payload.to_string())
     }
 
-    /// Toggle a character format on the selected range, or apply a paragraph style to every selected
-    /// paragraph (#928), and repaint (#523).
+    /// Run a Home command on the selected text or its paragraphs, and repaint (#523, #928).
     /// arg: `command|bid1:shown1:total1:bid2:shown2:total2`. Returns `{}` when nothing changed.
     fn docx_sel_format(&mut self, arg: &str) -> Result<String, JsValue> {
         if self.docx.is_none() || self.editor.read_only() {
@@ -3406,22 +3405,27 @@ impl Handle {
             return Ok("{}".into());
         };
         let (start, end) = ((parts[0], nums[0], nums[1]), (parts[3], nums[2], nums[3]));
-        let k = match docx.format_range(cmd, start, end) {
-            Some(k) => Some(k),
-            // Paragraph styles go to every selected paragraph (#928).
-            None => docx.style_range(cmd, start, end).map_err(docx_edit_error)?,
+        let effect = match docx.format_selection(cmd, start, end) {
+            Some(effect) => effect.map_err(docx_edit_error)?,
+            None => return Ok("{}".into()),
         };
-        if k.is_none() {
-            return Ok("{}".into());
+        let k = docx.caret_json();
+        if matches!(effect, crate::office_edit::OfficeEffect::Applied) {
+            self.refresh_office_view()?;
+            self.sync_office_tabs();
+            process_frame(self);
         }
-        self.refresh_office_view()?;
-        self.sync_office_tabs();
-        process_frame(self);
         self.shell.touch_chrome_rest();
         let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
             .unwrap_or_else(|_| serde_json::json!({}));
         if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
             obj.insert("k".into(), k_val);
+            if let crate::office_edit::OfficeEffect::Refused { code, message } = effect {
+                obj.insert(
+                    "pe".into(),
+                    serde_json::json!({ "code": code, "message": message }),
+                );
+            }
         }
         Ok(payload.to_string())
     }
@@ -4288,6 +4292,7 @@ impl Handle {
                 match self.dispatch_office_command(id)? {
                     crate::office_edit::OfficeEffect::Save => save = true,
                     crate::office_edit::OfficeEffect::Applied => office_applied = true,
+                    crate::office_edit::OfficeEffect::Chrome => {}
                     crate::office_edit::OfficeEffect::Refused { code, message } => {
                         refusal = Some((code, message));
                     }

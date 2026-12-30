@@ -45,16 +45,27 @@ pub struct RunFormattingContext {
 }
 
 pub fn resolve_run_formatting(run: &Value, context: RunFormattingContext) -> Value {
-    let run_catalog = context.run_catalog.as_ref();
+    resolve_run_formatting_in(
+        run,
+        context.paragraph_style_id.as_deref(),
+        context.paragraph_catalog.as_ref(),
+        context.run_catalog.as_ref(),
+    )
+}
+
+/// [`resolve_run_formatting`] over borrowed style catalogs (a selection resolves every run it touches).
+pub fn resolve_run_formatting_in(
+    run: &Value,
+    paragraph_style_id: Option<&str>,
+    paragraph_catalog: Option<&Value>,
+    run_catalog: Option<&Value>,
+) -> Value {
     let doc_defaults = run_catalog
         .and_then(|c| c.get("docDefaults"))
         .cloned()
         .unwrap_or(json!({}));
-    let paragraph_chain = paragraph_style_run_chain(
-        context.paragraph_style_id.as_deref(),
-        context.paragraph_catalog.as_ref(),
-        run_catalog,
-    );
+    let paragraph_chain =
+        paragraph_style_run_chain(paragraph_style_id, paragraph_catalog, run_catalog);
     let character_chain =
         character_style_chain(run.get("style").and_then(|v| v.as_str()), run_catalog);
     let levels: Vec<Value> = std::iter::once(doc_defaults.clone())

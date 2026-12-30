@@ -78,27 +78,29 @@
         "ribbon-command-home.style-heading-1",
         "ribbon-command-home.style-heading-2",
         "ribbon-command-home.style-heading-3",
-        "ribbon-command-find-open"
+        "ribbon-command-find-open",
+        "ribbon-command-home.format-painter",
+        "ribbon-command-home.clear-format",
+        "ribbon-command-underline-options",
+        "ribbon-command-change-case",
+        "ribbon-command-home.highlight-options",
+        "ribbon-command-home.font-color-options",
+        "ribbon-command-bullets-options",
+        "ribbon-command-numbering-options",
+        "ribbon-command-home.shading",
+        "ribbon-command-home.shading-options"
       ],
       "Insert": [
         "ribbon-command-insert.page-break",
         "ribbon-command-insert.table",
-        "ribbon-command-table.insert-row",
-        "ribbon-command-table.delete-row",
-        "ribbon-command-table.insert-column",
-        "ribbon-command-table.delete-column",
-        "ribbon-command-table.cell-text",
-        "ribbon-command-table.delete",
         "ribbon-command-insert.picture"
       ],
       "Layout": [
-        "ribbon-command-home.landscape",
-        "ribbon-command-home.narrow-margins",
-        "ribbon-command-home.moderate-margins",
-        "ribbon-command-home.wide-margins",
-        "ribbon-command-home.page-a4",
-        "ribbon-command-home.page-legal",
-        "ribbon-command-home.page-break-before"
+        "ribbon-command-home.page-break-before",
+        "ribbon-command-layout.margins",
+        "ribbon-command-layout.orientation",
+        "ribbon-command-layout.size",
+        "ribbon-command-layout.columns"
       ],
       "View": [
         "ribbon-command-zoom-out",

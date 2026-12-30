@@ -114,7 +114,7 @@ pub fn step_font_range(
 }
 
 /// Split the runs at `start` and `end` and give the indices of the runs between them.
-fn split_out_runs(
+pub(super) fn split_out_runs(
     host: &mut DocxHost,
     block: usize,
     start: usize,

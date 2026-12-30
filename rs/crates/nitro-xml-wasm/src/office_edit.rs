@@ -8,6 +8,8 @@ pub enum OfficeEffect {
     Save,
     /// Model changed (or an undo/redo restored it). The viewer should reload from saved bytes.
     Applied,
+    /// The document is as it was; only what the ribbon shows changed (a format held for the next typed text).
+    Chrome,
     /// Copy or cut captured `text`. `changed` is set when cut rewrote the package.
     Clipboard { text: String, changed: bool },
     /// A Format Painter copy or paint the engine refused (`painter_*` code and why); nothing changed.

@@ -326,14 +326,17 @@ const CHECKS = [
 			await page.evaluate(() => document.querySelector('nitro-xlsx').document.applyEdit(JSON.stringify({ command: 'setColumnWidth', sheet: 0, cols: [6], width: 20 })));
 			await click(page, 6, 1);
 			await copy(page);
-			const narrow = await widthOf(page, 'E12');
+			// E6 is in the same column and is painted all along; a blank E12 is not.
+			const wide = (want) => pollUntil(page, (r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.getBoundingClientRect().width, 'E6', want, { timeout: TIMEOUT, label: 'the width of column E' });
+			const narrow = await widthOf(page, 'E6');
+			if (!(narrow > 0)) return 'E6 is not painted';
 			await click(page, 4, 11);
 			await cmd('paste-column-widths');
-			await step('the column is as wide as the copied one', pollUntil(page, (r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.getBoundingClientRect().width, 'E12', (w) => w > narrow * 1.5, { timeout: TIMEOUT, label: 'E12 is wide' }));
+			await step('the column is as wide as the copied one', wide((w) => w > narrow * 1.5));
 			await step('with the value', waitShown(page, 'E12', '5'));
 			await page.keyboard.press('Control+z');
 			await step('one undo takes the value back', waitShown(page, 'E12', ''));
-			await step('and the width', pollUntil(page, (r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.getBoundingClientRect().width, 'E12', (w) => Math.abs(w - narrow) < 1, { timeout: TIMEOUT, label: 'E12 is narrow again' }));
+			await step('and the width', wide((w) => Math.abs(w - narrow) < 1));
 
 			// G2 (5) added to A1 (1) from the dialog, by its letters.
 			await click(page, 0, 0);

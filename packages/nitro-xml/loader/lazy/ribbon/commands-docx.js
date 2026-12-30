@@ -121,6 +121,23 @@ const borderMenu = () => [
   it("home.border-dot", "borderDot", "Dotted Bottom Border", "Dotted line under the paragraph"),
 ];
 
+/** Home > Multilevel List: the engine's gallery (`edit/multilevel.rs`), each with the first three levels its tile shows. */
+const MULTILEVEL = [
+  ["none", "None", ["None"]],
+  ["decimal", "1. 1.1. 1.1.1.", ["1.", "1.1.", "1.1.1."]],
+  ["parentheses", "1) a) i)", ["1)", "a)", "i)"]],
+  ["outline", "I. A. 1.", ["I.", "A.", "1."]],
+  ["bullets", "Bullets", ["\u2756", "\u27a2", "\u25aa"]],
+  ["headings-decimal", "Headings 1 1.1", ["1 Heading 1", "1.1 Heading 2", "1.1.1 Head"]],
+  ["headings-outline", "Headings I. A.", ["I. Heading 1", "A. Heading 2", "1. Heading 3"]],
+  ["headings-article", "Articles", ["Article I.", "Section 1.01", "(a) Heading 3"]],
+  ["headings-chapter", "Chapters", ["Chapter 1", "Heading 2", "Heading 3"]],
+];
+const multilevelMenu = () =>
+  MULTILEVEL.map(([v, l, lv]) =>
+    it(`home.multilevel=${v}`, "multilevel", l, v === "none" ? "No list" : v.startsWith("headings") ? `Number the headings: ${lv.join(", ")}` : `Multilevel list: ${l}`, { lv, chk: "pmulti", v }),
+  );
+
 const paragraph = () => ({
   g: "Paragraph",
   cmp: 1,
@@ -130,6 +147,7 @@ const paragraph = () => ({
       options("bullets-options", "Bullets: pick a style", BULLET_GALLERY.filter((x) => !x.dlg)),
       it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
       options("numbering-options", "Numbering: pick a style", NUMBER_GALLERY.filter((x) => !x.dlg)),
+      { ...menu("multilevel", "", multilevelMenu(), "Multilevel List: 1, 1.1, 1.1.1 and numbered headings. Tab and Shift+Tab change an item's level"), c: "home.multilevel", tid: "home.multilevel" },
       it("home.outdent", "outdent", "Decrease indent", "Decrease Indent (Ctrl+Shift+M)"),
       it("home.indent", "indent", "Increase indent", "Increase Indent (Ctrl+M)"),
     ],

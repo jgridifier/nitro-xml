@@ -1208,6 +1208,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const c = m.c && rdm(m.c);
       return c && c.pr ? String(c.on) : null;
     };
+    dm.classList.toggle("lvg", it.m.some((m) => m.lv));
     dm.innerHTML = it.m
       .filter((m) => !m.pgOnly || pl[m.pg[0]] === m.pgOnly)
       // (A menu whose checks are matched by position keeps every entry.)
@@ -1219,7 +1220,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.prot && xg?.dataset.protect ? "Unprotect Sheet..." : m.l;
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.ss ? `<i class="ssw" aria-hidden="true" style="background:${m.ss[0]};border-color:${m.ss[1]};color:${m.ss[2]}${m.ss[3] ? ";box-shadow:2px 2px 2px rgba(0,0,0,.4)" : ""}">Abc</i>` : m.wa ? `<i class="wsw" aria-hidden="true" style="color:${m.wa[0]}${m.wa[1] ? `;-webkit-text-stroke:1px ${m.wa[1]}` : ""}${m.wa[2] ? ";text-shadow:2px 2px 2px rgba(0,0,0,.45)" : ""}">A</i>` : m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.cs ? `<i class="csw" aria-hidden="true">${m.cs.map((c) => `<b style="background:#${c}"></b>`).join("")}</i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.ss ? `<i class="ssw" aria-hidden="true" style="background:${m.ss[0]};border-color:${m.ss[1]};color:${m.ss[2]}${m.ss[3] ? ";box-shadow:2px 2px 2px rgba(0,0,0,.4)" : ""}">Abc</i>` : m.wa ? `<i class="wsw" aria-hidden="true" style="color:${m.wa[0]}${m.wa[1] ? `;-webkit-text-stroke:1px ${m.wa[1]}` : ""}${m.wa[2] ? ";text-shadow:2px 2px 2px rgba(0,0,0,.45)" : ""}">A</i>` : m.lv ? `<i class="lvs" aria-hidden="true">${m.lv.map((n) => `<b>${esc(n)}</b>`).join("")}</i>` : m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.cs ? `<i class="csw" aria-hidden="true">${m.cs.map((c) => `<b style="background:#${c}"></b>`).join("")}</i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);

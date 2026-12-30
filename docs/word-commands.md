@@ -17,6 +17,7 @@ cannot run changes nothing and says why.
 | `home.underline` | `single`, `double`, `thick`, `dotted`, `dash`, `wave`, `none` |
 | `home.font-color`, `home.highlight`, `home.shading` | `RRGGBB`, `none`, or a theme color such as `scheme:accent1:20000:80000` (its lightness times 20%, plus 80%) |
 | `home.borders` | `all`, `outside`, `inside`, `none`, `top`, `bottom`, `left`, `right` |
+| `home.multilevel` | `decimal` (1. 1.1. 1.1.1.), `parentheses`, `outline`, `bullets`, `none`; for the headings `headings-decimal`, `headings-outline`, `headings-article`, `headings-chapter`; or your own, below |
 | `home.line-spacing` | lines: `1.5` |
 | `home.change-case` | `sentence`, `lower`, `upper`, `each-word`, `toggle` |
 | `layout.margins` | `normal`, `narrow`, `moderate`, `wide`, or inches for top, right, bottom and left: `1,0.75,1,0.75` |
@@ -63,6 +64,22 @@ These take no argument: `home.bold`, `home.italic`, `home.bullets`, `home.number
 `tablelayout.repeat-header`, `tabledesign.header-row`, `tabledesign.total-row`, `tabledesign.banded-rows`,
 `tabledesign.first-column`, `tabledesign.last-column`, `tabledesign.banded-columns`, `picture.delete`, `picture.reset`,
 `arrange.rotate-right`, `arrange.rotate-left`, `arrange.flip-horizontal`, `arrange.flip-vertical`.
+
+## Your own multilevel list
+
+```js
+const list = {
+  headings: false, // true numbers Heading 1, 2, 3 ... instead of the selected paragraphs
+  levels: [
+    { format: "upperLetter", text: "Part %1", indent: 0.5, hanging: 0.5 }, // inches
+    { format: "decimal", text: "%1.%2", start: 1 }, // A.1, A.2
+  ],
+};
+await word.shellAction("cmd", `home.multilevel=${JSON.stringify(list)}`);
+```
+
+`%1` is the number of the first level, `%2` of the second. The formats are Word's: `decimal`, `decimalZero`, `upperLetter`,
+`lowerLetter`, `upperRoman`, `lowerRoman`, `ordinal`, `cardinalText`, `bullet`, `none`. Levels you leave out look like the last one.
 
 ## Typing in a header or footer
 

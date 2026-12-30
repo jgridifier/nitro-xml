@@ -17,6 +17,7 @@ use super::format::{
     PARAGRAPH_BORDER_SZ, TEXT_SCALE_MAX_PERCENT, TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_STEP_PERCENT,
 };
 use super::host::{CellPath, DocxHost};
+use super::multilevel::{clear_multilevel, set_multilevel, Multilevel};
 use super::numbering::{paragraph_list, paragraph_list_kind, remove_list, set_list, ListStyle};
 use super::range_format::{split_out_runs, text_of};
 use super::restore_format::{DIRECT_RUN_PROPERTY_KEYS, PARAGRAPH_FORMAT_KEYS};
@@ -325,6 +326,7 @@ pub enum Command {
     /// Bullets or numbers on, off when every paragraph has that kind already.
     ToggleList(bool),
     List(ListStyle),
+    Multilevel(Option<Multilevel>),
     NoList,
     /// Increase / Decrease Indent (`true`: the left side), in twips. A list item moves a level.
     Indent(bool, i64),
@@ -478,6 +480,11 @@ impl Command {
                     )))
                 }
             },
+            ("multilevel", Some("none")) => Self::Multilevel(None),
+            ("multilevel", Some(list)) => match Multilevel::parse(list) {
+                Ok(list) => Self::Multilevel(Some(list)),
+                Err(e) => return Some(Err(e)),
+            },
             ("indent", None) => Self::Indent(true, INDENT_STEP_TWIPS),
             ("outdent", None) => Self::Indent(true, -INDENT_STEP_TWIPS),
             ("indent-right", None) => Self::Indent(false, INDENT_STEP_TWIPS),
@@ -580,7 +587,7 @@ impl Command {
             Self::ClearFormat => "clear formatting",
             Self::Paint(_) => "format painter",
             Self::Align(_) => "align",
-            Self::ToggleList(_) | Self::List(_) | Self::NoList => "list",
+            Self::ToggleList(_) | Self::List(_) | Self::NoList | Self::Multilevel(_) => "list",
             Self::Indent(..) => "indent",
             Self::Borders(_) => "borders",
             Self::Style(_) => "style",
@@ -625,6 +632,8 @@ impl Command {
                 set_list(host, all, &style)
             }
             Self::List(style) => set_list(host, all, style),
+            Self::Multilevel(Some(list)) => set_multilevel(host, all, list),
+            Self::Multilevel(None) => clear_multilevel(host, all),
             Self::NoList => all.iter().try_for_each(|&p| {
                 if paragraph_list(host, p).is_some() {
                     remove_list(host, p)?;

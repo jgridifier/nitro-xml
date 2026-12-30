@@ -5,6 +5,8 @@ use nitro_xml_opc::xml::{parse_xml_str, Element, Node};
 use serde_json::Value;
 
 use super::package::{PackageEdit, DOCUMENT};
+use crate::edit::multilevel::heading_style;
+use crate::edit::numbering::MAX_LEVEL;
 use crate::table_style_gallery::{style_xml, TABLE_NORMAL};
 use crate::xml_util::{get_w, named_w, ElementExt};
 
@@ -56,6 +58,79 @@ pub(super) fn add_all(root: &mut Element, mut added: Element) {
             .into_iter()
             .filter(|n| id(n).is_some_and(|id| !had.contains(&id))),
     );
+}
+
+/// `{"op":"headingList","numId","numbering":<w:numbering with the list>}`: the headings are numbered by that list; with a
+/// null `numId` by none.
+pub(super) fn heading_list(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), String> {
+    let num = op.get("numId").and_then(Value::as_i64);
+    if let Some(xml) = op.get("numbering").and_then(Value::as_str) {
+        super::story::add_lists(package, xml)?;
+    }
+    let root = root(package)?;
+    for level in 0..=MAX_LEVEL {
+        let id = heading_style(level);
+        if let (Some(_), Some(xml)) = (num, crate::default_styles::builtin_paragraph_style_xml(&id))
+        {
+            add(root, &id, &xml)?;
+        }
+        let style = root.children.iter_mut().find_map(|n| match n {
+            Node::Element(e)
+                if named_w(e, "style") && get_w(Some(e), "styleId").as_deref() == Some(&id) =>
+            {
+                Some(e)
+            }
+            _ => None,
+        });
+        if let Some(style) = style {
+            number_style(style, num.map(|num| (num, level)))?;
+        }
+    }
+    Ok(())
+}
+
+/// Give the style `w:numPr` for `list` (`numId` and level), or take away the one it has.
+fn number_style(style: &mut Element, list: Option<(i64, i64)>) -> Result<(), String> {
+    let place = |children: &[Node], before: &[&str]| {
+        let stands = |n: &Node| matches!(n, Node::Element(e) if before.contains(&&*e.local));
+        children.iter().rposition(stands).map_or(0, |i| i + 1)
+    };
+    let props = |n: &Node| matches!(n, Node::Element(e) if named_w(e, "pPr"));
+    if !style.children.iter().any(props) {
+        // It stands ahead of what a style says about its text and its tables.
+        let after = ["rPr", "tblPr", "trPr", "tcPr", "tblStylePr"];
+        let at = style
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if after.contains(&&*e.local)));
+        let at = at.unwrap_or(style.children.len());
+        let empty = parse_xml_str(&format!(r#"<w:pPr xmlns:w="{W}"/>"#));
+        let empty = empty.map_err(|e| e.to_string())?.root;
+        style.children.insert(at, Node::Element(empty));
+    }
+    let Some(Node::Element(props)) = style.children.iter_mut().find(|n| props(n)) else {
+        return Ok(());
+    };
+    props
+        .children
+        .retain(|n| !matches!(n, Node::Element(e) if named_w(e, "numPr")));
+    if let Some((num, level)) = list {
+        let xml = format!(
+            r#"<w:numPr xmlns:w="{W}"><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>"#
+        );
+        let list = parse_xml_str(&xml).map_err(|e| e.to_string())?.root;
+        let ahead = [
+            "pStyle",
+            "keepNext",
+            "keepLines",
+            "pageBreakBefore",
+            "framePr",
+            "widowControl",
+        ];
+        let at = place(&props.children, &ahead);
+        props.children.insert(at, Node::Element(list));
+    }
+    Ok(())
 }
 
 /// `{"op":"tableStyle","id","colors"}`: a built-in table style in the theme colours `colors`.

@@ -228,6 +228,7 @@ export const CONTROL_TIPS = {
       "home.shading-options": "H",
       "bullets-options": "U",
       "numbering-options": "N",
+      "home.multilevel": "M",
       borders: "B",
       spacing: "K",
       "change-case": "7",

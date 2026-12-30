@@ -596,7 +596,7 @@ pub(super) fn apply(
 }
 
 /// Put the `w:abstractNum`s and `w:num`s of `added` in `word/numbering.xml`, those it lacks.
-fn add_lists(package: &mut PackageEdit<'_>, added: &str) -> Result<(), String> {
+pub(super) fn add_lists(package: &mut PackageEdit<'_>, added: &str) -> Result<(), String> {
     if !package.has(NUMBERING_PART) {
         package.put_part(NUMBERING_PART, added, CT_NUMBERING)?;
         package.relate(DOCUMENT, NUMBERING, "numbering.xml", false)?;

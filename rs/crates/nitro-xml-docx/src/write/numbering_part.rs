@@ -3,7 +3,7 @@
 
 use indexmap::IndexMap;
 use nitro_xml_opc::small_sort::SmallSort;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use nitro_xml_opc::opc::rel_types::NUMBERING;
 use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship};
@@ -11,7 +11,7 @@ use nitro_xml_opc::write::PackageWriter;
 
 use super::comment_parts::RelWant;
 use crate::edit::host::DocxHost;
-use crate::edit::numbering::{generated_level_indent, level_text, MAX_LEVEL};
+use crate::edit::numbering::{default_levels, MAX_LEVEL};
 
 const CT_NUMBERING: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
@@ -23,9 +23,8 @@ const DOCUMENT_PART: &str = "word/document.xml";
 struct ListDef {
     num_id: u32,
     abs_id: String,
-    fmt: String,
-    lvl_text: String,
-    start: u32,
+    /// The catalog's levels, by `ilvl`.
+    levels: Map<String, Value>,
 }
 
 /// Append any catalog list the package does not already contain, and link the part.
@@ -99,28 +98,14 @@ fn defs_from_catalog(catalog: &Value) -> Vec<ListDef> {
         let Some(abs_id) = num.get("abstractNumId").and_then(|v| v.as_str()) else {
             continue;
         };
-        let lvl = abs
+        let levels = abs
             .get(abs_id)
-            .and_then(|a| a.get("levels"))
-            .and_then(|l| l.get("0"));
-        let fmt = lvl
-            .and_then(|l| l.get("numFmt"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("decimal");
-        let lvl_text = lvl
-            .and_then(|l| l.get("lvlText"))
-            .and_then(|v| v.as_str())
-            .unwrap_or(if fmt == "bullet" { "•" } else { "%1." });
-        let start = lvl
-            .and_then(|l| l.get("start"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1) as u32;
+            .and_then(|a| a.get("levels")?.as_object().cloned())
+            .unwrap_or_default();
         out.push(ListDef {
             num_id,
             abs_id: abs_id.to_owned(),
-            fmt: fmt.to_owned(),
-            lvl_text: lvl_text.to_owned(),
-            start,
+            levels,
         });
     }
     out.small_sort_by_key(|d| d.num_id);
@@ -161,24 +146,116 @@ fn merge_numbering_xml(existing: Option<&str>, defs: &[ListDef]) -> String {
     out
 }
 
+/// `w:numbering` with just the list `num` of `catalog`.
+pub(crate) fn definition_xml(catalog: &Value, num: u32) -> Option<String> {
+    let def = defs_from_catalog(catalog)
+        .into_iter()
+        .find(|d| d.num_id == num)?;
+    Some(merge_numbering_xml(None, &[def]))
+}
+
 /// All nine levels, as the catalog holds them, so Tab-demoted items reopen with a defined `ilvl`.
 fn abstract_xml(def: &ListDef) -> String {
+    let first = def.levels.get("0");
+    let text_of = |l: Option<&Value>, key: &str| Some(l?.get(key)?.as_str()?.to_owned());
+    let fmt = text_of(first, "numFmt").unwrap_or_else(|| "decimal".into());
+    let bullet = fmt == "bullet";
+    let text = text_of(first, "lvlText");
+    let text = text.unwrap_or_else(|| if bullet { "•" } else { "%1." }.into());
+    let defaults = default_levels(&fmt, &text);
+    let level = |n: i64| {
+        let key = n.to_string();
+        def.levels.get(&key).unwrap_or(&defaults[&key])
+    };
     let mut levels = String::new();
-    for level in 0..=MAX_LEVEL {
-        let text = level_text(&def.fmt, &def.lvl_text, level);
-        let left = generated_level_indent(level);
-        let ind = format!(r#"<w:pPr><w:ind w:left="{left}" w:hanging="360"/></w:pPr>"#);
-        let start = if level == 0 { def.start } else { 1 };
-        levels.push_str(&format!(
-            r#"<w:lvl w:ilvl="{level}"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/>{ind}</w:lvl>"#,
-            fmt = xml_attr(&def.fmt),
-            text = xml_attr(&text),
-        ));
+    for n in 0..=MAX_LEVEL {
+        levels.push_str(&level_xml(n, level(n)));
     }
+    // A list whose levels are of different kinds, or name the ones above, is one of Word's multilevel lists.
+    let second = level(1);
+    let multi = text_of(Some(second), "numFmt").as_deref() != Some(&fmt)
+        || text_of(Some(second), "lvlText").is_some_and(|t| t.contains("%1"))
+        || second.get("paragraphStyleId").is_some();
+    let kind = if multi {
+        r#"<w:multiLevelType w:val="multilevel"/>"#
+    } else {
+        ""
+    };
     format!(
-        r#"<w:abstractNum w:abstractNumId="{abs}">{levels}</w:abstractNum>"#,
+        r#"<w:abstractNum w:abstractNumId="{abs}">{kind}{levels}</w:abstractNum>"#,
         abs = xml_attr(&def.abs_id),
     )
+}
+
+/// One `w:lvl`, its children in the schema's order.
+fn level_xml(n: i64, level: &Value) -> String {
+    let number = |key: &str| level.get(key).and_then(Value::as_i64);
+    let text = |key: &str| level.get(key).and_then(Value::as_str);
+    let mut out = format!(r#"<w:lvl w:ilvl="{n}">"#);
+    let mut put = |name: &str, value: Option<String>| {
+        if let Some(value) = value {
+            out.push_str(&format!(r#"<w:{name} w:val="{}"/>"#, xml_attr(&value)));
+        }
+    };
+    put("start", Some(number("start").unwrap_or(1).to_string()));
+    put("numFmt", Some(text("numFmt").unwrap_or("decimal").into()));
+    put("lvlRestart", number("lvlRestart").map(|n| n.to_string()));
+    put("pStyle", text("paragraphStyleId").map(str::to_owned));
+    if level.get("isLgl") == Some(&Value::Bool(true)) {
+        put("isLgl", Some("1".into()));
+    }
+    let suffix = match text("suffix") {
+        Some("space") => Some("space"),
+        Some("none") => Some("nothing"),
+        _ => None,
+    };
+    put("suff", suffix.map(str::to_owned));
+    put("lvlText", Some(text("lvlText").unwrap_or("").into()));
+    put("lvlJc", text("lvlJc").map(str::to_owned));
+    let mut paragraph = String::new();
+    if let Some(at) = number("tabStopTwips") {
+        paragraph.push_str(&format!(
+            r#"<w:tabs><w:tab w:val="num" w:pos="{at}"/></w:tabs>"#
+        ));
+    }
+    let ind: String = [
+        ("indentLeftTwips", "left"),
+        ("hangingTwips", "hanging"),
+        ("firstLineTwips", "firstLine"),
+    ]
+    .into_iter()
+    .filter_map(|(key, name)| Some(format!(r#" w:{name}="{}""#, number(key)?)))
+    .collect();
+    if !ind.is_empty() {
+        paragraph.push_str(&format!("<w:ind{ind}/>"));
+    }
+    if !paragraph.is_empty() {
+        out.push_str(&format!("<w:pPr>{paragraph}</w:pPr>"));
+    }
+    if let Some(marker) = level.get("markerFormat") {
+        let mut run = String::new();
+        if let Some(font) = marker.get("fontFamily").and_then(Value::as_str) {
+            let font = xml_attr(font);
+            run.push_str(&format!(
+                r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:hint="default"/>"#
+            ));
+        }
+        for (key, name) in [("bold", "b"), ("italic", "i")] {
+            if marker.get(key) == Some(&Value::Bool(true)) {
+                run.push_str(&format!("<w:{name}/>"));
+            }
+        }
+        if let Some(color) = marker.get("color").and_then(Value::as_str) {
+            let color = xml_attr(color.trim_start_matches('#'));
+            run.push_str(&format!(r#"<w:color w:val="{color}"/>"#));
+        }
+        if let Some(size) = marker.get("fontSizeHalfPoints").and_then(Value::as_i64) {
+            run.push_str(&format!(r#"<w:sz w:val="{size}"/>"#));
+        }
+        out.push_str(&format!("<w:rPr>{run}</w:rPr>"));
+    }
+    out.push_str("</w:lvl>");
+    out
 }
 
 fn num_xml(def: &ListDef) -> String {

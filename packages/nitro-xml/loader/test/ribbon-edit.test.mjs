@@ -335,7 +335,7 @@ describe("Office ribbon manifests", () => {
       "home.cut", "home.copy", "home.paste", "home.format-painter", "home.font-name", "home.bold", "home.strikethrough",
       "home.underline=double", "home.font-color", "home.highlight", "home.clear-format", "home.change-case=upper",
       "home.caps", "home.small-caps", "home.hidden", "home.double-strike", "home.expand-spacing", "home.scale-up",
-      "home.align-justify", "home.bullets", "home.numbering", "home.indent", "home.paragraph",
+      "home.align-justify", "home.bullets", "home.numbering", "home.multilevel=decimal", "home.multilevel=headings-decimal", "home.multilevel=none", "home.indent", "home.paragraph",
       "home.line-spacing=1.5", "home.space-before", "home.space-after", "home.shading",
       "home.borders=none", "home.borders=bottom", "home.borders=top", "home.borders=left", "home.borders=right",
       "home.borders=all", "home.borders=outside", "home.borders=inside", "home.page-break-before",

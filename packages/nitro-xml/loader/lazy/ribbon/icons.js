@@ -123,6 +123,7 @@ export const ICONS = {
   justify: '<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>',
   wrap: '<path d="M4 6h16M4 12h12a3 3 0 0 1 0 6h-4M4 18h4"/><path class="a" d="M14 16l-2 2 2 2"/>',
   bullet: '<circle class="a" cx="5.5" cy="7" r="1.3"/><circle class="a" cx="5.5" cy="12" r="1.3"/><circle class="a" cx="5.5" cy="17" r="1.3"/><path d="M9 7h11M9 12h11M9 17h11"/>',
+  multilevel: '<path class="a" d="M2.5 6h2.5M6 12h2.5M9.5 18H12"/><path d="M8 6h12M11.5 12H20M15 18h5"/>',
   numbering: '<path class="a" d="M3.5 8.2V5.2L2.4 6M3 12.2h2.4M3 16h2.4M4.2 12.2V16"/><path d="M9 7h11M9 12h11M9 17h11"/>',
   indent: '<path d="M4 6h16M10 10h10M10 14h10M4 18h16"/><path class="a" d="M4 12h4M6 10.5l2 1.5-2 1.5"/>',
   outdent: '<path d="M4 6h16M10 10h10M10 14h10M4 18h16"/><path class="a" d="M8 12H4M6 10.5L4 12l2 1.5"/>',

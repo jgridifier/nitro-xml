@@ -39,6 +39,7 @@ fn apply(package: &mut PackageEdit<'_>, host: &DocxHost, op: &Value) -> Result<(
     match op.get("op").and_then(Value::as_str).unwrap_or("") {
         "section" => section::apply(package, op),
         "sectionBreak" => header_footer::section_break(package, op),
+        "headingList" => styles::heading_list(package, op),
         "tableStyle" => styles::table_style(package, op),
         "headerFooter" => header_footer::apply(package, op),
         "story" => story::apply(package, host, op),

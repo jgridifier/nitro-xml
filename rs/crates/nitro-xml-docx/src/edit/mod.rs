@@ -15,6 +15,7 @@ pub mod header_footer;
 pub mod home;
 pub mod host;
 pub mod insert;
+pub mod multilevel;
 pub mod numbering;
 pub mod paste;
 pub mod range_format;

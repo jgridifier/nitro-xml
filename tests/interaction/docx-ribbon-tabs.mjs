@@ -155,6 +155,22 @@ try {
 	const stories = [1, 2, 3, 4].map((n) => part(`word/header${n}.xml`) + part(`word/footer${n}.xml`)).join('');
 	check(stories.includes('Quarterly report') && /instrText[^>]*> ?PAGE/.test(stories) && stories.includes('>Acme<'), 'the header and footer typed on the page are not in the saved file');
 
+	// Home > Multilevel List: the tile's numbers on the page, Tab for the next level, and headings numbered by their styles.
+	await caretIn('This sample');
+	await press('Home', 'home.multilevel', 'home.multilevel=decimal');
+	check(await line('1.This sample'), 'the multilevel list has no 1. on the page');
+	await caretIn('This sample');
+	await page.keyboard.press('Tab');
+	await page.waitForTimeout(400);
+	check(await line('1.1.This sample'), 'Tab does not make 1.1. of the list item');
+	await press('Home', 'home.multilevel', 'home.multilevel=headings-decimal');
+	check(await line('1What we'), 'the headings are not numbered');
+	part = await parts();
+	check(/<w:lvlText w:val="%1.%2."\/>/.test(part('word/numbering.xml')) && part('word/styles.xml').includes('<w:numPr>'), 'the lists did not reach the saved file');
+	for (let i = 0; i < 3; i++) await page.keyboard.press('Control+z');
+	await page.waitForTimeout(400);
+	check(!(await line('1.1.This sample')), 'undo does not take the list away');
+
 	// Insert > Pictures: the file picked goes in; a press picks it, its tab comes, a corner handle resizes it.
 	await caretIn('This sample');
 	const chooser = page.waitForEvent('filechooser', { timeout: 15_000 });

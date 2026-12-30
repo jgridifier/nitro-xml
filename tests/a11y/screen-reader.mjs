@@ -379,8 +379,9 @@ async function word(browser, base, r) {
 			undefined,
 			{ timeout: T, polling: 50 },
 		);
-		const tree = await snap(page, 'docx');
+		// The region gets its role and name from a chunk that loads after the first paint; this waits for it.
 		const doc = await page.locator('nitro-docx [role=document]').ariaSnapshot();
+		const tree = await snap(page, 'docx');
 		r.check('docx document region is labelled', /document "[^"]+\.docx"|document "pictures\.docx"/.test(tree), tree.slice(0, 200));
 		r.check('docx Heading 1 is a heading with level 1', /heading "What we shipped" \[level=1\]/.test(tree), tree.slice(0, 600));
 		r.check('docx bullet paragraphs are a list of listitems', /- list:\s*\n\s*- listitem[^\n]*\n\s*- listitem[^\n]*\n\s*- listitem/.test(tree), tree.slice(0, 900));

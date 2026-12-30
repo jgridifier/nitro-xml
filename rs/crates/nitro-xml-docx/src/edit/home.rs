@@ -826,7 +826,7 @@ fn is_on(run: &Value, key: &str) -> bool {
     run.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn error(message: &str) -> EditError {
+pub(super) fn error(message: &str) -> EditError {
     EditError::Other {
         message: message.to_owned(),
     }
@@ -895,7 +895,7 @@ fn paragraph_spec(spec: &str) -> Result<Map<String, Value>, String> {
     Ok(patch)
 }
 
-fn patch_paragraph(
+pub(super) fn patch_paragraph(
     host: &mut DocxHost,
     p: usize,
     patch: &Map<String, Value>,
@@ -1081,24 +1081,34 @@ fn changed_words(was: &str, now: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// The look of run `r` of paragraph `p`, with its styles worked in.
+pub(super) fn look_of(host: &DocxHost, p: usize, r: usize) -> Map<String, Value> {
+    let mut run = obj(resolved_run(host, p, r));
+    run.retain(|k, _| is_look(k) || k == "highlight");
+    run
+}
+
+/// Every property of paragraph `p` itself; `null` for one it does not set.
+pub(super) fn paragraph_look(host: &DocxHost, p: usize) -> Map<String, Value> {
+    let block = host.paragraph(p).ok().and_then(Value::as_object);
+    PARAGRAPH_FORMAT_KEYS
+        .iter()
+        .map(|k| {
+            let value = block.and_then(|b| b.get(*k)).cloned();
+            ((*k).to_owned(), value.unwrap_or(Value::Null))
+        })
+        .collect()
+}
+
 /// What the Format Painter picks up at a selection (`at`: a run of its first paragraph).
 pub fn pick_up(host: &DocxHost, span: &Span, at: usize) -> Painted {
     let Some(&p) = span.paragraphs.first() else {
         return Painted::default();
     };
-    let mut run = obj(resolved_run(host, p, at));
-    run.retain(|k, _| is_look(k) || k == "highlight");
-    let paragraph = span.whole.then(|| {
-        let block = host.paragraph(p).ok().and_then(Value::as_object);
-        PARAGRAPH_FORMAT_KEYS
-            .iter()
-            .map(|k| {
-                let value = block.and_then(|b| b.get(*k)).cloned();
-                ((*k).to_owned(), value.unwrap_or(Value::Null))
-            })
-            .collect()
-    });
-    Painted { run, paragraph }
+    Painted {
+        run: look_of(host, p, at),
+        paragraph: span.whole.then(|| paragraph_look(host, p)),
+    }
 }
 
 fn paint(host: &mut DocxHost, span: &Span, from: &Painted) -> Result<(), EditError> {
@@ -1107,32 +1117,44 @@ fn paint(host: &mut DocxHost, span: &Span, from: &Painted) -> Result<(), EditErr
             patch_paragraph(host, p, paragraph)?;
         }
     }
+    for &(p, a, b) in &span.slices {
+        dress_text(host, p, a, b, &from.run)?;
+    }
+    Ok(())
+}
+
+/// Make the text `from..to` of paragraph `p` look like `look` (a [`look_of`]), whatever its style says.
+pub(super) fn dress_text(
+    host: &mut DocxHost,
+    p: usize,
+    from: usize,
+    to: usize,
+    look: &Map<String, Value>,
+) -> Result<(), EditError> {
     let plain: Map<String, Value> = DIRECT_RUN_PROPERTY_KEYS
         .iter()
         .filter(|k| is_look(k) || **k == "highlight")
         .map(|k| ((*k).to_owned(), Value::Null))
         .collect();
-    for &(p, a, b) in &span.slices {
-        for r in split_out_runs(host, p, a, b)? {
-            patch_run(host, p, r, &plain)?;
-            // Only what the text's own style does not already show.
-            let base = resolved_run(host, p, r);
-            let mut patch = Map::new();
-            for key in DIRECT_RUN_PROPERTY_KEYS {
-                let (want, has) = (from.run.get(*key), base.get(*key));
-                if want == has {
-                    continue;
-                }
-                let value = match (want, has) {
-                    (Some(v), _) => v.clone(),
-                    (None, Some(Value::Bool(true))) => json!(false),
-                    (None, _) if *key == "color" => json!("#000000"),
-                    (None, _) => Value::Null,
-                };
-                patch.insert((*key).to_owned(), value);
+    for r in split_out_runs(host, p, from, to)? {
+        patch_run(host, p, r, &plain)?;
+        // Only what the text's own style does not already show.
+        let base = resolved_run(host, p, r);
+        let mut patch = Map::new();
+        for key in DIRECT_RUN_PROPERTY_KEYS {
+            let (want, has) = (look.get(*key), base.get(*key));
+            if want == has {
+                continue;
             }
-            patch_run(host, p, r, &patch)?;
+            let value = match (want, has) {
+                (Some(v), _) => v.clone(),
+                (None, Some(Value::Bool(true))) => json!(false),
+                (None, _) if *key == "color" => json!("#000000"),
+                (None, _) => Value::Null,
+            };
+            patch.insert((*key).to_owned(), value);
         }
+        patch_run(host, p, r, &patch)?;
     }
     Ok(())
 }

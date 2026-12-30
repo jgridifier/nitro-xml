@@ -1109,16 +1109,33 @@ impl DocxState {
         self.caret_json()
     }
 
-    /// Paste plain text at the caret, or over the selection `start..end` (view positions), as ONE
+    /// The text of the selection `a..b` (view positions) with its look, for the clipboard: `docx-copy`. `None` when
+    /// it has no text or crosses a table cell edge.
+    pub fn copy_rich(&self, a: ViewPos, b: ViewPos) -> Option<serde_json::Value> {
+        let (a, b) = (
+            self.view_to_block(a.0, a.1, a.2)?,
+            self.view_to_block(b.0, b.1, b.2)?,
+        );
+        let host = &self.edit.as_ref()?.session.host;
+        nitro_xml_docx::edit::clip::capture(host, a, b)
+    }
+
+    /// Paste text at the caret, or over the selection `start..end` (view positions), as ONE
     /// `pasteText` command: line breaks become paragraph breaks, one undo step. The caller runs
     /// `refresh_view` once afterwards. Returns the caret JSON after the pasted text.
     pub fn paste_text(
         &mut self,
         sel: Option<(ViewPos, ViewPos)>,
         text: &str,
+        rich: Option<&serde_json::Value>,
     ) -> Result<(Option<serde_json::Value>, usize), String> {
         self.stamp_track_date();
         self.typing = None;
+        // The look comes with its own text (`docx-copy`, or another program's HTML).
+        let own = rich.and_then(nitro_xml_docx::edit::clip::RichText::parse);
+        let own = own.map(|r| r.text());
+        let rich = rich.filter(|_| own.is_some());
+        let text = own.as_deref().unwrap_or(text);
         let pasted = nitro_xml_docx::edit::paste::paste_lines(text).map_err(edit_err)?;
         let (from, to) = match sel {
             Some((a, b)) => {
@@ -1137,7 +1154,7 @@ impl DocxState {
             }
         };
         let mut args = serde_json::json!({
-            "blockIndex": from.0, "offset": from.1, "text": text,
+            "blockIndex": from.0, "offset": from.1, "text": text, "rich": rich,
         });
         if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
             obj.insert("endBlockIndex".into(), to.0.into());
@@ -1284,7 +1301,7 @@ fn canonical_command(id: &str) -> &str {
     match id {
         "home.cut" => "cut",
         "home.copy" => "copy",
-        "home.paste" => "paste",
+        "home.paste" | "home.paste-text" => "paste",
         "home.bold" => "bold",
         "home.italic" => "italic",
         "home.underline" => "underline",
@@ -2205,7 +2222,7 @@ mod tests {
         state.edit.as_mut().unwrap().session.host.blocks[0]["align"] = serde_json::json!("center");
         let saved_before = state.save_bytes(&bytes).unwrap();
         let before = para_texts(&state);
-        state.paste_text(None, "a\tb\r\nc\rd\n").unwrap();
+        state.paste_text(None, "a\tb\r\nc\rd\n", None).unwrap();
         let after = para_texts(&state);
         assert_eq!(&after[..4], ["Page 1 a\tb", "c", "d", "seed=4"]);
         assert_eq!(after.len(), before.len() + 3);
@@ -2224,6 +2241,43 @@ mod tests {
     }
 
     #[test]
+    fn copy_and_paste_keep_the_look_in_the_saved_file_as_one_undo_step() {
+        // Catches: Ctrl+C and Ctrl+V in a document losing bold (the clipboard carried plain text), the look counted as a
+        // second undo step, or an undo that leaves the saved file changed.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let saved = state.save_bytes(&bytes).unwrap();
+        let (id0, id1) = (block_id_at(&state, 0), block_id_at(&state, 1));
+        let t0 = para_texts(&state)[0].chars().count();
+        state
+            .format_selection("home.bold", (&id0, 0, t0), (&id0, 4, t0))
+            .unwrap()
+            .unwrap();
+        let rich = state.copy_rich((&id0, 0, t0), (&id0, 6, t0)).expect("rich");
+        assert_eq!(rich["lines"][0]["runs"][0]["text"], "Page");
+        let t1 = para_texts(&state)[1].chars().count();
+        let steps = done_len(&state);
+        state
+            .paste_text(Some(((&id1, t1, t1), (&id1, t1, t1))), "", Some(&rich))
+            .unwrap();
+        assert_eq!(done_len(&state), steps + 1);
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[1]["runs"].clone();
+        let bold: Vec<_> = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["bold"] == true)
+            .collect();
+        assert_eq!(
+            (bold.len(), &bold[0]["text"]),
+            (1, &serde_json::json!("Page"))
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved);
+    }
+
+    #[test]
     fn catches_paste_over_a_cross_paragraph_selection_keeping_the_old_text() {
         // Catches: pasting over a selection that spans paragraphs leaving part of the selected
         // text or joining the wrong paragraphs, or recording more than one undo step.
@@ -2236,7 +2290,7 @@ mod tests {
         let t2 = before[2].chars().count();
         // From after "Page 1 " in paragraph 0 to 2 chars into paragraph 2.
         let sel = Some(((id0.as_str(), 7, t0), (id2.as_str(), 2, t2)));
-        state.paste_text(sel, "X\nY").unwrap();
+        state.paste_text(sel, "X\nY", None).unwrap();
         let after = para_texts(&state);
         let tail: String = before[2].chars().skip(2).collect();
         assert_eq!(after[0], "Page 1 X");
@@ -2300,7 +2354,7 @@ mod tests {
         // Tracked insertion, then its acceptance.
         state.dispatch_chrome("review.author=Ada").unwrap();
         state.dispatch_chrome("review.track-on").unwrap();
-        state.paste_text(None, "zzq").unwrap();
+        state.paste_text(None, "zzq", None).unwrap();
         let saved = state.save_bytes(&bytes).unwrap();
         assert!(
             zip_document_xml(&saved).contains("<w:ins "),
@@ -2331,7 +2385,7 @@ mod tests {
         let t0 = para_texts(&state)[0].chars().count();
         // Select "seed" in "Page 1 seed=4".
         let sel = Some(((id0.as_str(), 7, t0), (id0.as_str(), 11, t0)));
-        state.paste_text(sel, "one\ntwo").unwrap();
+        state.paste_text(sel, "one\ntwo", None).unwrap();
         assert_eq!(done_len(&state), 1);
         let saved = state.save_bytes(&bytes).unwrap();
         let reopened = DocxState::open(&saved).unwrap();
@@ -2386,7 +2440,7 @@ mod tests {
         // recording history instead of being refused with its code.
         let mut state = doc_state();
         for text in ["", "\u{0}\u{1b}"] {
-            let err = state.paste_text(None, text).unwrap_err();
+            let err = state.paste_text(None, text, None).unwrap_err();
             assert!(err.starts_with("paste_bad_argument: "), "{err}");
         }
         let edit = state.edit.as_mut().unwrap();
@@ -2411,7 +2465,7 @@ mod tests {
         let (id0, id1) = (block_id_at(&state, 0), block_id_at(&state, 1));
         let (t0, t1) = (before[0].chars().count(), before[1].chars().count());
         let sel = Some(((id0.as_str(), 7, t0), (id1.as_str(), 3, t1)));
-        state.paste_text(sel, "NEW").unwrap();
+        state.paste_text(sel, "NEW", None).unwrap();
         assert_eq!(done_len(&state), 1);
         let reopened = DocxState::open(&state.save_bytes(&bytes).unwrap()).unwrap();
         let runs: Vec<(String, String)> = reopened.session.model.blocks[0]["runs"]
@@ -2452,7 +2506,7 @@ mod tests {
         // a page break.
         let bytes = fixture_bytes();
         let mut state = doc_state();
-        let (_, removed) = state.paste_text(None, "a\u{B}b\u{C}c\0d").unwrap();
+        let (_, removed) = state.paste_text(None, "a\u{B}b\u{C}c\0d", None).unwrap();
         assert_eq!(removed, 1, "only the NUL is removed and counted");
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         let flat: Vec<(String, String)> = runs

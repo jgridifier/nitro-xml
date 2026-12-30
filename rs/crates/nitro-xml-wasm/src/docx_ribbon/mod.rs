@@ -101,6 +101,7 @@ const ENGINE_ITEMS: &[Item] = &[
     ("home.cut", "Cut"),
     ("home.copy", "Copy"),
     ("home.paste", "Paste"),
+    ("home.paste-text", "Keep Text Only"),
     ("home.bold", "Bold"),
     ("home.italic", "Italic"),
     ("home.underline", "Underline"),

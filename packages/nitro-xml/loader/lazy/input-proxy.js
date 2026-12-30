@@ -94,6 +94,7 @@ export function attach(el) {
   // Jobs that must wait before they can dispatch anything (clipboard reads, F2 after the selection sync): one at a time.
   let queue = Promise.resolve();
   let slowJobs = 0;
+  let plainAt = -Infinity; // when Ctrl+Shift+V went down: Word's Keep Text Only
   // Everything dispatched so far (never rejects): a slow job starts only after those keys were answered.
   let sent = Promise.resolve();
 
@@ -248,6 +249,7 @@ export function attach(el) {
     // itself (Firefox's Ctrl+Shift+P private window) never reaches the page, and nothing can cancel that one.
     if (el.localName === "nitro-xlsx" && CMD_KEY(e) && (/^[90()&_]$/.test(e.key) || (e.shiftKey && /^[fpu]$/i.test(e.key)))) e.preventDefault();
     if (CMD_KEY(e) && (e.key === "x" || e.key === "X")) cutKeyAt = performance.now();
+    if (CMD_KEY(e) && /^v$/i.test(e.key)) plainAt = e.shiftKey ? performance.now() : -Infinity;
     // A textarea with nothing selected may fire no copy / cut event, so the shape clipboard keys are taken here.
     if (CMD_KEY(e) && !e.shiftKey && /^[cx]$/i.test(e.key) && editable() && shapeSelected()) {
       e.preventDefault();
@@ -561,6 +563,7 @@ export function attach(el) {
   // PowerPoint: with a shape selected (not text editing) the clipboard keys run the ribbon's
   // Copy / Cut / Paste commands on the shapes; while text is edited they act on the text.
   const isPptx = el.localName === "nitro-pptx";
+  const isDocx = el.localName === "nitro-docx";
   const editingText = () => !!(el._nxPptxEditing && el._nxPptxEditing());
   const shapeSelected = () => isPptx && !editingText() && !!sr.querySelector(".pptx-sel");
   let shapeText = null; // plain text of the last in-deck shape copy, to tell it from text copied elsewhere
@@ -633,6 +636,7 @@ export function attach(el) {
     // Shapes copied in this deck paste as shapes (the system clipboard only carries their text).
     if (isPptx && !editingText() && (!text || inDeckClip(text))) return void shapeCmd("home.paste");
     if (isPptx && !editingText()) return void pasteExternal(text);
+    if (isDocx) return void (text && pasteText(text, performance.now() - plainAt < 1000 ? "text" : "", (e.clipboardData && e.clipboardData.getData("text/html")) || ""));
     if (text || (isXlsx && lastCells)) void pasteText(text);
   });
   // Text paste (docx, pptx, a cell being edited) dispatches at once like typed text; only xlsx's range paste waits (clipboard / selection reads).
@@ -773,7 +777,7 @@ export function attach(el) {
         }
       });
     });
-  const pasteText = (text, mode) => {
+  const pasteText = (text, mode, html) => {
     if (isXlsx && !editingCell()) {
       return enqueue(async () => {
         const { rg, sheet } = await sel();
@@ -795,7 +799,7 @@ export function attach(el) {
         if (paste) await afterPaste(paste);
       });
     }
-    const job = isXlsx ? () => pasteCellEdit(text) : el.localName === "nitro-docx" ? () => pasteDocx(text) : () => pastePptx(text);
+    const job = isXlsx ? () => pasteCellEdit(text) : isDocx ? () => (el._nxInTurn ? el._nxInTurn(() => pasteDocx(text, mode, html)) : pasteDocx(text, mode, html)) : () => pastePptx(text);
     return slowJobs ? enqueue(job) : job().catch(report);
   };
   /** Control characters the engine dropped from a paste are said so, never silently. */
@@ -835,11 +839,25 @@ export function attach(el) {
     await pasteOp("xlsx-edit-paste", { text });
     el._tick();
   };
+  /**
+   * The text with its look: what this document's own Copy took, when the clipboard still holds it, else the HTML beside
+   * the text. Null pastes the text alone (Keep Text Only, or nothing better came along).
+   */
+  const richOf = async (text, mode, html) => {
+    if (mode === "text") return null;
+    const same = (a, b) => a.replace(/\r\n?/g, "\n") === b.replace(/\r\n?/g, "\n");
+    const own = el._nxWordCopy;
+    if (own && own.d === el._d && same(own.text, text)) {
+      const rich = await own.rich;
+      if (rich) return rich;
+    }
+    return html ? (await import("./docx-clip.js")).fromHtml(html) : null;
+  };
   /** Word: the whole text replaces the selection as ONE engine command (one undo step, one repaint). */
-  const pasteDocx = async (text) => {
+  const pasteDocx = async (text, mode, html) => {
     el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
     const s = el._nxSelectionArg && el._nxSelectionArg();
-    const r = await el.shellAction("docx-paste", JSON.stringify({ text, sel: (s && s.selection) || null }));
+    const r = await el.shellAction("docx-paste", JSON.stringify({ text, sel: (s && s.selection) || null, rich: await richOf(text, mode, html) }));
     if (el._ch) applyChromePatch(el._ch, r);
     // Word maps VT to a line break and FF to a page break; other control characters are dropped, and said so.
     warnRemoved(r);
@@ -922,6 +940,33 @@ export function attach(el) {
         return void (await pasteExternal(text));
       }
       return shell(op, arg);
+    };
+  }
+
+  if (isDocx) {
+    // The Paste button and its menu read the system clipboard themselves: text with its look, or the text alone.
+    const shell = el.shellAction.bind(el);
+    el.shellAction = async (op, arg) => {
+      if (op !== "cmd" || !/^(home\.)?paste(-text)?$/.test(arg)) return shell(op, arg);
+      const cb = navigator.clipboard;
+      let text = "";
+      let html = "";
+      try {
+        if (arg !== "home.paste-text" && cb.read) {
+          for (const item of await cb.read()) {
+            const get = async (type) => (item.types.includes(type) ? (await item.getType(type)).text() : "");
+            text ||= await get("text/plain");
+            html ||= await get("text/html");
+            const image = item.types.find((t) => t.startsWith("image/"));
+            if (!text && image) return void (await pasteImage(new File([await item.getType(image)], "image", { type: image })));
+          }
+        } else text = await cb.readText();
+      } catch (err) {
+        // Denied or unsupported: the last copy in this document still pastes; with none, say so instead of pasting nothing.
+        if (!el._nxWordCopy) return void (await import("./clipboard-denied.js")).report(el, err, "paste");
+        text = el._nxWordCopy.text;
+      }
+      if (text) await pasteText(text, arg === "home.paste-text" ? "text" : "", html);
     };
   }
 

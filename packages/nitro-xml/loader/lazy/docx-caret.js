@@ -24,7 +24,7 @@ const STYLE =
 
 const CARET_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
 /** The Home tab acts on the selected text or its paragraphs; the clipboard has its own path. */
-const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste$|find$|replace$)|bold$|italic$|underline$|strike$|insert\.link=|tabledesign\.|tablelayout\.)/.test(id);
+const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste(?:-text)?$|find$|replace$)|bold$|italic$|underline$|strike$|insert\.link=|tabledesign\.|tablelayout\.)/.test(id);
 /** One that can take the selected paragraphs away or move them: the engine places the caret, and the selection goes. */
 const isTableShape = (id) => /^tablelayout\.(merge|split|split-table|to-text|sort|delete-\w+|(row|col)-\w+)(=|$)/.test(id);
 
@@ -790,6 +790,17 @@ export function attach(el) {
   // it clears the selection (text replayed by the input proxy arrives as a burst of calls, and must not replace it again),
   // or a caret move that itself waits for the keys before it (below).
   const turns = keyTurns();
+  /** Run `work` (a paste) in its turn: after what the keys before it wait for, and with the keys after it waiting. */
+  el._nxInTurn = async (work) => {
+    const turn = turns.next();
+    const release = turns.hold(turn);
+    try {
+      for (let wait; (wait = turns.ahead(turn)); ) await wait;
+      return await work();
+    } finally {
+      release();
+    }
+  };
   // Keys sent and not yet answered. Home, End, Up and Down read the painted lines, so they wait for the paint of the keys
   // before them: Home right after Enter went to the line the caret had just left, and the next letter with it (#1044).
   let keysOut = 0;
@@ -1122,13 +1133,18 @@ export function attach(el) {
     if (isCopy || isCut) {
       const text = selText();
       if (text) {
+        // The same text with its look, asked for before Cut takes it away: a paste here uses it as it is, other programs get HTML.
+        const copy = { text, d: el._d, rich: editable() ? origAction("docx-copy", selArg()).then((r) => (r && r.rich) || null) : Promise.resolve(null) };
+        el._nxWordCopy = copy;
+        const html = copy.rich.then(async (rich) => rich && (await import("./docx-clip.js")).toHtml(rich));
+        html.catch((e) => el._emitError(e));
         await copyOrCut(el, text, isCut && (async () => {
           const sa = selArg();
           const dr = sa && (await origAction("docx-sel-delete", sa));
           anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
           drawHighlights();
           if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
-        }));
+        }), html);
         return { c: text };
       }
     }
@@ -1202,7 +1218,7 @@ export function attach(el) {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
     el._detachSpell && el._detachSpell();
     st.remove(); bar.remove(); hl.remove(); el.shellAction = originalAction; el._nxc = 0;
-    el._nxSelectRange = null; el._nxAfterPaste = null;
+    el._nxSelectRange = null; el._nxAfterPaste = null; el._nxInTurn = null; el._nxWordCopy = null;
     el._nxSel = null;
   };
 }

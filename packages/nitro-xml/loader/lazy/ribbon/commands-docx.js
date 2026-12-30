@@ -29,11 +29,17 @@ const page = (command, key, value, icon, label, tip) => it(`layout.${command}=${
 
 const clipboard = () => ({
   g: "Clipboard",
-  big: [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")],
+  big: [
+    it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
+    splitBig("paste", "Paste", [
+      it("home.paste", "paste", "Keep Source Formatting", "Paste with its formatting (Ctrl+V)"),
+      it("home.paste-text", "clear", "Keep Text Only", "Paste the text alone (Ctrl+Shift+V)"),
+    ]),
+  ],
   rows: [
     [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)", { lbl: 1 })],
     [it("home.copy", "copy", "Copy", "Copy (Ctrl+C)", { lbl: 1 })],
-    [{ ...formatPainter, lbl: 1 }],
+    [{ ...formatPainter, t: formatPainter.t.replace("Ctrl+Shift+C copies, Ctrl+Shift+V", "Ctrl+Alt+C copies, Ctrl+Alt+V"), lbl: 1 }],
   ],
 });
 

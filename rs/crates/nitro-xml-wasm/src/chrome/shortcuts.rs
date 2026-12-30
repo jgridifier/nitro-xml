@@ -773,8 +773,13 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+Alt+1"], "Heading 1", "home.style-heading-1"),
     cmd(&["Mod+Alt+2"], "Heading 2", "home.style-heading-2"),
     cmd(&["Mod+Alt+3"], "Heading 3", "home.style-heading-3"),
-    cmd(&["Mod+Shift+C"], "Copy Formatting", "home.format-copy"),
-    cmd(&["Mod+Shift+V"], "Paste Formatting", "home.format-paste"),
+    // Ctrl+Shift+V is the browser's paste without formatting, which is Word's Keep Text Only (lazy/input-proxy.js).
+    cmd(
+        &["Mod+Alt+C", "Mod+Shift+C"],
+        "Copy Formatting",
+        "home.format-copy",
+    ),
+    cmd(&["Mod+Alt+V"], "Paste Formatting", "home.format-paste"),
     cmd(
         &["Mod+Shift+>", "Mod+Shift+.", "Mod+]"],
         "Increase Font Size",

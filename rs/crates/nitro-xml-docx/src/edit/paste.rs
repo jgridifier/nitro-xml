@@ -6,6 +6,7 @@
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::Value;
 
+use super::clip::{dress, RichText};
 use super::host::{CellPath, DocxHost};
 use super::text::{
     delete_text, insert_break_run, insert_text, join_paragraph, split_paragraph_runs,
@@ -129,7 +130,7 @@ fn paragraph_after(host: &DocxHost, bi: usize, n: usize) -> Result<usize, EditEr
     }
 }
 
-fn same_story(host: &DocxHost, a: usize, b: usize) -> bool {
+pub(super) fn same_story(host: &DocxHost, a: usize, b: usize) -> bool {
     match (host.cell_path(a), host.cell_path(b)) {
         (None, None) => true,
         (Some(x), Some(y)) => (x.block, x.row, x.col) == (y.block, y.row, y.col),
@@ -195,11 +196,16 @@ fn delete_range(
 /// The text goes in first and the old range, now after it, is deleted, so the offsets of the
 /// range are computed from the shape of the paste and no edit disturbs another's positions.
 /// Tracked, the pasted text is one insertion by the author and the old range is struck after it.
+///
+/// With `rich` (whose [`RichText::text`] is `text`) the text keeps its look. A paragraph whose end is pasted takes the
+/// source's paragraph format, except the one the caret splits; the last one keeps the format it has, unless a whole
+/// paragraph went into an empty one.
 pub fn paste_text(
     host: &mut DocxHost,
     from: (usize, usize),
     to: Option<(usize, usize)>,
     text: &str,
+    rich: Option<&RichText>,
 ) -> Result<(), EditError> {
     let lines = paste_lines(text)?.lines;
     let (from, to) = match to {
@@ -224,13 +230,24 @@ pub fn paste_text(
         Some(t) if tracked_range => t,
         _ => from,
     };
+    let fills = to.is_none() && off == 0 && para_len(host, bi)? == 0;
+    let splits = off > 0;
+    let mut at = Vec::new();
     for (i, line) in lines.iter().enumerate() {
+        at.push((bi, off));
         off = insert_line(host, bi, off, line)?;
         if i < n {
             split_paragraph_runs(host, bi, off)?;
             bi = paragraph_after(host, bi, 1)?;
             off = 0;
         }
+    }
+    if let Some(rich) = rich {
+        dress(host, rich, &at, |i| match i {
+            i if i == n => fills && rich.lines.get(i).is_some_and(|l| l.whole),
+            0 => !splits,
+            _ => true,
+        })?;
     }
     let Some((tb, to_off)) = to else {
         return Ok(());
@@ -269,10 +286,21 @@ pub fn register_paste_commands(registry: &mut CommandRegistry) {
                 .ok_or_else(|| EditError::Other {
                     message: "expected DocxHost".into(),
                 })?;
-            let text = args
-                .get("text")
-                .and_then(|t| t.as_str())
-                .ok_or_else(|| EditError::refused("paste_bad_argument", "text must be a string"))?;
+            let bad = |m: &str| EditError::refused("paste_bad_argument", m);
+            let rich = match args.get("rich").filter(|r| !r.is_null()) {
+                Some(rich) => {
+                    Some(RichText::parse(rich).ok_or_else(|| bad("rich is not text with a look"))?)
+                }
+                None => None,
+            };
+            let text = match &rich {
+                Some(rich) => rich.text(),
+                None => args
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .ok_or_else(|| bad("text must be a string"))?
+                    .to_owned(),
+            };
             let need = |key: &str| {
                 usize_arg(args, key)?.ok_or_else(|| {
                     EditError::refused("paste_bad_argument", format!("missing {key}"))
@@ -292,7 +320,7 @@ pub fn register_paste_commands(registry: &mut CommandRegistry) {
                     ))
                 }
             };
-            paste_text(h, from, to, text)?;
+            paste_text(h, from, to, &text, rich.as_ref())?;
             let mut cs = ChangeSet::new(ChangeKind::Other, format!("pasteText {}", from.0));
             cs.dirty_parts = vec!["word/document.xml".into()];
             Ok(cs)

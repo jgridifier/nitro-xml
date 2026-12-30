@@ -4,6 +4,7 @@
 //! Package XML writers land with the save path; this module owns model mutations
 //! for edit/undo parity against the TS oracle.
 
+pub mod clip;
 pub mod comment_ops;
 pub mod comments;
 pub mod drawing;

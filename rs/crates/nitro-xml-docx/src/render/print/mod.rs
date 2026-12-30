@@ -4,6 +4,7 @@
 mod blocks;
 mod change_bars;
 mod chart_cache;
+mod chrome;
 mod dom;
 mod header_footer;
 mod line_numbers;
@@ -16,6 +17,7 @@ mod semantics;
 mod styles;
 mod table;
 
+pub use chrome::{ActiveStory, ChromePaint};
 pub use dom::StringIntern;
 pub use line_numbers::{
     line_numbering_from_section, suppressed_line_number_ids, PrintLineNumbering,
@@ -25,5 +27,5 @@ pub use options::{PrintLayoutOptions, PrintNow};
 pub use page_borders::{page_borders_from_section, PageBorders};
 pub use pages::{
     paint_print_layout, paint_print_page_edits, paint_print_pages, paint_print_pages_spans,
-    PageEdits, PagePaint, PageSpan, PageStack,
+    PageEdits, PagePaint, PageSpan, PageStack, PaintedPage,
 };

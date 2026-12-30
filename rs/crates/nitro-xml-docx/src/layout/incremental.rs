@@ -378,6 +378,7 @@ mod tests {
             margin_right_px: 72.0,
             margin_bottom_px: 72.0,
             margin_left_px: 72.0,
+            chrome: None,
         }
     }
 

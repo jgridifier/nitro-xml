@@ -232,6 +232,7 @@ impl PrintSession {
     /// visual checks that compare the two.
     pub fn space_as_reference(&mut self) {
         self.model.paragraph_spacing = SpacingRule::Reference;
+        self.chrome.layouts.reset();
         self.reset_layout();
     }
 
@@ -437,6 +438,9 @@ impl PrintSession {
             self.layout_input = Some(input);
             self.incr.context = Some(context);
         }
+        if let Some(input) = self.layout_input.as_mut() {
+            self.chrome.layouts.apply(input);
+        }
         if !self.incr.simple_sections {
             return Err(REASON_SECTIONS);
         }
@@ -591,6 +595,7 @@ impl PrintSession {
         self.review_mode = mode;
         self.review_markup = markup;
         self.review_comments = comments;
+        self.chrome.layouts.reset();
         self.reset_layout();
     }
 

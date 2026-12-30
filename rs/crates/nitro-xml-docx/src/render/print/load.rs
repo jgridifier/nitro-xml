@@ -8,6 +8,7 @@ use nitro_xml_opc::xml::parse_xml_str;
 use nitro_xml_render::{CommandBuffer, MeasureBatch};
 use serde_json::Value;
 
+mod chrome;
 mod incremental;
 
 use super::chart_cache::chart_measure_specs;
@@ -19,7 +20,7 @@ use super::options::{PrintLayoutOptions, PrintNow};
 use super::page_borders::{page_borders_from_section, PageBorders};
 use super::pages::{
     paint_print_layout, paint_print_page_edits, paint_print_pages_spans, PageEdits, PagePaint,
-    PageSpan, PageStack,
+    PageStack, PaintedPage,
 };
 use crate::body::{
     read_package_first_view, read_package_with_opts, BodyParseStats, BodyViewOpts, DocumentModel,
@@ -91,6 +92,10 @@ pub struct PrintSession {
     pub epoch: u32,
     /// Whether a header or footer shows a total (`NUMPAGES` / `SECTIONPAGES`), which a later page changes.
     totals_in_chrome: std::cell::OnceCell<bool>,
+    /// Headers and footers: their layouts, and what waits to be painted again.
+    chrome: chrome::ChromeState,
+    /// The clock the date and time fields of a header show.
+    pub now: PrintNow,
     /// Some paragraph carries anchored floats: finishing the layout positions them and may re-flow pages
     /// already shown, so such a document repaints whole instead of appending pages.
     has_floats: bool,
@@ -129,6 +134,7 @@ impl PrintSession {
         full.review_mode = self.review_mode;
         full.review_markup = self.review_markup;
         full.review_comments = self.review_comments;
+        full.now = self.now;
         if self.model.paragraph_spacing == crate::layout::SpacingRule::Reference {
             full.space_as_reference();
         }
@@ -216,6 +222,8 @@ impl PrintSession {
             charts_measured: false,
             epoch: 0,
             totals_in_chrome: std::cell::OnceCell::new(),
+            chrome: chrome::ChromeState::default(),
+            now: PrintNow::default(),
             has_floats: false,
             incr: incremental::Incremental::default(),
         })
@@ -279,6 +287,15 @@ impl PrintSession {
             markup: self.review_markup,
             comments: self.review_comments,
         };
+        // How tall the headers are decides where the text of every page starts. Page 1 of a document that is opening asks
+        // for the widths of both at once; after that a changed header is measured on its own.
+        let chrome_pending = self.prime_chrome(&options);
+        if !chrome_pending.is_empty() && !self.result.pages.is_empty() {
+            self.end_layout_pass();
+            self.queue_pending(&chrome_pending, measures, intern);
+            self.measure_pending = chrome_pending;
+            return self.layout_ready;
+        }
         if self.incr.resume_pending() {
             self.tick_resume(measures, intern);
             if self.layout_complete {
@@ -313,7 +330,9 @@ impl PrintSession {
         }
 
         if self.layout_session.is_none() {
-            let mut session = LayoutSession::new(self.layout_input.take().expect("layout input"));
+            let mut input = self.layout_input.take().expect("layout input");
+            self.chrome.layouts.apply(&mut input);
+            let mut session = LayoutSession::new(input);
             // Page 1 first; once it is paintable the budget alone sets each slice.
             session.set_priority(0, if self.result.pages.is_empty() { 1 } else { 0 });
             session.set_uax9(false);
@@ -334,7 +353,15 @@ impl PrintSession {
             .as_mut()
             .expect("layout session")
             .tick(&measurer, budget);
-        let pending = measurer.take_pending();
+        let mut pending = measurer.take_pending();
+        if first_page_phase && !chrome_pending.is_empty() {
+            let asked: HashSet<_> = pending.iter().map(|p| (p.kind, p.key.clone())).collect();
+            pending.extend(
+                chrome_pending
+                    .into_iter()
+                    .filter(|p| !asked.contains(&(p.kind, p.key.clone()))),
+            );
+        }
         if !pending.is_empty() {
             if first_page_phase {
                 // Page 1 needs these widths to be right: ask now and restart.
@@ -521,7 +548,7 @@ impl PrintSession {
         current_page: Option<usize>,
         now: PrintNow,
         paint: PagePaint,
-    ) -> (PageStack, Vec<PageSpan>) {
+    ) -> (PageStack, Vec<PaintedPage>) {
         let bars = self.change_bars();
         let options = self.paint_options(&bars, zoom, current_page, now);
         paint_print_pages_spans(buf, intern, &self.result, &options, paint)
@@ -538,19 +565,24 @@ impl PrintSession {
         now: PrintNow,
         stack: PageStack,
         edits: PageEdits<'_>,
-    ) -> (PageStack, Vec<PageSpan>) {
+    ) -> (PageStack, Vec<PaintedPage>) {
         let bars = self.change_bars();
         let options = self.paint_options(&bars, zoom, current_page, now);
         paint_print_page_edits(buf, intern, &self.result, &options, stack, edits)
     }
 
-    /// True when a page painted once stays right as later pages arrive. Line numbers carry a counter
-    /// across pages and header/footer totals change with the page count, so those repaint whole.
+    /// True when a page painted once stays right as later pages arrive. Line numbers carry a counter across pages, so those
+    /// repaint whole. A total in a header or footer is painted again on its own ([`Self::totals_in_chrome`]), except as the
+    /// upstream reference paints it.
     pub fn pages_paint_independently(&self) -> bool {
-        if self.has_floats || self.line_numbers.iter().any(Option::is_some) {
-            return false;
-        }
-        !*self.totals_in_chrome.get_or_init(|| {
+        !self.has_floats
+            && !self.line_numbers.iter().any(Option::is_some)
+            && (self.own_chrome() || !self.totals_in_chrome())
+    }
+
+    /// Whether some header or footer shows the number of pages.
+    pub fn totals_in_chrome(&self) -> bool {
+        *self.totals_in_chrome.get_or_init(|| {
             // Infallible: `sections` is `Option<Vec<serde_json::Value>>`; a `Value` has string keys only and no
             // non-finite number can be built, which are the only ways `to_string` errors. An error here would have
             // read as "no totals" and painted stale NUMPAGES text, so it must never be silently defaulted.
@@ -594,6 +626,7 @@ impl PrintSession {
             page_color: self.model.page_background.as_deref(),
             zoom,
             current_page,
+            chrome: self.chrome_paint(),
             chart_svg_cache: &self.chart_svg_cache,
         }
     }
@@ -835,6 +868,8 @@ mod incremental_layout_tests {
             charts_measured: false,
             epoch: 0,
             totals_in_chrome: std::cell::OnceCell::new(),
+            chrome: chrome::ChromeState::default(),
+            now: PrintNow::default(),
             has_floats: false,
             incr: incremental::Incremental::default(),
         }
@@ -1121,13 +1156,14 @@ mod incremental_layout_tests {
                 run.counts
             );
 
-            let (input, _, _) = prepare_layout_document_input_with_context(
+            let (mut input, _, _) = prepare_layout_document_input_with_context(
                 &session.model,
                 LayoutReviewOptions {
                     review_display_mode: None,
                     ..Default::default()
                 },
             );
+            session.chrome.layouts.apply(&mut input);
             let measurer = CachedMeasurer::new(&session.measure_cache);
             let eager = crate::layout::layout_document(&input, &measurer);
             assert!(

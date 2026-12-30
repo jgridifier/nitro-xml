@@ -51,6 +51,8 @@ pub struct PrintLayoutOptions<'a> {
     pub zoom: f64,
     /// Page index marked `data-nitro-current` for shell page navigation.
     pub current_page: Option<usize>,
+    /// Headers and footers with a layout of their own; `None` paints them as the upstream reference does.
+    pub chrome: Option<super::chrome::ChromePaint<'a>>,
     /// Measured chart SVG keyed by part name and pixel size.
     pub chart_svg_cache: &'a HashMap<String, String>,
 }

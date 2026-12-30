@@ -297,6 +297,7 @@ pub fn adapt_document_model_with_context(
                         .get("marginLeft")
                         .and_then(|v| v.as_f64())
                         .unwrap_or(72.0),
+                    chrome: None,
                 },
                 columns: None,
                 blocks: blocks
@@ -462,6 +463,7 @@ pub fn adapt_document_model_with_context(
                         .and_then(|v| v.as_i64())
                         .unwrap_or(1440),
                 ),
+                chrome: None,
             },
             columns: if col_count > 1 {
                 Some(super::input::LayoutColumns {

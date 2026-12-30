@@ -61,6 +61,18 @@ fn format_word_date(
         } else if rest.starts_with("yy") {
             out.push_str(&format!("{:02}", year % 100));
             i += 2;
+        } else if rest.starts_with("MMMM") {
+            out.push_str(MONTHS[(month.clamp(1, 12) - 1) as usize]);
+            i += 4;
+        } else if rest.starts_with("MMM") {
+            out.push_str(&MONTHS[(month.clamp(1, 12) - 1) as usize][..3]);
+            i += 3;
+        } else if rest.starts_with("dddd") {
+            out.push_str(weekday(year, month, day));
+            i += 4;
+        } else if rest.starts_with("ddd") {
+            out.push_str(&weekday(year, month, day)[..3]);
+            i += 3;
         } else if rest.starts_with("MM") {
             out.push_str(&format!("{:02}", month));
             i += 2;
@@ -78,6 +90,9 @@ fn format_word_date(
             i += 2;
         } else if rest.starts_with("am/pm") {
             out.push_str(if hour < 12 { "am" } else { "pm" });
+            i += 5;
+        } else if rest.starts_with("AM/PM") {
+            out.push_str(if hour < 12 { "AM" } else { "PM" });
             i += 5;
         } else if rest.starts_with('M') {
             out.push_str(&month.to_string());
@@ -97,9 +112,58 @@ fn format_word_date(
             out.push_str(&rest[1..end - 1]);
             i += end;
         } else {
-            out.push(picture.as_bytes()[i] as char);
-            i += 1;
+            let c = rest.chars().next().unwrap_or(' ');
+            out.push(c);
+            i += c.len_utf8();
         }
     }
     out
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// The day of the week of a date (Sakamoto's method).
+fn weekday(year: i32, month: u32, day: u32) -> &'static str {
+    const SHIFT: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let month = month.clamp(1, 12) as usize;
+    let y = if month < 3 { year - 1 } else { year };
+    let n = y + y / 4 - y / 100 + y / 400 + SHIFT[month - 1] + day as i32;
+    DAYS[n.rem_euclid(7) as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_picture_spells_the_month_and_the_day() {
+        // Catches: Insert > Header's date (`MMMM d, yyyy`) showing "1212 30, 2026", and `AM/PM` printed as letters.
+        let at = |picture: &str| format_word_date(2026, 12, 30, 15, 5, picture);
+        assert_eq!(at("MMMM d, yyyy"), "December 30, 2026");
+        assert_eq!(at("dddd, MMM dd"), "Wednesday, Dec 30");
+        assert_eq!(at("h:mm AM/PM"), "3:05 PM");
+        assert_eq!(at("MM/dd/yy"), "12/30/26");
+    }
 }

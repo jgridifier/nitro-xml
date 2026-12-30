@@ -5,6 +5,7 @@ use nitro_xml_render::CommandBuffer;
 
 use super::blocks::parse_block;
 use super::change_bars::paint_change_bars;
+use super::chrome::paint_chrome;
 use super::dom::{js_num, Dom, StringIntern};
 use super::header_footer::decorate_pages;
 use super::line_numbers::{paint_line_number_labels, LineCounter};
@@ -64,6 +65,25 @@ pub struct PageSpan {
     pub end: u32,
 }
 
+/// The node ids of a painted page, and of its header and footer: inside the page's own run as the page was painted,
+/// outside it once they were painted again on their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaintedPage {
+    pub page: PageSpan,
+    pub chrome: Option<PageSpan>,
+}
+
+impl PaintedPage {
+    /// Take a header painted apart from its page out of the DOM: the page's own ids do not cover it.
+    fn drop_chrome<I: StringIntern>(&self, dom: &mut Dom<'_, I>) {
+        if let Some(chrome) = self.chrome {
+            if chrome.first < self.page.first || chrome.first >= self.page.end {
+                dom.replace_child(chrome.first, 0, chrome.end);
+            }
+        }
+    }
+}
+
 /// Paint pages `paint.from..paint.to` of `result`. Appending keeps what earlier frames put in the
 /// DOM (node ids continue from `append.next_id`) and the commands still pending in `buf`, so a growing
 /// document costs O(new pages) a frame.
@@ -85,7 +105,7 @@ pub fn paint_print_pages_spans<I: StringIntern>(
     result: &LayoutResult,
     options: &PrintLayoutOptions<'_>,
     paint: PagePaint,
-) -> (PageStack, Vec<PageSpan>) {
+) -> (PageStack, Vec<PaintedPage>) {
     // An append extends whatever an earlier frame left pending, so it must not clear the buffer.
     if paint.append.is_none() {
         buf.begin();
@@ -122,7 +142,7 @@ pub fn paint_print_pages_spans<I: StringIntern>(
     let mut spans = Vec::with_capacity(to - from);
     for page_index in from..to {
         let first = dom.next_id();
-        paint_page(
+        let (_, chrome) = paint_page(
             &mut dom,
             container,
             result,
@@ -131,9 +151,12 @@ pub fn paint_print_pages_spans<I: StringIntern>(
             &semantics,
             &mut counter,
         );
-        spans.push(PageSpan {
-            first,
-            end: dom.next_id(),
+        spans.push(PaintedPage {
+            page: PageSpan {
+                first,
+                end: dom.next_id(),
+            },
+            chrome,
         });
     }
     (
@@ -148,17 +171,20 @@ pub fn paint_print_pages_spans<I: StringIntern>(
 /// Pages of an earlier frame's page stack to repaint, and the ones to drop.
 pub struct PageEdits<'a> {
     /// `(page index, the node ids the page was painted with)`: the page is painted again and takes its place.
-    pub replace: &'a [(usize, PageSpan)],
+    pub replace: &'a [(usize, PaintedPage)],
     /// Pages past the end of the document: removed.
-    pub remove: &'a [PageSpan],
+    pub remove: &'a [PaintedPage],
+    /// `(page index, the node ids the page was painted with)`: only the header and footer are painted again.
+    pub chrome: &'a [(usize, PaintedPage)],
     /// `(page index, the node ids the page was painted with)`: pages that stay as they are, but whose
     /// "Page N of M" label is told the current total.
-    pub relabel: &'a [(usize, PageSpan)],
+    pub relabel: &'a [(usize, PaintedPage)],
 }
 
 /// Repaint single pages of the stack `stack` in place (the document is edited, the pages around them are
 /// not). Only for pages that paint independently of the others (no line numbers, no page totals).
-/// Returns the stack, and the new node ids of each replaced page in `edits.replace` order.
+/// Returns the stack, and the new node ids of each replaced page in `edits.replace` order, then of each page in
+/// `edits.chrome`.
 pub fn paint_print_page_edits<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
@@ -166,7 +192,7 @@ pub fn paint_print_page_edits<I: StringIntern>(
     options: &PrintLayoutOptions<'_>,
     stack: PageStack,
     edits: PageEdits<'_>,
-) -> (PageStack, Vec<PageSpan>) {
+) -> (PageStack, Vec<PaintedPage>) {
     let mut dom = Dom::resume(buf, intern, stack.next_id);
     dom.attr(
         stack.container,
@@ -175,10 +201,10 @@ pub fn paint_print_page_edits<I: StringIntern>(
     );
     let semantics = options.model.map(index_model).unwrap_or_default();
     let mut counter = LineCounter::default();
-    let mut spans = Vec::with_capacity(edits.replace.len());
+    let mut spans = Vec::with_capacity(edits.replace.len() + edits.chrome.len());
     for &(page_index, old) in edits.replace {
         let first = dom.next_id();
-        let sheet = paint_page(
+        let (sheet, chrome) = paint_page(
             &mut dom,
             stack.container,
             result,
@@ -187,19 +213,46 @@ pub fn paint_print_page_edits<I: StringIntern>(
             &semantics,
             &mut counter,
         );
-        spans.push(PageSpan {
-            first,
-            end: dom.next_id(),
+        spans.push(PaintedPage {
+            page: PageSpan {
+                first,
+                end: dom.next_id(),
+            },
+            chrome,
         });
-        dom.replace_child(old.first, sheet, old.end);
+        old.drop_chrome(&mut dom);
+        dom.replace_child(old.page.first, sheet, old.page.end);
+    }
+    for &(page_index, old) in edits.chrome {
+        let chrome = match (&options.chrome, old.chrome) {
+            (Some(paint), Some(was)) => {
+                let first = paint_chrome(
+                    &mut dom,
+                    old.page.first,
+                    page_index,
+                    &result.pages,
+                    options,
+                    paint,
+                );
+                let end = dom.next_id();
+                dom.replace_child(was.first, first, was.end);
+                Some(PageSpan { first, end })
+            }
+            _ => old.chrome,
+        };
+        spans.push(PaintedPage {
+            page: old.page,
+            chrome,
+        });
     }
     for old in edits.remove {
-        dom.replace_child(old.first, 0, old.end);
+        old.drop_chrome(&mut dom);
+        dom.replace_child(old.page.first, 0, old.page.end);
     }
     for &(page_index, old) in edits.relabel {
         // A span starts with its page's sheet element.
         dom.attr(
-            old.first,
+            old.page.first,
             "aria-label",
             &page_label(page_index, result.pages.len()),
         );
@@ -217,7 +270,7 @@ fn page_label(page_index: usize, total: usize) -> String {
     format!("Page {} of {}", page_index + 1, total)
 }
 
-/// One page of `result` as the next child of `container`; returns its sheet element.
+/// One page of `result` as the next child of `container`; returns its sheet element and the node ids of its header and footer.
 fn paint_page<I: StringIntern>(
     dom: &mut Dom<'_, I>,
     container: u32,
@@ -226,7 +279,7 @@ fn paint_page<I: StringIntern>(
     options: &PrintLayoutOptions<'_>,
     semantics: &SemanticsIndex,
     counter: &mut LineCounter,
-) -> u32 {
+) -> (u32, Option<PageSpan>) {
     let page = &result.pages[page_index];
     let sheet = dom.el(container, "div");
     dom.class(sheet, "dve-print-page");
@@ -289,7 +342,15 @@ fn paint_page<I: StringIntern>(
                     column_el
                 }
             };
-            paint_block(dom, target, &block, column.width_px, options, semantics);
+            paint_block(
+                dom,
+                target,
+                &block,
+                column.width_px,
+                options,
+                semantics,
+                "data-bid",
+            );
         }
     }
     let mut bands: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -359,8 +420,20 @@ fn paint_page<I: StringIntern>(
             dom.px(el, "top", float.y_px);
         }
     }
-    decorate_pages(dom, &[sheet], page_index, &result.pages, options);
-    sheet
+    let chrome = match &options.chrome {
+        Some(paint) => {
+            let first = paint_chrome(dom, sheet, page_index, &result.pages, options, paint);
+            Some(PageSpan {
+                first,
+                end: dom.next_id(),
+            })
+        }
+        None => {
+            decorate_pages(dom, &[sheet], page_index, &result.pages, options);
+            None
+        }
+    };
+    (sheet, chrome)
 }
 
 fn paint_column_rule<I: StringIntern>(
@@ -412,10 +485,11 @@ fn paint_block<I: StringIntern>(
     column_width_px: f64,
     options: &PrintLayoutOptions<'_>,
     semantics: &SemanticsIndex,
+    id_attr: &str,
 ) -> u32 {
     match block {
         LayoutBlockBox::Paragraph(paragraph) => {
-            paint_paragraph(dom, parent, paragraph, options, semantics, true)
+            paint_paragraph(dom, parent, paragraph, options, semantics, true, id_attr)
         }
         // Table cells are not wrapped in a list, so a list paragraph there stays a plain block.
         LayoutBlockBox::Table(table) => paint_table(
@@ -424,9 +498,31 @@ fn paint_block<I: StringIntern>(
             table,
             column_width_px,
             |dom, parent, paragraph| {
-                paint_paragraph(dom, parent, paragraph, options, semantics, false);
+                paint_paragraph(dom, parent, paragraph, options, semantics, false, id_attr);
             },
         ),
+    }
+}
+
+/// A block of a header or footer, painted as the body's are; `id_attr` names the attribute that carries its id.
+pub(super) fn paint_story_block<I: StringIntern>(
+    dom: &mut Dom<'_, I>,
+    parent: u32,
+    block: &serde_json::Value,
+    width_px: f64,
+    options: &PrintLayoutOptions<'_>,
+    id_attr: &str,
+) {
+    if let Some(block) = parse_block(block) {
+        paint_block(
+            dom,
+            parent,
+            &block,
+            width_px,
+            options,
+            &SemanticsIndex::new(),
+            id_attr,
+        );
     }
 }
 
@@ -437,11 +533,12 @@ fn paint_paragraph<I: StringIntern>(
     options: &PrintLayoutOptions<'_>,
     semantics: &SemanticsIndex,
     in_list_wrapper: bool,
+    id_attr: &str,
 ) -> u32 {
     let el = dom.el(parent, "div");
     dom.class(el, "dve-print-block");
-    // The loader's caret hit-test maps a pointer position back to this paragraph.
-    dom.attr(el, "data-bid", &paragraph.block_id);
+    // `data-bid`: the loader's caret hit-test maps a pointer position back to this paragraph.
+    dom.attr(el, id_attr, &paragraph.block_id);
     if let Some(s) = semantics.get(&paragraph.block_id) {
         if let Some(level) = s.heading_level {
             dom.attr(el, "role", "heading");
@@ -752,6 +849,7 @@ fn paint_footnotes<I: StringIntern>(
                 options,
                 &SemanticsIndex::new(),
                 false,
+                "data-bid",
             );
         }
     }
@@ -841,6 +939,7 @@ mod tests {
             page_color: None,
             zoom: 1.0,
             current_page: Some(0),
+            chrome: None,
             chart_svg_cache: &chart_svg_cache,
         };
         let mut buf = CommandBuffer::new();
@@ -924,6 +1023,7 @@ mod tests {
             page_color: None,
             zoom: 1.0,
             current_page: Some(0),
+            chrome: None,
             chart_svg_cache: &chart_svg_cache,
         };
         let mut buf = CommandBuffer::new();
@@ -1004,6 +1104,7 @@ mod tests {
             page_color: None,
             zoom: 1.0,
             current_page: Some(0),
+            chrome: None,
             chart_svg_cache: &chart_svg_cache,
         };
         let mut buf = CommandBuffer::new();
@@ -1100,6 +1201,7 @@ mod tests {
             page_color: None,
             zoom: 1.0,
             current_page: Some(0),
+            chrome: None,
             chart_svg_cache: &svg,
         };
         let mut whole = CommandBuffer::new();

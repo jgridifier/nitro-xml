@@ -361,6 +361,9 @@ pub struct LayoutPageGeometry {
     pub margin_right_px: f64,
     pub margin_bottom_px: f64,
     pub margin_left_px: f64,
+    /// Margins that make room for a tall header or footer, where they differ from the ones above.
+    #[serde(skip)]
+    pub chrome: Option<super::chrome::ChromeInsets>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

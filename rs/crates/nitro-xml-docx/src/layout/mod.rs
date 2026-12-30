@@ -10,6 +10,7 @@ mod adapt_table;
 mod adapter;
 mod balance_columns;
 mod bidi;
+pub(crate) mod chrome;
 mod floats;
 mod flow_paragraph;
 mod flow_table;

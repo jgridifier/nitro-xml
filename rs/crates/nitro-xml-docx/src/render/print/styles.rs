@@ -57,6 +57,8 @@ const PRINT_CSS: &str = r#"
 	font-size: 11pt;
 	pointer-events: none;
 }
+.dve-print-chrome { display: contents; }
+.dve-print-header.dve-story-on, .dve-print-footer.dve-story-on { pointer-events: auto; z-index: 3; }
 .dve-print-header p, .dve-print-footer p { margin: 0; }
 .dve-print-header table, .dve-print-footer table { width: 100%; border-collapse: collapse; }
 .dve-print-footnotes { position: absolute; z-index: 1; }

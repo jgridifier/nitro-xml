@@ -1069,6 +1069,7 @@ mod tests {
             endnote_num_fmt: None,
             even_and_odd_headers: false,
             auto_hyphenation: false,
+            paragraph_spacing: Default::default(),
             page_background: None,
             comments: None,
             track_changes: None,

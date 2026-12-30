@@ -688,6 +688,7 @@ fn adapt_paragraph_only(
                 .and_then(|v| v.as_i64())
         },
         contextual_spacing: resolved.get("contextualSpacing").and_then(|v| v.as_bool()),
+        spacing_rule: model.paragraph_spacing,
         style_id: paragraph_style.map(str::to_string),
         page_break_before: resolved.get("pageBreakBefore").and_then(|v| v.as_bool()),
         keep_next: resolved.get("keepNext").and_then(|v| v.as_bool()),
@@ -1232,6 +1233,7 @@ mod chart_part_name_tests {
             endnote_num_fmt: None,
             even_and_odd_headers: false,
             auto_hyphenation: false,
+            paragraph_spacing: Default::default(),
             page_background: None,
             comments: None,
             track_changes: None,
@@ -1292,6 +1294,7 @@ mod equation_tests {
             endnote_num_fmt: None,
             even_and_odd_headers: false,
             auto_hyphenation: false,
+            paragraph_spacing: Default::default(),
             page_background: None,
             comments: None,
             track_changes: None,

@@ -5,10 +5,10 @@ use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Value};
 
 use crate::body::read_package;
-use crate::layout::LayoutReviewOptions;
 use crate::layout::{
     create_fake_measurer, layout_document_model, layout_document_model_cached, MeasureCache,
 };
+use crate::layout::{LayoutReviewOptions, SpacingRule};
 use crate::model_dump::model_to_dump_json;
 use crate::numbering::{compute_list_labels, display_list_label, resolve_paragraph_numbering};
 use crate::paragraph_scan::scan_paragraphs;
@@ -88,7 +88,8 @@ pub fn dump_docx_styles(bytes: &[u8]) -> Result<String, String> {
 }
 
 pub fn dump_docx_layout(bytes: &[u8]) -> Result<String, String> {
-    let loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    let mut loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    loaded.model.paragraph_spacing = SpacingRule::Reference;
 
     let mut result = layout_document_model(
         &loaded.model,
@@ -137,6 +138,7 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
         endnote_num_fmt: None,
         even_and_odd_headers: host.even_and_odd_headers,
         auto_hyphenation: false,
+        paragraph_spacing: SpacingRule::Reference,
         page_background: None,
         comments: None,
         track_changes: None,
@@ -169,6 +171,7 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
             endnote_num_fmt: None,
             even_and_odd_headers: base.even_and_odd_headers,
             auto_hyphenation: false,
+            paragraph_spacing: SpacingRule::Reference,
             page_background: None,
             comments: None,
             track_changes: None,
@@ -203,7 +206,8 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
 /// `{width, lineHeight?, ascent?}`. Pending probes are emitted when the cache
 /// cannot yet answer every call.
 pub fn dump_docx_pagecount(bytes: &[u8], cache_json: Option<&str>) -> Result<String, String> {
-    let loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    let mut loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    loaded.model.paragraph_spacing = SpacingRule::Reference;
     let mut cache = MeasureCache::new();
     if let Some(text) = cache_json {
         if !text.trim().is_empty() {

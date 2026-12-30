@@ -22,7 +22,7 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/jav
 const TIMEOUT = 60_000;
 const HOME_GROUPS = ['Clipboard', 'Font', 'Alignment', 'Number', 'Styles', 'Cells', 'Editing'];
 const TABS = ['Home', 'Insert', 'Data', 'View'];
-/** The laptop sizes the fit must hold at (no group folds), then a window under 900 wide where every group is a dropdown chip. */
+/** The laptop sizes the fit must hold at (no group folds), then a narrow window where some groups are dropdown chips. */
 const SIZES = [
 	{ width: 1440, height: 900, fits: true },
 	{ width: 1366, height: 768, fits: true },
@@ -106,7 +106,9 @@ try {
 
 		// 1. Home fits: no sideways scroll, every group is on screen (as itself or as its dropdown chip).
 		const m = await ribbonMetrics(page);
-		if (size.fits) check(m.scrollWidth <= m.clientWidth, `${tag}: Home ribbon scrolls sideways (scrollWidth ${m.scrollWidth} > clientWidth ${m.clientWidth})`);
+		check(m.scrollWidth <= m.clientWidth, `${tag}: Home ribbon scrolls sideways (scrollWidth ${m.scrollWidth} > clientWidth ${m.clientWidth})`);
+		// Catches: a window under 900 wide folding every group, so Bold took two clicks while most of the bar stood empty.
+		check(await page.locator('.ox .rbn .rg[aria-label="Font"] [data-testid="ribbon-command-home.bold"]').isVisible(), `${tag}: Bold is not on the bar`);
 		for (const n of HOME_GROUPS) {
 			const g = m.groups[n];
 			if (!g) {

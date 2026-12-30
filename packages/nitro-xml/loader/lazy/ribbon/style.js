@@ -592,8 +592,9 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 [data-sel-stats],[data-calc]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
 @media(max-width:820px){.tb .srch,.tb .doc i{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
-/* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */
-@container ox (max-width:900px){
+/* Narrow frames, where not even every group's chip fits on one row: all groups are chips and the chips wrap. Anything wider
+   folds one group at a time (fit.js), as Office does. */
+@container ox (max-width:720px){
 .rbn{min-height:0;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75);gap:calc(var(--sp) * 0.5);align-items:center;flex-wrap:wrap;overflow:visible}
 .rbn[hidden]{display:none}
 .rg{position:relative;padding:0;border:0}

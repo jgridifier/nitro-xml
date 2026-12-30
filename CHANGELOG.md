@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+- Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.
+- Word: Insert > Table uses Word's Table Grid style, so rows are one line tall.
+- Word: the space before a heading or any paragraph is drawn above it, not under it; between two paragraphs stands the larger of the two spaces, as in Word; and list items whose style says "don't add space" stay close together.
+- Word: a header or page number put in after a watermark keeps the watermark, and a double page border shows two lines.
+- Word: Design > Colors and Themes recolor the headings, borders and shading that take their color from the theme, on the page and in the file; only the theme itself changed.
 - Word: undoing a paste puts the cursor back where it went in and scrolls there; it stayed a page away, with the cursor in the first paragraph.
 - Word: a ribbon button that cannot do what it says (Update Table with no table of contents, Accept with no change) tells why in a message box; it did nothing visible.
 - The engine is about 1 MB smaller before compression: sorts and undo steps share one compiled copy instead of one per use.

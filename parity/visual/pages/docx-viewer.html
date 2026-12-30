@@ -117,6 +117,9 @@
       el.style.width = '100%';
       el.style.minHeight = '100%';
       await el.loadUrl(fixture);
+      // The upstream oracle draws the space before a paragraph under it; Nitro spaces paragraphs as Word does, gated by
+      // rs/crates/nitro-xml-docx/src/layout/keep_rules.rs. The pixel gate compares the rest: see parity/visual/README.md.
+      await el.shellAction('docx-spacing', 'reference');
       const shadow = el.shadowRoot;
       hideShellChrome(shadow);
       injectStyle(
@@ -159,7 +162,8 @@
         }
       }
       if (!painted) throw new Error('nitro-docx: no print layout paint');
-      for (let i = 0; i < 12; i++) {
+      // Long enough for the layout that the spacing switch above started again.
+      for (let i = 0; i < 40; i++) {
         if (el.document) await el.document.tick();
         await waitFrames(1);
       }

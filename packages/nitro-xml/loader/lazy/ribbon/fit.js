@@ -12,13 +12,16 @@ export const FIT_CSS = `
 .ox[data-app=xlsx] .rbn{box-sizing:border-box;height:96px}
 @media(pointer:coarse){.ox[data-app=xlsx] .rbn{height:104px}}
 /* A narrow frame folds every group into a chip that wraps (style.js): the body takes the height the rows need. */
-@container ox (max-width:900px){.ox[data-app=xlsx] .rbn{height:auto}}
+@container ox (max-width:720px){.ox[data-app=xlsx] .rbn{height:auto}}
 /* A grid, not a wrapping flex column: its width counts every column in all engines (Firefox and WebKit size a wrapping column as one). */
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb.lg){display:grid;grid-auto-flow:column;grid-template-rows:repeat(3,22px);grid-auto-columns:max-content;justify-items:start;align-items:center;align-content:start;gap:1px 2px;height:68px;flex:none}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb.lg)>.col2{grid-row:1/span 3}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg{flex-direction:row;justify-content:flex-start;align-items:center;gap:calc(var(--sp) * 0.5);min-width:0;width:auto;height:22px;padding:0 calc(var(--sp) * 0.75) 0 calc(var(--sp) * 0.5)}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg svg{width:16px;height:16px}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rd{align-self:flex-start;min-width:0;line-height:22px}
+/* Word's Styles gallery: two styles a row instead of four; the list still scrolls. */
+.ox .rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1{flex-wrap:wrap;width:158px;height:auto}
+.ox .rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{box-sizing:border-box;width:calc(50% - 2px);min-width:0}
 /* Level 2: icons only. The label text goes; aria-label and title stay on every button (index.js btn()). */
 .rg[data-lvl="2"] .rb.lg{padding:0 calc(var(--sp) * 0.5)}
 .rg[data-lvl="2"] .rb.lg>span,.rg[data-lvl="2"] .rb.wide>span{display:none}
@@ -37,8 +40,8 @@ export const FIT_CSS = `
 
 /** A split block (PowerPoint's Paste) keeps its shape through levels 1 and 2. */
 const plain = (g) => !g.querySelector(".spl");
-/** Level 1 helps a group with large buttons that can sit in a stack. */
-const canCompact = (g) => plain(g) && !!g.querySelector(".rr > .rb.lg");
+/** Level 1 helps a group with large buttons that can sit in a stack, and Word's Styles gallery. */
+const canCompact = (g) => plain(g) && !!g.querySelector('.rr > .rb.lg, [data-testid="ribbon-command-styles-more"]');
 /** Level 2 helps a group with a large button or a wide labelled dropdown (Number format) whose text can go. */
 const canIconOnly = (g) => plain(g) && !!g.querySelector(".rr > .rb.lg, .rb.wide");
 
@@ -74,7 +77,7 @@ export function attachRibbonFit({ root, onRefit }) {
     };
     for (const g of all) delete g.dataset.lvl;
     if (containerFolded() || !b.clientWidth || !overflows(b)) return done();
-    // Priority: the group a `data-co` names steps first (lowest number); otherwise the rightmost group does.
+    // Priority: the group a `data-co` names steps first (lowest number), as on Word's and Excel's Home, where Font stays longest; otherwise the rightmost group does.
     const order = all
       .map((g, i) => ({ g, key: g.dataset.co !== undefined ? Number(g.dataset.co) : 1000 - i }))
       .sort((x, y) => x.key - y.key)

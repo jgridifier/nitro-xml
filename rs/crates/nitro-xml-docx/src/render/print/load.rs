@@ -129,6 +129,9 @@ impl PrintSession {
         full.review_mode = self.review_mode;
         full.review_markup = self.review_markup;
         full.review_comments = self.review_comments;
+        if self.model.paragraph_spacing == crate::layout::SpacingRule::Reference {
+            full.space_as_reference();
+        }
         // Widths are keyed by font and text, not by body: the first view's probes stay valid.
         let cache = std::mem::replace(&mut self.measure_cache, MeasureCache::new());
         let epoch = self.epoch.wrapping_add(1);
@@ -788,6 +791,7 @@ mod incremental_layout_tests {
             endnote_num_fmt: None,
             even_and_odd_headers: false,
             auto_hyphenation: false,
+            paragraph_spacing: Default::default(),
             page_background: None,
             comments: None,
             track_changes: None,
@@ -1046,6 +1050,24 @@ mod incremental_layout_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn catches_the_visual_checks_comparing_words_spacing_with_a_reference_that_has_another() {
+        // Catches: the switch of the visual checks not laying the page out again, or lost when the rest of the body loads,
+        // so every document with a heading differed from the reference.
+        const NOTES: &[u8] = include_bytes!("../../../../../../demo/samples/notes.docx");
+        let heading = |s: &PrintSession| s.result.pages[0].columns[0].blocks[3]["yPx"].as_f64();
+        let mut session = PrintSession::open(NOTES).expect("open");
+        drive(&mut session, |s| s.layout_complete);
+        let word = heading(&session).expect("heading");
+        session.space_as_reference();
+        session.body_truncated = true;
+        session.ensure_body_complete(NOTES).expect("body");
+        drive(&mut session, |s| s.layout_complete);
+        let reference = heading(&session).expect("heading");
+        // 480 twips before it, 200 after the paragraph above: 32 px in Word, 13 px in the reference, which draws them under it.
+        assert_eq!((word - reference).round(), 19.0);
     }
 
     fn docx_fixtures() -> Vec<std::path::PathBuf> {

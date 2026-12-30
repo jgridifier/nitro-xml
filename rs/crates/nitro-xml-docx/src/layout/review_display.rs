@@ -61,6 +61,7 @@ pub(crate) fn clone_model(model: &DocumentModel) -> DocumentModel {
         endnote_num_fmt: model.endnote_num_fmt.clone(),
         even_and_odd_headers: model.even_and_odd_headers,
         auto_hyphenation: model.auto_hyphenation,
+        paragraph_spacing: model.paragraph_spacing,
         page_background: model.page_background.clone(),
         comments: model.comments.clone(),
         track_changes: model.track_changes,

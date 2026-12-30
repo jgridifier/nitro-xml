@@ -29,6 +29,7 @@ const page = (command, key, value, icon, label, tip) => it(`layout.${command}=${
 
 const clipboard = () => ({
   g: "Clipboard",
+  co: 2,
   big: [
     it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
     splitBig("paste", "Paste", [
@@ -144,6 +145,7 @@ const paragraph = () => ({
 
 const styles = () => ({
   g: "Styles",
+  co: 1,
   rows: [[
     it("home.style-normal", "styleNormal", "Normal", "Normal", { gal: "normal" }),
     it("home.style-title", "styleTitle", "Title", "Title", { gal: "title" }),
@@ -153,7 +155,8 @@ const styles = () => ({
   ]],
 });
 
-const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLACE, big: FIND_REPLACE.big.map((x) => ({ ...x })) }];
+/** In a narrow window Editing folds first, then Styles and Clipboard: Font and Paragraph stay on the bar longest (`co`). */
+const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLACE, co: 0, big: FIND_REPLACE.big.map((x) => ({ ...x })) }];
 
 // ---- Insert ----
 

@@ -201,6 +201,25 @@ pub struct LayoutNote {
     pub paragraphs: Vec<LayoutParagraph>,
 }
 
+/// What stands between two paragraphs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpacingRule {
+    /// The larger of the space after the first and the space before the second, as Word does.
+    #[default]
+    Larger,
+    /// Both, one after the other: a file with `w:doNotUseHTMLParagraphAutoSpacing` (Word 2003 and before).
+    Added,
+    /// As the upstream reference lays it out, for the comparisons with it only: both, with the space before a paragraph
+    /// drawn under it, and `w:contextualSpacing` taking away only the space before.
+    Reference,
+}
+
+impl SpacingRule {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayoutParagraph {
@@ -235,6 +254,8 @@ pub struct LayoutParagraph {
     pub hanging_twips: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contextual_spacing: Option<bool>,
+    #[serde(default, skip_serializing_if = "SpacingRule::is_default")]
+    pub spacing_rule: SpacingRule,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

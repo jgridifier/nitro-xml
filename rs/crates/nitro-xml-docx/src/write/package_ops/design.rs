@@ -13,6 +13,9 @@ use super::super::element::{make_w, set_w_attr};
 use super::super::picture::el;
 use super::header_footer::shown_headers;
 use super::package::{PackageEdit, DOCUMENT};
+use crate::simple_types::parse_tint_shade;
+use crate::theme_color::theme_color_as_written;
+use crate::xml_util::get_w;
 
 const REL_THEME: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
 const REL_SETTINGS: &str =
@@ -46,6 +49,7 @@ pub(super) fn theme(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), Str
         .part(&part)?
         .ok_or_else(|| format!("{part} missing"))?;
     let elements = child(root, "themeElements").ok_or("the theme has no elements")?;
+    let mut recolor = None;
     if let (Some(set), Some(scheme)) = (op.get("colors"), child(elements, "clrScheme")) {
         if let Some(name) = set.get("name").and_then(Value::as_str) {
             set_attr(scheme, "name", name);
@@ -63,6 +67,7 @@ pub(super) fn theme(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), Str
             set_attr(&mut color, "val", hex);
             slot.children = vec![Node::Element(color)];
         }
+        recolor = Some(serde_json::json!({ "colors": scheme_colors(scheme) }));
     }
     if let (Some(set), Some(scheme)) = (op.get("fonts"), child(elements, "fontScheme")) {
         if let Some(name) = set.get("name").and_then(Value::as_str) {
@@ -76,7 +81,72 @@ pub(super) fn theme(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), Str
             }
         }
     }
+    if let Some(theme) = recolor {
+        for part in package.theme_colored_parts() {
+            if let Some(root) = package.part(&part)? {
+                recolor_in(root, &theme);
+            }
+        }
+    }
     Ok(())
+}
+
+/// The scheme's slots and their colours.
+fn scheme_colors(scheme: &Element) -> serde_json::Map<String, Value> {
+    fn elements(e: &Element) -> impl Iterator<Item = &Element> {
+        e.children.iter().filter_map(|n| match n {
+            Node::Element(c) => Some(c),
+            _ => None,
+        })
+    }
+    elements(scheme)
+        .filter_map(|slot| {
+            let color = elements(slot).next()?;
+            let key = if color.local == "sysClr" {
+                "lastClr"
+            } else {
+                "val"
+            };
+            let hex = color.attrs.iter().find(|a| a.local == key)?.value.clone();
+            Some((slot.local.clone(), Value::String(hex)))
+        })
+        .collect()
+}
+
+/// A colour taken from the theme is written with the colour it had then beside it, and readers paint that one. Word
+/// writes them all again when the theme's colours change; so does this, for text, borders and shading alike.
+fn recolor_in(e: &mut Element, theme: &Value) {
+    for (token, tint, shade, cached) in [
+        (
+            "themeColor",
+            "themeTint",
+            "themeShade",
+            if e.local == "color" { "val" } else { "color" },
+        ),
+        ("themeFill", "themeFillTint", "themeFillShade", "fill"),
+    ] {
+        let get = |local: &str| get_w(Some(e), local);
+        let (Some(name), Some(old)) = (get(token), get(cached)) else {
+            continue;
+        };
+        if old == "auto" {
+            continue;
+        }
+        let mut reference = serde_json::json!({ "token": name });
+        for (key, attr) in [("tint", tint), ("shade", shade)] {
+            if let Some(part) = parse_tint_shade(get(attr).as_deref()) {
+                reference[key] = serde_json::json!(part);
+            }
+        }
+        if let Some(hex) = theme_color_as_written(&reference, theme) {
+            set_w_attr(e, cached, &hex.trim_start_matches('#').to_ascii_uppercase());
+        }
+    }
+    for n in &mut e.children {
+        if let Node::Element(c) = n {
+            recolor_in(c, theme);
+        }
+    }
 }
 
 fn holds_watermark(e: &Element) -> bool {
@@ -88,17 +158,18 @@ fn holds_watermark(e: &Element) -> bool {
             .any(|n| matches!(n, Node::Element(c) if holds_watermark(c)))
 }
 
-/// Take the runs that hold a watermark away, and a paragraph that holds nothing else.
-fn remove_watermarks(e: &mut Element) {
+/// Take the runs that hold a watermark away into `taken`, and a paragraph that holds nothing else away.
+pub(super) fn take_watermarks(e: &mut Element, taken: &mut Vec<Element>) {
     e.children.retain_mut(|n| {
         let Node::Element(c) = n else { return true };
         if !holds_watermark(c) {
             return true;
         }
         if c.local == "r" {
+            taken.push(c.clone());
             return false;
         }
-        remove_watermarks(c);
+        take_watermarks(c, taken);
         // The paragraph Word or this put in for the watermark alone.
         !(matches!(c.local.as_str(), "p" | "sdtContent" | "sdt")
             && !c.children.iter().any(
@@ -114,7 +185,7 @@ pub(super) fn watermark(package: &mut PackageEdit<'_>, op: &Value) -> Result<(),
         let root = package
             .part(part)?
             .ok_or_else(|| format!("{part} missing"))?;
-        remove_watermarks(root);
+        take_watermarks(root, &mut Vec::new());
         if !root.children.iter().any(|n| matches!(n, Node::Element(_))) {
             root.children.push(Node::Element(make_w("p")));
         }
@@ -124,22 +195,32 @@ pub(super) fn watermark(package: &mut PackageEdit<'_>, op: &Value) -> Result<(),
         let diagonal = op.get("diagonal").and_then(Value::as_bool) != Some(false);
         let faint = op.get("faint").and_then(Value::as_bool) != Some(false);
         let run = watermark_run(text, get("color"), diagonal, faint, i)?;
-        // In the first paragraph, as Word puts it: a line of its own would push the text down.
-        match child(root, "p") {
-            Some(p) => {
-                let at = usize::from(
-                    matches!(p.children.first(), Some(Node::Element(e)) if e.local == "pPr"),
-                );
-                p.children.insert(at, Node::Element(run));
-            }
-            None => {
-                let mut p = make_w("p");
-                p.children.push(Node::Element(run));
-                root.children.insert(0, Node::Element(p));
-            }
-        }
+        put_watermark(root, run);
     }
     Ok(())
+}
+
+/// Put a watermark's run in the header's first paragraph, as Word does: a line of its own would push the text down.
+pub(super) fn put_watermark(header: &mut Element, run: Element) {
+    fn first_paragraph(e: &mut Element) -> Option<&mut Element> {
+        e.children.iter_mut().find_map(|n| {
+            let Node::Element(c) = n else { return None };
+            match c.local.as_str() {
+                "p" => Some(c),
+                "sdt" | "sdtContent" => first_paragraph(c),
+                _ => None,
+            }
+        })
+    }
+    if let Some(p) = first_paragraph(header) {
+        let at =
+            usize::from(matches!(p.children.first(), Some(Node::Element(e)) if e.local == "pPr"));
+        p.children.insert(at, Node::Element(run));
+        return;
+    }
+    let mut p = make_w("p");
+    p.children.push(Node::Element(run));
+    header.children.insert(0, Node::Element(p));
 }
 
 fn watermark_run(
@@ -242,6 +323,12 @@ mod tests {
     #[test]
     fn catches_design_changes_the_saved_file_does_not_show() {
         // Catches: a theme, page colour, page border or watermark that is gone (or doubled) when the file is opened again.
+        let styles = |m: &crate::body::DocumentModel| {
+            let text = json!([m.character_styles, m.paragraph_styles, m.table_styles]).to_string();
+            text.to_uppercase()
+        };
+        let was = styles(&after(vec![]));
+        assert!(was.contains("365F91") && was.contains("4F81BD"));
         let m = after(vec![
             json!({"op":"theme","colors":{"name":"Mine","colors":{"accent1":"AA0011"}},"fonts":{"name":"Mine","major":"Georgia","minor":"Verdana"}}),
             json!({"op":"watermark","text":"DRAFT","color":"red"}),
@@ -252,6 +339,11 @@ mod tests {
         let theme = m.theme.as_ref().expect("theme");
         assert_eq!(theme["colors"]["accent1"], "AA0011");
         assert_eq!(theme["fonts"]["minor"]["latin"], "Verdana");
+        // A heading in a darker accent 1 (`w:themeShade`): the colour written beside the reference is the new one.
+        let now = styles(&m);
+        assert!(now.contains("7F000C") && !now.contains("365F91"));
+        // And the line under the title and the table's borders and bands, in accent 1 itself or a tint of it.
+        assert!(now.contains("AA0011") && !now.contains("4F81BD") && !now.contains("D3DFEE"));
         assert_eq!(m.page_background.as_deref(), Some("#FFF2CC"));
         let sections = m.sections.as_ref().expect("sections");
         assert_eq!(sections[0]["pageBorders"]["top"]["style"], "double");

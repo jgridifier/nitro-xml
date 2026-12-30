@@ -769,6 +769,7 @@ const XLSX_PASTE_MENU = [
 /** Excel's Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
 const XLSX_CLIP = {
   g: "Clipboard",
+  co: 3,
   big: [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), splitBig("paste", "Paste", XLSX_PASTE_MENU)],
   rows: [[it("home.cut", "cut", "Cut", "Cut (Ctrl+X)", { lbl: 1 })], [{ ...copy, lbl: 1 }], [{ ...formatPainter, lbl: 1 }]],
 };
@@ -882,6 +883,7 @@ const XLSX_HOME = [
   },
   {
     g: "Styles",
+    co: 2,
     big: [
       { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_MENU, cfm: 1 },
       { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: tableStyles() },
@@ -889,6 +891,7 @@ const XLSX_HOME = [
   },
   {
     g: "Cells",
+    co: 1,
     big: [
       it("cells.insert", "rowAdd", "Insert", "Insert cells, or the selected rows or columns"),
       splitBig("insert", "Insert", INSERT_MENU),
@@ -899,6 +902,7 @@ const XLSX_HOME = [
   },
   {
     g: "Editing",
+    co: 0,
     big: [
       menu("sum", "AutoSum", [
         it("home.autosum", "sum", "Sum", "Sum (Alt+=)"),

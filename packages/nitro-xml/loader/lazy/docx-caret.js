@@ -1176,6 +1176,8 @@ export function attach(el) {
     if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
       const c = await origAction("docx-caret", "");
+      // Undo and Redo show what they changed, and an insert what went in, wherever the page was scrolled to.
+      if (/^edit\.(undo|redo)|^insert\.(?!header|footer|page-number)/.test(arg)) reveal = true;
       setFromK(c && c.k, false, c && c.runs);
     }
     return r;

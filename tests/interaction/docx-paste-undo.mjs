@@ -142,6 +142,16 @@ try {
 	xml = await docXml();
 	check(!xml.includes('LINE01') && !xml.includes('LINE50'), 'Ctrl+Z after the big paste did not remove all of it');
 	check(xml.includes('This sample document'), 'Ctrl+Z after the big paste removed the original text');
+	// The page comes back to where the text went in: the paste had scrolled it a page down.
+	check(
+		await until(() => {
+			const e = document.querySelector('nitro-docx');
+			const line = [...e.shadowRoot.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').includes('This sample'));
+			const [r, v] = [line.getBoundingClientRect(), e.getBoundingClientRect()];
+			return r.top >= v.top && r.bottom <= v.bottom;
+		}, null, 'undo to scroll back to where the paste was'),
+		'after undoing the big paste its place is out of view',
+	);
 
 	// Copy and paste keep the look; Keep Text Only drops it; the ribbon's Paste button reads the same clipboard.
 	const boldRuns = (x, text) => (x.match(/<w:r[ >](?:(?!<\/w:r>).)*<\/w:r>/gs) || []).filter((r) => r.includes(`>${text}<`) && /<w:b(\/| w:val="(1|true)")/.test(r)).length;

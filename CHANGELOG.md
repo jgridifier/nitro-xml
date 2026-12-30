@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- Word: undoing a paste puts the cursor back where it went in and scrolls there; it stayed a page away, with the cursor in the first paragraph.
 - Word: a ribbon button that cannot do what it says (Update Table with no table of contents, Accept with no change) tells why in a message box; it did nothing visible.
 - The engine is about 1 MB smaller before compression: sorts and undo steps share one compiled copy instead of one per use.
 - Word: copy and paste keep fonts, colors, links, styles and lists, inside a document and from web pages, mail and Word; it was always plain text. Copied text also goes to other programs with its look. Home > Paste works (it did nothing), with Keep Source Formatting and Keep Text Only (Ctrl+Shift+V) under it, and it pastes pictures. Cells copied in Excel, Google Sheets or a web page come in as a table.

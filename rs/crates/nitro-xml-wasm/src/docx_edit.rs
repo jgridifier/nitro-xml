@@ -135,7 +135,57 @@ impl DocxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        if matches!(id, "edit.undo" | "edit.redo") {
+            return self.step_history(id);
+        }
         edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
+        Ok(OfficeEffect::Applied)
+    }
+
+    /// Undo or redo. A caret whose paragraph the step takes away (the last line of a paste) goes to where the step
+    /// began, as in Word: the nearest paragraph above that stays, right behind the text both versions share.
+    fn step_history(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let id_of = |b: &Value| b.get("id").and_then(Value::as_str).map(str::to_owned);
+        let caret = edit.print.caret.clone();
+        let above: Vec<(String, String)> = edit
+            .session
+            .host
+            .blocks
+            .iter()
+            .take(caret.block_index.saturating_add(1))
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("paragraph"))
+            .filter_map(|b| Some((id_of(b)?, paragraph_text(b))))
+            .collect();
+        edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
+        if above.last().is_none_or(|(id, _)| *id != caret.block_id) {
+            return Ok(OfficeEffect::Applied); // in a table cell, or not placed yet
+        }
+        let blocks = &edit.session.host.blocks;
+        let kept: std::collections::HashMap<&str, usize> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| Some((b.get("id")?.as_str()?, i)))
+            .collect();
+        if kept.contains_key(caret.block_id.as_str()) {
+            return Ok(OfficeEffect::Applied);
+        }
+        let place = above.iter().rev().find_map(|(id, was)| {
+            let at = *kept.get(id.as_str())?;
+            let shared = was
+                .chars()
+                .zip(paragraph_text(&blocks[at]).chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum::<usize>();
+            Some((at, shared))
+        });
+        if let Some((at, shared)) = place {
+            edit.set_caret_block(at, shared);
+        }
         Ok(OfficeEffect::Applied)
     }
 
@@ -1462,6 +1512,25 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn undoing_a_paste_puts_the_caret_back_where_it_went_in() {
+        // Catches: undoing a paste of several lines leaving the caret in the document's first paragraph, a page away.
+        let mut state = doc_state();
+        let texts = para_texts(&state);
+        let at = (1..texts.len())
+            .find(|&i| state.is_paragraph(i) && texts[i].len() > 4 && texts[i].is_ascii())
+            .expect("a paragraph below the first");
+        state.set_caret(at, 3);
+        let lines: Vec<String> = (0..50).map(|i| format!("#{i}")).collect();
+        state
+            .paste_text(None, &lines.join("\n"), None)
+            .expect("paste");
+        assert_eq!(state.caret_paragraph().map(|(b, _, _)| b), Some(at + 49));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let (block, offset, text) = state.caret_paragraph().expect("caret");
+        assert_eq!((block, offset), (at, 3), "{text}");
     }
 
     #[test]

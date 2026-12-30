@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! What a save of a large sheet needs in memory, on top of the open workbook.
+//! What editing and saving a large sheet need in memory, on top of the open workbook.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write;
@@ -62,14 +62,19 @@ fn workbook(rows: u32) -> (Vec<u8>, usize) {
 }
 
 #[test]
-fn a_save_never_holds_the_text_of_a_large_sheet() {
+fn editing_and_saving_a_large_sheet_take_little_more_memory() {
     // Catches: a save that keeps a large sheet's XML in memory (its source, its new text or a copy of either). On
     // 2 million cells that was 950 MB on top of the workbook, and a browser tab never gives such memory back.
     let (bytes, text) = workbook(20_000);
     let mut session = EditorSession::open(&bytes).expect("open");
+    let opened = LIVE.load(Relaxed);
     let cell = serde_json::json!({"sheet": 0, "row": 40, "col": 2, "text": "12.5"});
     session.apply_raw("setCellInput", cell).expect("edit");
     let before = LIVE.load(Relaxed);
+    // Catches: the calculation engine keeping an allocation or a hash entry for every cell a formula reads, as it did.
+    // One cell in ten is a formula here, and each reads nine cells.
+    let engine = (before - opened) / 200_000;
+    assert!(engine < 160, "the engine takes {engine} bytes per cell");
     PEAK.store(before, Relaxed);
     let saved = session.save_settled(&bytes).expect("save");
     let grew = PEAK.load(Relaxed) - before;

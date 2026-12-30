@@ -245,7 +245,7 @@ const CHECKS = [
 			await page.mouse.click(title.x, title.y, { button: 'right' });
 			const m = await step('shape menu opens', until(page, 'shape menu', () => menu(page, 'Shape')));
 			const keys = Object.fromEntries(m.rows.map((r) => [r.label, r.key]));
-			const want = { Cut: 'Ctrl+X', Copy: 'Ctrl+C', Paste: 'Ctrl+V', 'Edit Text': '', 'Bring to Front': '', 'Send to Back': '', Duplicate: 'Ctrl+D', Delete: 'Del' };
+			const want = { Cut: 'Ctrl+X', Copy: 'Ctrl+C', Paste: 'Ctrl+V', 'Edit Text': '', 'Bring to Front': '', 'Send to Back': '', Duplicate: 'Ctrl+D', Delete: 'Del', 'Format Shape': '' };
 			if (JSON.stringify(keys) !== JSON.stringify(want)) return `shape menu rows and shortcuts: ${JSON.stringify(keys)}`;
 			await shot(page, 'shape-menu.png');
 			// Edit Text puts the caret in the shape.

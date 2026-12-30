@@ -114,7 +114,11 @@ async function selectBodies(page, which) {
 		}, BODY_INDEX[i]);
 	const first = await edge(which[0]);
 	await page.mouse.click(first.x, first.y);
-	await waitSelected(page, 1);
+	// By name, not by count: another shape may have been the one selected before.
+	await waitUi(page, 'the first body selected', (id) => {
+		const sel = [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel')];
+		return sel.length === 1 && sel[0].dataset.for === id;
+	}, `ppt/slides/slide2.xml-shape-${BODY_INDEX[which[0]]}`);
 	await page.keyboard.down('Shift');
 	for (const i of which.slice(1)) {
 		const p = await edge(i);

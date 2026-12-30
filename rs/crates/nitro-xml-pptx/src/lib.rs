@@ -15,6 +15,8 @@ mod inline_equation;
 mod level_style;
 mod marker_style;
 pub mod merge3;
+mod merge3_deck;
+mod merge3_out;
 mod outer_shadow;
 mod paragraph_trailing_space;
 pub mod picture_adjust;

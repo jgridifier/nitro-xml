@@ -7,40 +7,45 @@
 //! merge does not touch is written byte for byte.
 //!
 //! Slides are matched by their slide id (`p:sldId/@id`, which PowerPoint keeps for the life of a
-//! slide) and shapes on a slide by their shape id (`p:cNvPr/@id`, unique on a slide and kept
-//! through a save). What merges:
-//! - shapes changed, added or deleted here, on slides both copies still have; a new shape whose id
-//!   the other side took gets a fresh id;
-//! - slides added here (with their pictures and links), slides deleted here, and the slide order
-//!   when only this side reordered;
-//! - any other part (speaker notes, a layout, the theme) changed only here.
+//! slide), layouts by their id and name, and shapes on a page by their shape id (`p:cNvPr/@id`,
+//! unique on a page and kept through a save). What merges:
+//! - shapes changed, added, deleted or restacked here, on slides, layouts, masters and speaker
+//!   notes both copies still have; a new shape whose id the other side took gets a fresh id. A
+//!   shape both sides changed merges setting by setting (one moved it, the other typed in it);
+//! - page settings changed here: background, transition, animation, hidden slides, a master's
+//!   text styles, the slide size, the theme's colors and fonts;
+//! - slides, layouts and masters added here, with their pictures, charts, SmartArt, links and
+//!   speaker notes; slides and unused layouts deleted here; a slide put on another layout; and the
+//!   slide order when only this side reordered;
+//! - sections, comments and any other part changed only here.
 //!
-//! A shape or slide both sides changed differently is a conflict: [`Prefer`] picks the side that
-//! wins (the stored copy by default) and the report lists each conflict with each side's text.
-//! What the merge cannot place (a shape whose chart or media the stored copy lacks, slide-level
-//! settings such as transitions, a part both sides changed) stays as the stored copy has it and
-//! is listed under `unmerged`. Nothing is dropped silently.
+//! What both sides changed differently is a conflict: [`Prefer`] picks the side that wins (the
+//! stored copy by default) and the report lists each conflict with each side's text. What the
+//! merge cannot place (a shape with a control, a comment of the older kind on a new slide) stays
+//! as the stored copy has it and is listed under `unmerged`. Nothing is dropped silently.
 
-use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
-use indexmap::IndexMap;
-use nitro_xml_opc::opc::rel_types::{
-    COMMENTS, HYPERLINK, IMAGE, NOTES_SLIDE, OFFICE_DOCUMENT, SLIDE, SLIDE_LAYOUT,
+use nitro_xml_opc::merge_xml::{
+    attr_spans, canon, longest_run, merge_part, scan, Carry, Merge, NoRels, Outcome, Side,
+    ThemeRules, Tree,
 };
-use nitro_xml_opc::opc::{
-    content_type_for_part, relationships_part_for, resolve_part_path, Package, RelMode,
-    Relationship,
-};
-use nitro_xml_opc::write::{PackageWriter, PartWrite};
-use nitro_xml_opc::xml::{ns, parse_xml_str, Element, Node};
+use nitro_xml_opc::opc::rel_types::{COMMENTS, NOTES_SLIDE, SLIDE, SLIDE_LAYOUT, THEME};
+use nitro_xml_opc::opc::{relationships_part_for, resolve_part_path, RelMode};
+use nitro_xml_opc::small_sort::SmallSort;
+use nitro_xml_opc::xml::{ns, parse_xml_str, Attr, Element};
 use serde_json::{json, Value};
 
-const SLIDE_CT: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
+use crate::merge3_deck::{
+    match_layouts, match_masters, ranks, rel_refs, shape_ids, Deck, ListRules, Page, PageRules,
+    Shape, COMMENT_REL_EXT, NOTES_MASTER,
+};
+use crate::merge3_out::{page_prefixes, Out};
+use crate::presentation::{AUTHORS_REL, MODERN_COMMENTS_REL};
+use crate::write::sync_sections;
+
 /// Conflicts listed in full before the rest are only counted.
 const MAX_LISTED: usize = 500;
-/// Characters of a shape's text quoted in the report.
-const EXCERPT: usize = 160;
 
 /// Which side wins a shape or slide both sides changed differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -96,331 +101,187 @@ pub fn merge3(
     if theirs == base {
         return Ok(report.finish(mine.to_vec(), "mine"));
     }
-    let mut ctx = Ctx {
-        prefer: opts.prefer,
-        report,
-        b: Side::open(base)?,
-        m: Side::open(mine)?,
-        t: Side::open(theirs)?,
-        plan: Plan::default(),
-    };
-    ctx.run()?;
-    if ctx.plan.is_empty() {
-        return Ok(ctx.report.finish(theirs.to_vec(), "merged"));
+    // A new slide that cannot be copied is left out from the start, so no other slide links to it.
+    let mut refused: HashMap<String, String> = HashMap::new();
+    loop {
+        let mut ctx = Ctx {
+            prefer: opts.prefer,
+            b: Deck::open(base)?,
+            o: Out::new(
+                Deck::open(mine)?,
+                Deck::open(theirs)?,
+                Report::new(opts.prefer),
+            ),
+            layout_of: [HashMap::new(), HashMap::new()],
+        };
+        if let Some((sid, why)) = ctx.run(&refused)? {
+            refused.insert(sid, why);
+            continue;
+        }
+        if ctx.o.is_empty() {
+            return Ok(ctx.o.report.finish(theirs.to_vec(), "merged"));
+        }
+        let (bytes, report) = ctx.o.write(theirs)?;
+        return Ok(report.finish(bytes, "merged"));
     }
-    let bytes = ctx.plan.write(theirs)?;
-    Ok(ctx.report.finish(bytes, "merged"))
 }
 
-// ---------------------------------------------------------------- one copy
-
-struct SlideRef {
+/// A slide in the merged order: its id, its part, and the id this side knows it by (when this
+/// side has it).
+#[derive(Clone)]
+struct Entry {
     sid: String,
-    rid: String,
     part: String,
+    mine: Option<String>,
 }
 
-struct Side<'a> {
-    pkg: Package<'a>,
-    pres: String,
-    pres_xml: String,
-    pres_rels: IndexMap<String, Relationship>,
-    slides: Vec<SlideRef>,
+/// Which page a conflict or refusal is on, for the report.
+#[derive(Clone)]
+struct Place {
+    /// `slide`, `layout`, `master` or `notes`.
+    what: &'static str,
+    /// The slide's id, or the layout's or master's name or part.
+    id: String,
 }
 
-impl<'a> Side<'a> {
-    fn open(bytes: &'a [u8]) -> Result<Self, String> {
-        let mut pkg = Package::open(bytes).map_err(|e| e.to_string())?;
-        let pres = pkg
-            .target_of_type("", OFFICE_DOCUMENT)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_else(|| "ppt/presentation.xml".into());
-        let pres_xml = pkg
-            .text(&pres)
-            .map_err(|e| e.to_string())?
-            .ok_or("not a PowerPoint deck: the presentation part is missing")?
-            .to_owned();
-        let pres_rels = pkg.rels(&pres).map_err(|e| e.to_string())?.clone();
-        let doc = parse_xml_str(&pres_xml).map_err(|e| e.to_string())?;
-        let mut slides = Vec::new();
-        if let Some(list) = child(&doc.root, ns::P, "sldIdLst") {
-            for s in elems(list).filter(|e| is(e, ns::P, "sldId")) {
-                let sid = attr_ns(s, None, "id").unwrap_or_default();
-                let rid = attr_ns(s, Some(ns::R), "id").unwrap_or_default();
-                let Some(rel) = pres_rels.get(&rid) else {
-                    continue;
-                };
-                let Some(part) = pkg.target(&pres, rel) else {
-                    continue;
-                };
-                slides.push(SlideRef { sid, rid, part });
+impl Place {
+    fn new(what: &'static str, id: &str) -> Self {
+        Self {
+            what,
+            id: id.to_owned(),
+        }
+    }
+
+    /// `v` with where it happened.
+    fn on(&self, mut v: Value) -> Value {
+        match self.what {
+            "notes" => {
+                v["slide"] = json!(self.id);
+                v["notes"] = json!(true);
+            }
+            what => v[what] = json!(self.id),
+        }
+        v
+    }
+}
+
+/// Puts this side's markup on a page of the merged deck.
+struct PageCarry<'c, 'a> {
+    out: &'c mut Out<'a>,
+    m_part: &'c str,
+    t_part: &'c str,
+    /// Relationship ids the stored version of the same shape uses.
+    near: Vec<String>,
+    /// This side's shape ids that changed on the way.
+    ids: &'c HashMap<String, String>,
+    /// Shape ids on the merged page, once known: an animation of another shape is refused.
+    present: Option<&'c HashSet<String>>,
+}
+
+impl Carry for PageCarry<'_, '_> {
+    fn value(&mut self, el: &Element, a: &Attr) -> Result<Option<String>, String> {
+        if a.ns.as_deref() == Some(ns::R) {
+            // `r:id=""` is a link with an action and no target.
+            if a.value.is_empty() {
+                return Ok(None);
+            }
+            return self
+                .out
+                .resolve_rel((self.m_part, &a.value), self.t_part, &self.near)
+                .map(Some);
+        }
+        let shape = match (el.local.as_str(), a.local.as_str()) {
+            ("cNvPr" | "stCxn" | "endCxn", "id") => true,
+            ("oleObj" | "control", _) => false,
+            (_, "spid") => true,
+            _ => false,
+        };
+        if !shape {
+            return Ok(None);
+        }
+        let new = self.ids.get(&a.value);
+        if a.local == "spid" {
+            let id = new.unwrap_or(&a.value);
+            if self.present.is_some_and(|p| !p.contains(id)) {
+                return Err("shape".into());
             }
         }
-        Ok(Self {
-            pkg,
-            pres,
-            pres_xml,
-            pres_rels,
-            slides,
-        })
-    }
-
-    fn slide(&self, sid: &str) -> Option<&SlideRef> {
-        self.slides.iter().find(|s| s.sid == sid)
-    }
-
-    fn index(&self, sid: &str) -> Option<usize> {
-        self.slides.iter().position(|s| s.sid == sid)
-    }
-
-    fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, String> {
-        self.pkg.read(part).map_err(|e| e.to_string())
+        Ok(new.cloned())
     }
 }
 
-/// One shape (or other child) of a slide's shape tree.
-struct Shape {
-    key: String,
-    span: (usize, usize),
-    canon: String,
-    text: String,
-    id: Option<u32>,
-}
-
-struct Slide {
-    part: String,
-    xml: String,
-    /// Byte position of the `>` that ends the root's opening tag.
-    root_gt: usize,
-    decls: Vec<(String, String)>,
-    /// Shape tree: the bytes between its opening and closing tags, and its children.
-    tree: Option<((usize, usize), Vec<Shape>)>,
-    canon: String,
-    /// The slide without its shapes: background, transition, timing and the like.
-    rest: String,
-    rels: IndexMap<String, Relationship>,
-}
-
-impl Slide {
-    fn load(side: &mut Side<'_>, part: &str) -> Result<Self, String> {
-        let xml = side
-            .pkg
-            .text(part)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("{part} is missing"))?
-            .to_owned();
-        let rels = side.pkg.rels(part).map_err(|e| e.to_string())?.clone();
-        let doc = parse_xml_str(&xml).map_err(|e| e.to_string())?;
-        let tags = scan(&xml)?;
-        let root = tags.first().ok_or("empty slide")?;
-        let root_gt = root.open_end - 1;
-        let decls = decls(&xml[root.start..root.open_end]);
-        let p = prefix_for(&decls, ns::P);
-        let tree = p.and_then(|p| {
-            let q = |l: &str| qname(&p, l);
-            let csld = tags
-                .iter()
-                .position(|t| t.parent == Some(0) && t.qname == q("cSld"))?;
-            let sp_tree = tags
-                .iter()
-                .position(|t| t.parent == Some(csld) && t.qname == q("spTree"))?;
-            let kids: Vec<&Tag> = tags.iter().filter(|t| t.parent == Some(sp_tree)).collect();
-            let el = child(child(&doc.root, ns::P, "cSld")?, ns::P, "spTree")?;
-            let els: Vec<&Element> = elems(el).collect();
-            if els.len() != kids.len() {
-                return None;
-            }
-            let mut seen = HashSet::new();
-            let mut shapes = Vec::new();
-            for (tag, el) in kids.iter().zip(els) {
-                let key = shape_key(el);
-                if !seen.insert(key.clone()) {
-                    return None;
-                }
-                shapes.push(Shape {
-                    id: key.strip_prefix("id:").and_then(|n| n.parse().ok()),
-                    key,
-                    span: (tag.start, tag.end),
-                    canon: canon(el),
-                    text: excerpt(el),
-                });
-            }
-            let t = &tags[sp_tree];
-            let close = xml[..t.end].rfind("</")?;
-            Some(((t.open_end, close), shapes))
-        });
-        let mut rest = String::new();
-        canon_into(&doc.root, &mut rest, true);
-        Ok(Self {
-            part: part.to_owned(),
-            canon: canon(&doc.root),
-            xml,
-            root_gt,
-            decls,
-            tree,
-            rest,
-            rels,
-        })
-    }
-
-    /// Content plus what its relationships point at, so a swapped picture counts as a change.
-    fn sig(&self) -> String {
-        let mut rels: Vec<String> = self
-            .rels
-            .values()
-            .map(|r| format!("{}|{}|{}|{}", r.id, r.type_, r.target, r.mode.as_str()))
-            .collect();
-        rels.small_sort();
-        format!("{}{}", self.canon, rels.join(";"))
-    }
-
-    fn shape(&self, key: &str) -> Option<&Shape> {
-        self.tree
-            .as_ref()
-            .and_then(|(_, s)| s.iter().find(|x| x.key == key))
-    }
-}
-
-fn shape_key(el: &Element) -> String {
-    if matches!(el.local.as_str(), "nvGrpSpPr" | "grpSpPr" | "extLst") {
-        return format!("el:{}", el.local);
-    }
-    let mut stack = vec![el];
-    while let Some(e) = stack.pop() {
-        if e.local == "cNvPr" {
-            if let Some(id) = attr_ns(e, None, "id") {
-                return format!("id:{id}");
-            }
-        }
-        let mut kids: Vec<&Element> = elems(e).collect();
-        kids.reverse();
-        stack.extend(kids);
-    }
-    format!("el:{}", el.local)
-}
-
-// ---------------------------------------------------------------- the merge
-
-/// Everything the merge writes over `theirs`.
-#[derive(Default)]
-struct Plan {
-    replace: IndexMap<String, Vec<u8>>,
-    add: IndexMap<String, (Vec<u8>, Option<String>)>,
-    remove: Vec<String>,
-}
-
-impl Plan {
-    fn is_empty(&self) -> bool {
-        self.replace.is_empty() && self.add.is_empty() && self.remove.is_empty()
-    }
-
-    fn taken(&self, name: &str) -> bool {
-        self.add.contains_key(name) || self.replace.contains_key(name)
-    }
-
-    fn write(self, theirs: &[u8]) -> Result<Vec<u8>, String> {
-        let mut w = PackageWriter::open(theirs).map_err(|e| e.to_string())?;
-        for name in &self.remove {
-            w.remove(name);
-            let key = format!("/{name}");
-            if w.content_types_mut().overrides.remove(&key).is_some() {
-                w.touch_content_types();
-            }
-        }
-        for (name, bytes) in self.replace {
-            w.replace(&name, bytes);
-        }
-        for (name, (bytes, ct)) in self.add {
-            let mut part = PartWrite::bytes(bytes);
-            if let Some(ct) = ct {
-                part = part.with_content_type(ct);
-            }
-            w.add(name, part);
-        }
-        w.finish().map_err(|e| e.to_string())
-    }
+/// A shape tree child on the merged page: the stored copy's, or new markup.
+enum Src {
+    Theirs(usize),
+    New(String),
 }
 
 struct Ctx<'a> {
     prefer: Prefer,
-    report: Report,
-    b: Side<'a>,
-    m: Side<'a>,
-    t: Side<'a>,
-    plan: Plan,
-}
-
-/// A slide in the merged order: its id, its relationship from the presentation, and the id this
-/// side knows it by (when this side has it).
-#[derive(Clone)]
-struct Entry {
-    sid: String,
-    rid: String,
-    mine: Option<String>,
-}
-
-/// A shape tree child in the merged slide: a span of the stored copy's slide, or new markup.
-enum Src {
-    Theirs((usize, usize)),
-    New(String),
+    b: Deck<'a>,
+    o: Out<'a>,
+    /// Each side's layouts → the base layout they are.
+    layout_of: [HashMap<String, String>; 2],
 }
 
 impl<'a> Ctx<'a> {
-    fn run(&mut self) -> Result<(), String> {
+    fn mine_wins(&self) -> bool {
+        self.prefer == Prefer::Mine
+    }
+
+    /// Merge everything. Returns a slide that could not be added, to start again without it.
+    fn run(
+        &mut self,
+        refused: &HashMap<String, String>,
+    ) -> Result<Option<(String, String)>, String> {
+        self.merge_masters()?;
+
         let mut order: Vec<Entry> = self
+            .o
             .t
             .slides
             .iter()
             .map(|s| Entry {
                 sid: s.sid.clone(),
-                rid: s.rid.clone(),
+                part: s.part.clone(),
                 mine: None,
             })
             .collect();
-        let mut handled: HashSet<String> = HashSet::new();
-        let mut removed_slides: Vec<String> = Vec::new();
-        let mut readd: Vec<String> = Vec::new();
-
         let base_sids: Vec<String> = self.b.slides.iter().map(|s| s.sid.clone()).collect();
+        let mine_sids: Vec<String> = self.o.m.slides.iter().map(|s| s.sid.clone()).collect();
+        let part = |d: &Deck<'_>, sid: &str| d.slide(sid).map(|s| s.part.clone());
+
+        // Which slides are there on both sides, and which of this side's go in as new ones.
+        let mut both: Vec<(String, String, String, String)> = Vec::new();
+        let mut removed: Vec<String> = Vec::new();
+        let mut readd: Vec<String> = Vec::new();
         for sid in &base_sids {
-            let bp = self
-                .b
-                .slide(sid)
-                .map(|s| s.part.clone())
-                .unwrap_or_default();
-            let mp = self.m.slide(sid).map(|s| s.part.clone());
-            let tp = self.t.slide(sid).map(|s| s.part.clone());
-            let bs = Slide::load(&mut self.b, &bp)?;
-            match (mp, tp) {
+            let bp = part(&self.b, sid).unwrap_or_default();
+            match (part(&self.o.m, sid), part(&self.o.t, sid)) {
                 (Some(mp), Some(tp)) => {
-                    let ms = Slide::load(&mut self.m, &mp)?;
                     if let Some(e) = order.iter_mut().find(|e| e.sid == *sid) {
                         e.mine = Some(sid.clone());
                     }
-                    handled.extend([mp.clone(), tp.clone()]);
-                    if ms.sig() == bs.sig() {
-                        continue;
-                    }
-                    let ts = Slide::load(&mut self.t, &tp)?;
-                    self.merge_slide(sid, &bs, &ms, &ts)?;
+                    self.o.map.insert(mp.clone(), tp.clone());
+                    both.push((sid.clone(), bp, mp, tp));
                 }
                 (None, Some(tp)) => {
-                    let ts = Slide::load(&mut self.t, &tp)?;
-                    handled.insert(tp.clone());
-                    if ts.sig() != bs.sig() {
+                    let bs = Page::load(&mut self.b, &bp)?;
+                    let ts = Page::load(&mut self.o.t, &tp)?;
+                    if !ts.same(&bs) {
                         self.slide_conflict("slideDeletedHereChangedThere", sid, &bs, None);
-                        if self.prefer == Prefer::Theirs {
+                        if !self.mine_wins() {
                             continue;
                         }
                     }
-                    removed_slides.push(sid.clone());
+                    removed.push(sid.clone());
                 }
                 (Some(mp), None) => {
-                    let ms = Slide::load(&mut self.m, &mp)?;
-                    handled.insert(mp.clone());
-                    if ms.sig() != bs.sig() {
+                    let bs = Page::load(&mut self.b, &bp)?;
+                    let ms = Page::load(&mut self.o.m, &mp)?;
+                    if !ms.same(&bs) {
                         self.slide_conflict("slideDeletedThereChangedHere", sid, &bs, Some(&ms));
-                        if self.prefer == Prefer::Mine {
+                        if self.mine_wins() {
                             readd.push(sid.clone());
                         }
                     }
@@ -428,53 +289,50 @@ impl<'a> Ctx<'a> {
                 (None, None) => {}
             }
         }
-
-        // Slides deleted here.
-        for sid in &removed_slides {
-            let Some(pos) = order.iter().position(|e| e.sid == *sid) else {
-                continue;
-            };
-            let e = order.remove(pos);
-            self.remove_slide(&e.rid)?;
-            self.report.slides_deleted += 1;
+        for sid in &removed {
+            order.retain(|e| e.sid != *sid);
+            self.o.report.slides_deleted += 1;
         }
 
         // Slides added here (and ones the other side deleted that this side changed, when this
-        // side wins).
-        let mine_sids: Vec<String> = self.m.slides.iter().map(|s| s.sid.clone()).collect();
-        let mut new_rels: Vec<Relationship> = Vec::new();
+        // side wins). All get their names first: a slide can link to one after it.
+        let mut new: Vec<(usize, String, String)> = Vec::new();
         for (mi, sid) in mine_sids.iter().enumerate() {
             let known = base_sids.contains(sid);
             if known && !readd.contains(sid) {
                 continue;
             }
-            let mp = self.m.slides[mi].part.clone();
-            handled.insert(mp.clone());
-            let ms = Slide::load(&mut self.m, &mp)?;
-            if !known {
-                if let Some(tp) = self.t.slide(sid).map(|s| s.part.clone()) {
-                    let ts = Slide::load(&mut self.t, &tp)?;
-                    if ts.sig() == ms.sig() {
-                        if let Some(e) = order.iter_mut().find(|e| e.sid == *sid) {
-                            e.mine = Some(sid.clone());
-                        }
-                        continue;
+            let mp = self.o.m.slides[mi].part.clone();
+            if let (false, Some(tp)) = (known, part(&self.o.t, sid)) {
+                let ms = Page::load(&mut self.o.m, &mp)?;
+                if Page::load(&mut self.o.t, &tp)?.same(&ms) {
+                    if let Some(e) = order.iter_mut().find(|e| e.sid == *sid) {
+                        e.mine = Some(sid.clone());
                     }
-                }
-            }
-            let (part, rid) = match self.carry_slide(sid, &ms, &mut new_rels) {
-                Ok(x) => x,
-                Err(why) => {
-                    self.report.unmerged(json!({
-                        "what": "slide",
-                        "slide": sid,
-                        "change": "added",
-                        "reason": why,
-                    }));
+                    self.o.map.insert(mp, tp);
                     continue;
                 }
-            };
-            handled.insert(part);
+            }
+            if let Some(why) = refused.get(sid) {
+                self.o.not_added("slide", "slide", sid, why);
+                continue;
+            }
+            let name = self.o.reserve(&mp);
+            new.push((mi, mp, name));
+        }
+        for (mi, mp, name) in new {
+            let sid = &mine_sids[mi];
+            if let Err(why) = self.o.copy_as(&mp, &name, &[COMMENTS]) {
+                return Ok(Some((sid.clone(), why)));
+            }
+            if self.o.m.related(&mp, COMMENTS)?.is_some() {
+                self.o.report.unmerged(json!({
+                    "what": "comments", "slide": sid, "change": "added",
+                }));
+            }
+            if self.o.m.related(&mp, NOTES_SLIDE)?.is_some() {
+                self.o.report.notes += 1;
+            }
             let new_sid = self.fresh_sid(sid, &order);
             // After the nearest slide before it here that the merged deck has.
             let at = mine_sids[..mi]
@@ -486,28 +344,33 @@ impl<'a> Ctx<'a> {
                 at,
                 Entry {
                     sid: new_sid,
-                    rid,
+                    part: name,
                     mine: Some(sid.clone()),
                 },
             );
-            self.report.slides_inserted += 1;
+            self.o.report.slides_inserted += 1;
+        }
+
+        for (sid, bp, mp, tp) in &both {
+            self.merge_slide(sid, bp, mp, tp)?;
         }
 
         self.apply_order(&mut order, &base_sids);
-        self.write_presentation(&order, &new_rels)?;
-        self.other_parts(&handled)?;
-        Ok(())
+        self.drop_layouts(&order)?;
+        self.write_presentation(&order)?;
+        self.other_parts()?;
+        Ok(None)
     }
 
     fn fresh_sid(&self, want: &str, order: &[Entry]) -> String {
-        let taken = |s: &str| order.iter().any(|e| e.sid == s) || self.t.slide(s).is_some();
+        let taken = |s: &str| order.iter().any(|e| e.sid == s) || self.o.t.slide(s).is_some();
         if !taken(want) {
             return want.to_owned();
         }
         let mut n = order
             .iter()
             .map(|e| e.sid.as_str())
-            .chain(self.t.slides.iter().map(|s| s.sid.as_str()))
+            .chain(self.o.t.slides.iter().map(|s| s.sid.as_str()))
             .filter_map(|s| s.parse::<u64>().ok())
             .max()
             .map_or(256, |n| n + 1)
@@ -522,27 +385,22 @@ impl<'a> Ctx<'a> {
     fn apply_order(&mut self, order: &mut [Entry], base_sids: &[String]) {
         let common: Vec<&String> = base_sids
             .iter()
-            .filter(|s| self.m.slide(s).is_some() && self.t.slide(s).is_some())
+            .filter(|s| self.o.m.slide(s).is_some() && self.o.t.slide(s).is_some())
             .collect();
-        let rank = |side: &Side<'_>| -> Vec<usize> {
-            let mut v: Vec<(usize, usize)> = common
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (side.index(s).unwrap_or(usize::MAX), i))
-                .collect();
-            v.small_sort();
-            v.into_iter().map(|(_, i)| i).collect()
-        };
-        let (b, m, t) = (rank(&self.b), rank(&self.m), rank(&self.t));
+        let (b, m, t) = (
+            ranks(&self.b, &common),
+            ranks(&self.o.m, &common),
+            ranks(&self.o.t, &common),
+        );
         if m == b {
             return;
         }
         if t != b && t != m {
-            self.report.conflict(json!({
+            self.o.report.conflict(json!({
                 "kind": "slideOrderChangedBothSides",
                 "kept": self.prefer.label(),
             }));
-            if self.prefer == Prefer::Theirs {
+            if !self.mine_wins() {
                 return;
             }
         }
@@ -553,7 +411,7 @@ impl<'a> Ctx<'a> {
         picked.small_sort_by_key(|e| {
             e.mine
                 .as_deref()
-                .and_then(|s| self.m.index(s))
+                .and_then(|s| self.o.m.index(s))
                 .unwrap_or(usize::MAX)
         });
         let mut moved = 0;
@@ -563,101 +421,669 @@ impl<'a> Ctx<'a> {
             }
             order[slot] = e;
         }
-        self.report.slides_moved += moved;
+        self.o.report.slides_moved += moved;
     }
 
-    fn slide_conflict(&mut self, kind: &str, sid: &str, b: &Slide, m: Option<&Slide>) {
-        let title = |s: &Slide| {
-            s.tree
-                .as_ref()
-                .and_then(|(_, shapes)| shapes.iter().find(|x| !x.text.is_empty()))
-                .map(|x| x.text.clone())
-        };
-        self.report.conflict(json!({
+    fn slide_conflict(&mut self, kind: &str, sid: &str, b: &Page, m: Option<&Page>) {
+        self.o.report.conflict(json!({
             "kind": kind,
             "slide": sid,
-            "base": title(b),
-            "mine": m.and_then(title),
+            "base": b.title(),
+            "mine": m.and_then(Page::title),
             "kept": self.prefer.label(),
         }));
     }
 
-    // ------------------------------------------------------------ one slide both copies have
+    // ------------------------------------------------------------ masters and layouts
 
-    fn merge_slide(&mut self, sid: &str, b: &Slide, m: &Slide, t: &Slide) -> Result<(), String> {
-        if m.rest != b.rest {
-            self.report.unmerged(json!({
-                "what": "slide",
-                "slide": sid,
-                "change": "settings",
+    /// Line up the masters and layouts of the three copies, merge the ones all have, and copy the
+    /// ones this side added.
+    fn merge_masters(&mut self) -> Result<(), String> {
+        let m_of = match_masters(&self.b.masters, &self.o.m.masters);
+        let t_of = match_masters(&self.b.masters, &self.o.t.masters);
+        let at = |v: &[(usize, usize)], i: usize| v.iter().find(|p| p.0 == i).map(|p| p.1);
+        let mut masters: Vec<(String, String, String)> = Vec::new();
+        let mut layouts: Vec<(String, String, String, String)> = Vec::new();
+        let mut unsettled: Vec<(String, String, String)> = Vec::new();
+        for i in 0..self.b.masters.len() {
+            let bm = &self.b.masters[i];
+            let mm = at(&m_of, i).map(|k| &self.o.m.masters[k]);
+            let tm = at(&t_of, i).map(|k| &self.o.t.masters[k]);
+            let ml = mm.map(|x| match_layouts(&bm.layouts, &x.layouts));
+            let tl = tm.map(|x| match_layouts(&bm.layouts, &x.layouts));
+            for (side, own, pairs) in [(0, mm, &ml), (1, tm, &tl)] {
+                for &(k, j) in pairs.iter().flatten() {
+                    if let Some(x) = own {
+                        self.layout_of[side]
+                            .insert(x.layouts[j].part.clone(), bm.layouts[k].part.clone());
+                    }
+                }
+            }
+            let (Some(mm), Some(tm), Some(ml), Some(tl)) = (mm, tm, ml, tl) else {
+                if mm.is_none() && tm.is_some() {
+                    self.o.report.unmerged(json!({
+                        "what": "master", "part": bm.part, "change": "deleted",
+                    }));
+                }
+                continue;
+            };
+            masters.push((bm.part.clone(), mm.part.clone(), tm.part.clone()));
+            for (k, l) in bm.layouts.iter().enumerate() {
+                match (at(&ml, k), at(&tl, k)) {
+                    (Some(j), Some(n)) => layouts.push((
+                        tm.layouts[n].name.clone(),
+                        l.part.clone(),
+                        mm.layouts[j].part.clone(),
+                        tm.layouts[n].part.clone(),
+                    )),
+                    (Some(j), None) => {
+                        unsettled.push((l.name.clone(), l.part.clone(), mm.layouts[j].part.clone()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (_, m, t) in &masters {
+            self.o.map.insert(m.clone(), t.clone());
+        }
+        for (_, _, m, t) in &layouts {
+            self.o.map.insert(m.clone(), t.clone());
+        }
+        for (b, m, t) in &masters {
+            self.merge_page(&Place::new("master", t), (b, m, t))?;
+            self.merge_theme(b, m, t)?;
+        }
+        for (name, b, m, t) in &layouts {
+            self.merge_page(&Place::new("layout", name), (b, m, t))?;
+        }
+        // A layout the other side deleted: gone, unless this side changed it and wins. A slide
+        // that still needs it brings it back.
+        for (name, b, m) in &unsettled {
+            if self.b.sig(b)? != self.o.m.sig(m)? {
+                self.o.report.conflict(json!({
+                    "kind": "layoutDeletedThereChangedHere",
+                    "layout": name,
+                    "kept": self.prefer.label(),
+                }));
+                if self.mine_wins() {
+                    self.add_layout(name, m);
+                }
+            }
+        }
+        // Layouts and masters added here. One both sides added alike is one layout.
+        let mut new: Vec<(String, String)> = Vec::new();
+        for i in 0..self.o.m.masters.len() {
+            let owner = self.o.m.masters[i].part.clone();
+            let Some(t_owner) = self.o.map.get(&owner).cloned() else {
+                if !m_of.iter().any(|p| p.1 == i) {
+                    if let Err(why) = self.o.master(i) {
+                        self.o.not_added("master", "part", &owner, &why);
+                    }
+                }
+                continue;
+            };
+            let added: Vec<(String, String)> = self.o.m.masters[i]
+                .layouts
+                .iter()
+                .filter(|l| !self.layout_of[0].contains_key(&l.part))
+                .map(|l| (l.name.clone(), l.part.clone()))
+                .collect();
+            for (name, mp) in added {
+                let twin: Vec<String> = self
+                    .o
+                    .t
+                    .masters
+                    .iter()
+                    .filter(|x| x.part == t_owner)
+                    .flat_map(|x| &x.layouts)
+                    .filter(|l| l.name == name && !self.layout_of[1].contains_key(&l.part))
+                    .map(|l| l.part.clone())
+                    .collect();
+                let sig = self.o.m.sig(&mp)?;
+                let mut found = false;
+                for tp in twin {
+                    if self.o.t.sig(&tp)? == sig {
+                        self.o.map.insert(mp.clone(), tp);
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    new.push((name, mp));
+                }
+            }
+        }
+        for (name, mp) in new {
+            self.add_layout(&name, &mp);
+        }
+        Ok(())
+    }
+
+    fn add_layout(&mut self, name: &str, mp: &str) {
+        if let Err(why) = self.o.layout(mp) {
+            self.o.not_added("layout", "layout", name, &why);
+        }
+    }
+
+    /// A master's theme: colors and fonts merge one by one.
+    fn merge_theme(&mut self, b: &str, m: &str, t: &str) -> Result<(), String> {
+        let (Some(bp), Some(mp), Some(tp)) = (
+            self.b.related(b, THEME)?,
+            self.o.m.related(m, THEME)?,
+            self.o.t.related(t, THEME)?,
+        ) else {
+            return Ok(());
+        };
+        if self.b.sig(&bp)? == self.o.m.sig(&mp)? {
+            return Ok(());
+        }
+        let (bx, mx, tx) = (self.b.text(&bp)?, self.o.m.text(&mp)?, self.o.t.text(&tp)?);
+        let mine = self.mine_wins();
+        let ids = HashMap::new();
+        let mut carry = PageCarry {
+            out: &mut self.o,
+            m_part: &mp,
+            t_part: &tp,
+            near: Vec::new(),
+            ids: &ids,
+            present: None,
+        };
+        let (xml, done) = merge_part(&bx, &mx, &tx, &ThemeRules, mine, &mut carry)?;
+        self.part_report(&done, "theme", &tp);
+        if let Some(xml) = xml {
+            self.o.set_text(&tp, xml);
+            self.o.report.parts += 1;
+        }
+        Ok(())
+    }
+
+    /// Conflicts and refusals of a part merged setting by setting.
+    fn part_report(&mut self, done: &Outcome, what: &str, part: &str) {
+        let settings: Vec<String> = done.clashes.iter().map(|c| c.path.join("/")).collect();
+        if !settings.is_empty() {
+            self.o.report.conflict(json!({
+                "kind": format!("{what}ChangedBothSides"),
+                "part": part,
+                "settings": settings,
+                "kept": self.prefer.label(),
             }));
         }
-        let (Some((_, bsh)), Some((_, msh)), Some((inner, tsh))) =
-            (b.tree.as_ref(), m.tree.as_ref(), t.tree.as_ref())
-        else {
-            if m.canon != b.canon {
-                self.report.unmerged(json!({
-                    "what": "slide",
-                    "slide": sid,
-                    "change": "edited",
+        for r in &done.refused {
+            self.o.report.unmerged(json!({
+                "what": what,
+                "part": part,
+                "change": "edited",
+                "settings": [r.path.join("/")],
+                "reason": r.why,
+            }));
+        }
+    }
+
+    /// Layouts deleted here go when nothing uses them and the other side left them alone.
+    fn drop_layouts(&mut self, order: &[Entry]) -> Result<(), String> {
+        let mut used: HashSet<String> = HashSet::new();
+        for e in order {
+            for r in self.o.rels(&e.part)?.values() {
+                if r.type_ == SLIDE_LAYOUT {
+                    used.insert(resolve_part_path(&e.part, &r.target));
+                }
+            }
+        }
+        let kept: HashSet<&String> = self.layout_of[0].values().collect();
+        let mut gone: Vec<(String, String, String, String)> = Vec::new();
+        for x in &self.o.t.masters {
+            // A master this side no longer has was reported as a whole.
+            if !self.o.map.values().any(|p| *p == x.part) {
+                continue;
+            }
+            for l in &x.layouts {
+                let Some(bp) = self.layout_of[1].get(&l.part) else {
+                    continue;
+                };
+                if !kept.contains(bp) {
+                    gone.push((x.part.clone(), l.part.clone(), l.name.clone(), bp.clone()));
+                }
+            }
+        }
+        for (owner, part, name, bp) in gone {
+            let why = if used.contains(&part) {
+                "in use"
+            } else if self.o.t.sig(&part)? != self.b.sig(&bp)? {
+                "changed there"
+            } else {
+                self.o.unlist_page(&owner, "sldLayoutIdLst", &part)?;
+                self.o.report.layouts_deleted += 1;
+                continue;
+            };
+            self.o.report.unmerged(json!({
+                "what": "layout", "layout": name, "change": "deleted", "reason": why,
+            }));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ slides both copies have
+
+    fn merge_slide(&mut self, sid: &str, bp: &str, mp: &str, tp: &str) -> Result<(), String> {
+        self.merge_page(&Place::new("slide", sid), (bp, mp, tp))?;
+        self.merge_layout_choice(sid, bp, mp, tp)?;
+        self.merge_notes(sid, bp, mp, tp)?;
+        self.merge_comments(sid, bp, mp, tp)
+    }
+
+    /// Home > Layout: a slide this side put on another layout.
+    fn merge_layout_choice(
+        &mut self,
+        sid: &str,
+        bp: &str,
+        mp: &str,
+        tp: &str,
+    ) -> Result<(), String> {
+        let (Some(bl), Some(ml), Some(tl)) = (
+            self.b.related(bp, SLIDE_LAYOUT)?,
+            self.o.m.related(mp, SLIDE_LAYOUT)?,
+            self.o.t.related(tp, SLIDE_LAYOUT)?,
+        ) else {
+            return Ok(());
+        };
+        if self.layout_of[0].get(&ml) == Some(&bl) || self.o.map.get(&ml) == Some(&tl) {
+            return Ok(());
+        }
+        if self.layout_of[1].get(&tl) != Some(&bl) {
+            self.o.report.conflict(json!({
+                "kind": "slideLayoutChangedBothSides",
+                "slide": sid,
+                "kept": self.prefer.label(),
+            }));
+            if !self.mine_wins() {
+                return Ok(());
+            }
+        }
+        let to = match self.o.layout(&ml) {
+            Ok(p) => p,
+            Err(why) => {
+                self.o.report.unmerged(json!({
+                    "what": "slide", "slide": sid, "change": "layout", "reason": why,
+                }));
+                return Ok(());
+            }
+        };
+        let id = self.o.link(tp, SLIDE_LAYOUT, &to, RelMode::Internal)?;
+        let mut rels = self.o.rels(tp)?;
+        rels.retain(|k, r| r.type_ != SLIDE_LAYOUT || *k == id);
+        self.o.set_rels(tp, rels);
+        self.o.report.settings += 1;
+        Ok(())
+    }
+
+    fn merge_notes(&mut self, sid: &str, bp: &str, mp: &str, tp: &str) -> Result<(), String> {
+        let bn = self.b.related(bp, NOTES_SLIDE)?;
+        let mn = self.o.m.related(mp, NOTES_SLIDE)?;
+        let tn = self.o.t.related(tp, NOTES_SLIDE)?;
+        let Some(mn) = mn else {
+            if bn.is_some() && tn.is_some() {
+                self.o.report.unmerged(json!({
+                    "what": "notes", "slide": sid, "change": "deleted",
                 }));
             }
             return Ok(());
         };
-        let mut out: Vec<(String, Src)> = tsh
+        if let Some(tn) = &tn {
+            self.o.map.insert(mn.clone(), tn.clone());
+        }
+        match (bn, tn) {
+            (Some(bn), Some(tn)) => {
+                let before = self.o.report.pages();
+                self.merge_page(&Place::new("notes", sid), (&bn, &mn, &tn))?;
+                self.o.report.notes += usize::from(self.o.report.pages() != before);
+                return Ok(());
+            }
+            (Some(bn), None) if self.b.sig(&bn)? == self.o.m.sig(&mn)? => return Ok(()),
+            (_, tn) => {
+                let ms = Page::load(&mut self.o.m, &mn)?;
+                let ts = match &tn {
+                    Some(tn) => Some(Page::load(&mut self.o.t, tn)?),
+                    None => None,
+                };
+                if ts.as_ref().is_some_and(|t| t.same(&ms)) {
+                    return Ok(());
+                }
+                // Both wrote the slide's first notes: the text is what matters.
+                if let (Some(ts), Some(tn)) = (&ts, &tn) {
+                    self.o.report.conflict(json!({
+                        "kind": "notesChangedBothSides",
+                        "slide": sid,
+                        "mine": ms.title(),
+                        "theirs": ts.title(),
+                        "kept": self.prefer.label(),
+                    }));
+                    if self.mine_wins() {
+                        self.o.set_text(tn, self_contained(&ms)?);
+                        self.o.report.notes += 1;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        let name = self.o.reserve(&mn);
+        match self.o.copy_as(&mn, &name, &[]) {
+            Ok(()) => {
+                self.o.link(tp, NOTES_SLIDE, &name, RelMode::Internal)?;
+                self.o.report.notes += 1;
+            }
+            Err(why) => self.o.report.unmerged(json!({
+                "what": "notes", "slide": sid, "change": "added", "reason": why,
+            })),
+        }
+        Ok(())
+    }
+
+    /// PowerPoint's comment threads (the current kind), comment by comment. A slide's first
+    /// comments arrive with the slide setting that points at them.
+    fn merge_comments(&mut self, sid: &str, bp: &str, mp: &str, tp: &str) -> Result<(), String> {
+        let (Some(mc), Some(tc)) = (
+            self.o.m.related(mp, MODERN_COMMENTS_REL)?,
+            self.o.t.related(tp, MODERN_COMMENTS_REL)?,
+        ) else {
+            return Ok(());
+        };
+        let mx = self.o.m.text(&mc)?;
+        let bx = match self.b.related(bp, MODERN_COMMENTS_REL)? {
+            Some(p) => self.b.text(&p)?,
+            None => empty_like(&mx)?,
+        };
+        if bx == mx {
+            return Ok(());
+        }
+        let tx = self.o.t.text(&tc)?;
+        let mine = self.mine_wins();
+        let (xml, done) = merge_part(&bx, &mx, &tx, &ListRules("id"), mine, &mut NoRels)?;
+        if !done.clashes.is_empty() {
+            self.o.report.conflict(json!({
+                "kind": "commentsChangedBothSides",
+                "slide": sid,
+                "settings": done.clashes.iter().map(|c| c.path.join("/")).collect::<Vec<_>>(),
+                "kept": self.prefer.label(),
+            }));
+        }
+        if let Some(xml) = xml {
+            self.o.set_text(&tc, xml);
+            self.o.report.comments += 1;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ one page
+
+    /// Merge a page all three copies have: its shapes, then everything else on it.
+    fn merge_page(
+        &mut self,
+        place: &Place,
+        (bp, mp, tp): (&str, &str, &str),
+    ) -> Result<(), String> {
+        let same = |a: &Deck<'_>, x: &str, b: &Deck<'_>, y: &str| {
+            a.pkg.fingerprint(x) == b.pkg.fingerprint(y)
+        };
+        let (br, mr) = (relationships_part_for(bp), relationships_part_for(mp));
+        // Byte for byte what it was, pictures and charts included (they keep their names then).
+        if same(&self.b, bp, &self.o.m, mp) && same(&self.b, &br, &self.o.m, &mr) {
+            let mut all = true;
+            for r in self.o.m.rels(mp)?.into_values() {
+                let p = self.o.m.pkg.target(mp, &r);
+                all &= p.is_none_or(|p| {
+                    self.b.pkg.has(&p)
+                        && same(&self.b, &p, &self.o.m, &p)
+                        && same(
+                            &self.b,
+                            &relationships_part_for(&p),
+                            &self.o.m,
+                            &relationships_part_for(&p),
+                        )
+                        || [SLIDE_LAYOUT, NOTES_SLIDE, NOTES_MASTER, MODERN_COMMENTS_REL]
+                            .contains(&r.type_.as_str())
+                });
+            }
+            if all {
+                return Ok(());
+            }
+        }
+        let b = Page::load(&mut self.b, bp)?;
+        let m = Page::load(&mut self.o.m, mp)?;
+        if m.same(&b) {
+            return Ok(());
+        }
+        let t = Page::load(&mut self.o.t, tp)?;
+        let (bv, mv, tv) = (b.tree.view()?, m.tree.view()?, t.tree.view()?);
+        let mut rules = PageRules::new(&b.names, &m.names, &t.names);
+        // All comments deleted here while the other side added to them: they stay.
+        if place.what == "slide"
+            && self.o.m.related(mp, MODERN_COMMENTS_REL)?.is_none()
+            && self.o.t.related(tp, MODERN_COMMENTS_REL)?.is_some()
+        {
+            let text = |d: &mut Deck<'_>, p: &str| -> Result<Option<String>, String> {
+                let c = d.related(p, MODERN_COMMENTS_REL)?;
+                c.map(|c| d.sig(&c)).transpose()
+            };
+            let was = text(&mut self.b, bp)?;
+            if was != text(&mut self.o.t, tp)? {
+                rules.hold.push(COMMENT_REL_EXT);
+                if was.is_some() {
+                    self.o.report.conflict(json!({
+                        "kind": "commentsChangedBothSides",
+                        "slide": place.id,
+                        "kept": "theirs",
+                    }));
+                }
+            }
+        }
+        let merge = Merge {
+            b: &bv,
+            m: &mv,
+            t: &tv,
+            rules: &rules,
+            prefer_mine: self.mine_wins(),
+        };
+        let mut done = Outcome::default();
+        let ids = self.merge_shapes(place, (&b, &m, &t), &merge, &mut done)?;
+        let present: HashSet<String> = ids.1;
+        let mut carry = PageCarry {
+            out: &mut self.o,
+            m_part: mp,
+            t_part: tp,
+            near: rel_refs(&tv, 0),
+            ids: &ids.0,
+            present: Some(&present),
+        };
+        merge.element((Some(0), 0, 0), &mut Vec::new(), &mut carry, &mut done);
+        let settings: Vec<String> = done.clashes.iter().map(|c| c.path.join("/")).collect();
+        if !settings.is_empty() {
+            self.o.report.conflict(place.on(json!({
+                "kind": format!("{}ChangedBothSides", place.what),
+                "settings": settings,
+                "kept": self.prefer.label(),
+            })));
+        }
+        for r in std::mem::take(&mut done.refused) {
+            self.o.report.unmerged(place.on(json!({
+                "what": place.what,
+                "change": "settings",
+                "settings": [r.path.join("/")],
+                "reason": r.why,
+            })));
+        }
+        self.o.report.settings += done.taken.len();
+        if done.changed() {
+            self.o.set_text(tp, done.apply(&tv));
+            match place.what {
+                "slide" => self.o.report.slides_changed += 1,
+                "layout" => self.o.report.layouts_changed += 1,
+                "master" => self.o.report.masters_changed += 1,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Merge the shapes of a page into `done`. Returns this side's shape ids that changed on the
+    /// way, and every shape id on the merged page.
+    #[allow(clippy::type_complexity)]
+    fn merge_shapes(
+        &mut self,
+        place: &Place,
+        (b, m, t): (&Page, &Page, &Page),
+        merge: &Merge<'_, '_>,
+        done: &mut Outcome,
+    ) -> Result<(HashMap<String, String>, HashSet<String>), String> {
+        let tv = merge.t;
+        let mut ids: HashMap<String, String> = HashMap::new();
+        let (Some(_), Some(_), Some(tree)) = (b.sp_tree, m.sp_tree, t.sp_tree) else {
+            if b.shapes.len() + m.shapes.len() > 0 {
+                self.o
+                    .report
+                    .unmerged(place.on(json!({ "what": place.what, "change": "edited" })));
+            }
+            return Ok((ids, shape_ids(tv, 0).into_iter().collect()));
+        };
+        let mine = self.mine_wins();
+        let mut out: Vec<(String, Src)> = t
+            .shapes
             .iter()
-            .map(|s| (s.key.clone(), Src::Theirs(s.span)))
+            .map(|s| (s.key.clone(), Src::Theirs(s.item)))
             .collect();
-        let mut new_rels: Vec<Relationship> = Vec::new();
-        let mut new_decls: Vec<(String, String)> = Vec::new();
-        let mut taken: HashSet<u32> = tsh.iter().filter_map(|s| s.id).collect();
         let mut readd: HashSet<String> = HashSet::new();
         let mut touched = false;
 
-        for bs in bsh {
+        // Ids for shapes added here, before any markup is copied: a connector or an animation can
+        // name a shape further on. One the other side took on this page gets a fresh id.
+        let mut taken: HashSet<String> = shape_ids(tv, 0).into_iter().collect();
+        for ms in &m.shapes {
+            if t.shape(&ms.key).is_some_and(|ts| ts.canon == ms.canon) {
+                continue;
+            }
+            let was: HashSet<String> = b
+                .shape(&ms.key)
+                .map(|s| shape_ids(merge.b, s.item).into_iter().collect())
+                .unwrap_or_default();
+            for id in shape_ids(merge.m, ms.item) {
+                if was.contains(&id) || ids.contains_key(&id) {
+                    continue;
+                }
+                if taken.contains(&id) {
+                    let max = taken.iter().filter_map(|n| n.parse::<u32>().ok()).max();
+                    let new = max.map_or(2, |n| n + 1).to_string();
+                    taken.insert(new.clone());
+                    ids.insert(id, new);
+                } else {
+                    taken.insert(id);
+                }
+            }
+        }
+
+        for bs in &b.shapes {
             let (ms, ts) = (m.shape(&bs.key), t.shape(&bs.key));
             match (ms, ts) {
                 (Some(ms), Some(ts)) if ms.canon != bs.canon => {
                     if ts.canon == ms.canon {
                         continue;
                     }
-                    if ts.canon != bs.canon {
-                        self.shape_conflict("shapeChangedBothSides", sid, bs, Some(ms), Some(ts));
-                        if self.prefer == Prefer::Theirs {
+                    let mut carry = PageCarry {
+                        out: &mut self.o,
+                        m_part: &m.part,
+                        t_part: &t.part,
+                        near: rel_refs(tv, ts.item),
+                        ids: &ids,
+                        present: None,
+                    };
+                    let el = merge.m.items[ms.item].el;
+                    let parts = ts.canon != bs.canon
+                        && merge.rules.split(el)
+                        && el.local == merge.t.items[ts.item].el.local
+                        && el.local == merge.b.items[bs.item].el.local;
+                    let new = if parts {
+                        // Both changed it: setting by setting.
+                        let mut one = Outcome::default();
+                        let at = (Some(bs.item), ms.item, ts.item);
+                        merge.element(at, &mut Vec::new(), &mut carry, &mut one);
+                        let clashes = std::mem::take(&mut one.clashes);
+                        if !clashes.is_empty() {
+                            let settings: Vec<String> =
+                                clashes.iter().map(|c| c.path.join("/")).collect();
+                            self.shape_conflict(
+                                "shapeChangedBothSides",
+                                place,
+                                bs,
+                                (Some(ms), Some(ts)),
+                                settings,
+                            );
+                        }
+                        for r in std::mem::take(&mut one.refused) {
+                            self.not_carried(place, ms, "edited", &r.why);
+                        }
+                        if !one.changed() {
                             continue;
                         }
-                    }
-                    match self.carry_shape(m, t, ms, None, &mut new_rels, &mut new_decls) {
+                        let it = &tv.items[ts.item];
+                        Ok(one.splice(tv.xml, (it.start, it.end), done))
+                    } else {
+                        if ts.canon != bs.canon {
+                            self.shape_conflict(
+                                "shapeChangedBothSides",
+                                place,
+                                bs,
+                                (Some(ms), Some(ts)),
+                                Vec::new(),
+                            );
+                            if !mine {
+                                continue;
+                            }
+                            carry = PageCarry {
+                                out: &mut self.o,
+                                m_part: &m.part,
+                                t_part: &t.part,
+                                near: rel_refs(tv, ts.item),
+                                ids: &ids,
+                                present: None,
+                            };
+                        }
+                        merge.copy(ms.item, tree, &mut carry, done)
+                    };
+                    match new {
                         Ok(frag) => {
                             if let Some(slot) = out.iter_mut().find(|(k, _)| *k == bs.key) {
                                 slot.1 = Src::New(frag);
                             }
-                            self.report.shapes_changed += 1;
+                            self.o.report.shapes_changed += 1;
                             touched = true;
                         }
-                        Err(why) => self.not_carried(sid, ms, "edited", &why),
+                        Err(why) => self.not_carried(place, ms, "edited", &why),
                     }
                 }
                 (None, Some(ts)) => {
                     if ts.canon != bs.canon {
                         self.shape_conflict(
                             "shapeDeletedHereChangedThere",
-                            sid,
+                            place,
                             bs,
-                            None,
-                            Some(ts),
+                            (None, Some(ts)),
+                            Vec::new(),
                         );
-                        if self.prefer == Prefer::Theirs {
+                        if !mine {
                             continue;
                         }
                     }
                     out.retain(|(k, _)| *k != bs.key);
-                    self.report.shapes_deleted += 1;
+                    self.o.report.shapes_deleted += 1;
                     touched = true;
                 }
                 (Some(ms), None) if ms.canon != bs.canon => {
-                    self.shape_conflict("shapeDeletedThereChangedHere", sid, bs, Some(ms), None);
-                    if self.prefer == Prefer::Mine {
+                    self.shape_conflict(
+                        "shapeDeletedThereChangedHere",
+                        place,
+                        bs,
+                        (Some(ms), None),
+                        Vec::new(),
+                    );
+                    if mine {
                         readd.insert(bs.key.clone());
                     }
                 }
@@ -665,643 +1091,367 @@ impl<'a> Ctx<'a> {
             }
         }
 
-        // Shapes added here, each after the nearest shape before it here that the merged slide
-        // has (the shape tree order is the stacking order).
+        // Shapes added here, and shapes this side moved in the stacking order, each go after the
+        // nearest shape before them here that the merged page has.
+        let moved = self.restacked(place, b, m, t);
         let mut placed: HashMap<String, String> = HashMap::new();
-        for (i, ms) in msh.iter().enumerate() {
-            let is_base = bsh.iter().any(|s| s.key == ms.key);
-            if is_base && !readd.contains(&ms.key) {
+        for (i, ms) in m.shapes.iter().enumerate() {
+            let is_base = b.shape(&ms.key).is_some();
+            let same_there = t.shape(&ms.key).is_some_and(|ts| ts.canon == ms.canon);
+            let lift = moved.contains(&ms.key);
+            if !lift && (same_there || (is_base && !readd.contains(&ms.key))) {
                 placed.insert(ms.key.clone(), ms.key.clone());
                 continue;
             }
-            if let Some(ts) = t.shape(&ms.key) {
-                if ts.canon == ms.canon {
-                    placed.insert(ms.key.clone(), ms.key.clone());
+            let mut key = ms.key.clone();
+            let src = if lift {
+                let Some(at) = out.iter().position(|(k, _)| *k == key) else {
+                    continue;
+                };
+                self.o.report.shapes_moved += 1;
+                out.remove(at).1
+            } else {
+                if let Some(new) = ms.id.and_then(|id| ids.get(&id.to_string())) {
+                    key = format!("id:{new}");
+                } else if out.iter().any(|(k, _)| *k == key) {
                     continue;
                 }
-            }
-            let mut key = ms.key.clone();
-            let mut rename = None;
-            if let Some(id) = ms.id {
-                if taken.contains(&id) {
-                    let mut n = taken.iter().max().map_or(2, |n| n + 1);
-                    while taken.contains(&n) {
-                        n += 1;
+                let mut carry = PageCarry {
+                    out: &mut self.o,
+                    m_part: &m.part,
+                    t_part: &t.part,
+                    near: Vec::new(),
+                    ids: &ids,
+                    present: None,
+                };
+                match merge.copy(ms.item, tree, &mut carry, done) {
+                    Ok(frag) => {
+                        self.o.report.shapes_inserted += 1;
+                        Src::New(frag)
                     }
-                    rename = Some((id, n));
-                    key = format!("id:{n}");
-                }
-            } else if out.iter().any(|(k, _)| *k == key) {
-                continue;
-            }
-            match self.carry_shape(m, t, ms, rename, &mut new_rels, &mut new_decls) {
-                Ok(frag) => {
-                    let at = msh[..i]
-                        .iter()
-                        .rev()
-                        .filter_map(|p| placed.get(&p.key))
-                        .find_map(|k| out.iter().position(|(o, _)| o == k))
-                        .map(|p| p + 1)
-                        .unwrap_or_else(|| {
-                            out.iter()
-                                .rposition(|(k, _)| k == "el:nvGrpSpPr" || k == "el:grpSpPr")
-                                .map_or(0, |p| p + 1)
-                        });
-                    out.insert(at, (key.clone(), Src::New(frag)));
-                    if let Some((_, n)) = rename {
-                        taken.insert(n);
-                    } else if let Some(id) = ms.id {
-                        taken.insert(id);
+                    Err(why) => {
+                        self.not_carried(place, ms, "added", &why);
+                        continue;
                     }
-                    placed.insert(ms.key.clone(), key);
-                    self.report.shapes_inserted += 1;
-                    touched = true;
                 }
-                Err(why) => self.not_carried(sid, ms, "added", &why),
-            }
-        }
-
-        // Stacking order changed here among shapes all three have: not carried.
-        let common: Vec<&String> = bsh
-            .iter()
-            .map(|s| &s.key)
-            .filter(|k| m.shape(k).is_some() && t.shape(k).is_some())
-            .collect();
-        let order_in = |sh: &[Shape]| -> Vec<String> {
-            sh.iter()
-                .map(|s| s.key.clone())
-                .filter(|k| common.contains(&k))
-                .collect()
-        };
-        if order_in(msh) != order_in(bsh) {
-            self.report
-                .unmerged(json!({ "what": "shapeOrder", "slide": sid }));
+            };
+            let at = m.shapes[..i]
+                .iter()
+                .rev()
+                .filter_map(|p| placed.get(&p.key))
+                .find_map(|k| out.iter().position(|(o, _)| o == k))
+                .map(|p| p + 1)
+                .unwrap_or_else(|| {
+                    out.iter()
+                        .rposition(|(k, _)| k == "el:nvGrpSpPr" || k == "el:grpSpPr")
+                        .map_or(0, |p| p + 1)
+                });
+            out.insert(at, (key.clone(), src));
+            placed.insert(ms.key.clone(), key);
+            touched = true;
         }
 
         if !touched {
-            return Ok(());
+            return Ok((ids, shape_ids(tv, 0).into_iter().collect()));
         }
-        let mut xml = String::with_capacity(t.xml.len() + 1024);
-        xml.push_str(&t.xml[..inner.0]);
+        let mut inner = String::new();
         for (_, src) in &out {
             match src {
-                Src::Theirs((a, b)) => xml.push_str(&t.xml[*a..*b]),
-                Src::New(s) => xml.push_str(s),
+                Src::Theirs(i) => inner.push_str(tv.text(*i)),
+                Src::New(s) => inner.push_str(s),
             }
         }
-        xml.push_str(&t.xml[inner.1..]);
-        let mut extra = String::new();
-        for (p, uri) in &new_decls {
-            extra.push_str(&format!(" xmlns:{p}=\"{uri}\""));
-        }
-        xml.insert_str(t.root_gt, &extra);
-        self.plan.replace.insert(t.part.clone(), xml.into_bytes());
-        if !new_rels.is_empty() {
-            let mut rels = t.rels.clone();
-            for r in new_rels {
-                rels.insert(r.id.clone(), r);
+        let mut present = HashSet::new();
+        let wrapped = format!("<x>{inner}</x>");
+        for tag in scan(&wrapped)? {
+            if tag.qname.rsplit(':').next() == Some("cNvPr") {
+                let attrs = attr_spans(&wrapped[tag.start..tag.open_end]);
+                present.extend(attrs.into_iter().find(|a| a.0 == "id").map(|a| a.1));
             }
-            self.plan.replace.insert(
-                relationships_part_for(&t.part),
-                rels_xml(&rels).into_bytes(),
-            );
         }
-        self.report.slides_changed += 1;
-        Ok(())
+        let it = &tv.items[tree];
+        if it.open_end == it.end {
+            // An empty tree has no group properties either, which no page is without.
+            return Err(format!("{}: the shape tree is empty", t.part));
+        }
+        let close = it.start + tv.xml[it.start..it.end].rfind("</").ok_or("shape tree")?;
+        done.edit(it.open_end, close, inner);
+        Ok((ids, present))
+    }
+
+    /// Shapes this side moved in the stacking order, less the ones the other side moved too when
+    /// it wins.
+    fn restacked(&mut self, place: &Place, b: &Page, m: &Page, t: &Page) -> HashSet<String> {
+        let common: Vec<&Shape> = b
+            .shapes
+            .iter()
+            .filter(|s| s.id.is_some() && m.shape(&s.key).is_some() && t.shape(&s.key).is_some())
+            .collect();
+        let order = |p: &Page| -> Vec<usize> {
+            p.shapes
+                .iter()
+                .filter_map(|s| common.iter().position(|c| c.key == s.key))
+                .collect()
+        };
+        let lifted = |o: &[usize]| -> HashSet<usize> {
+            let pairs: Vec<(usize, usize)> = o.iter().enumerate().map(|(at, &i)| (i, at)).collect();
+            let kept: HashSet<usize> = longest_run(&pairs)
+                .into_iter()
+                .map(|k| pairs[k].0)
+                .collect();
+            o.iter().copied().filter(|i| !kept.contains(i)).collect()
+        };
+        let (mo, to) = (order(m), order(t));
+        if mo == to {
+            return HashSet::new();
+        }
+        let (ml, tl) = (lifted(&mo), lifted(&to));
+        let clash: Vec<usize> = ml.intersection(&tl).copied().collect();
+        if !clash.is_empty() {
+            self.o.report.conflict(place.on(json!({
+                "kind": "shapeOrderChangedBothSides",
+                "kept": self.prefer.label(),
+            })));
+        }
+        let mine = self.mine_wins();
+        ml.into_iter()
+            .filter(|i| mine || !tl.contains(i))
+            .map(|i| common[i].key.clone())
+            .collect()
     }
 
     fn shape_conflict(
         &mut self,
         kind: &str,
-        sid: &str,
+        place: &Place,
         b: &Shape,
-        m: Option<&Shape>,
-        t: Option<&Shape>,
+        (m, t): (Option<&Shape>, Option<&Shape>),
+        settings: Vec<String>,
     ) {
-        self.report.conflict(json!({
+        let mut v = place.on(json!({
             "kind": kind,
-            "slide": sid,
             "shapeId": b.id,
             "base": b.text,
             "mine": m.map(|s| s.text.clone()),
             "theirs": t.map(|s| s.text.clone()),
             "kept": self.prefer.label(),
         }));
+        if !settings.is_empty() {
+            v["settings"] = json!(settings);
+        }
+        self.o.report.conflict(v);
     }
 
-    fn not_carried(&mut self, sid: &str, s: &Shape, change: &str, why: &str) {
-        self.report.unmerged(json!({
+    fn not_carried(&mut self, place: &Place, s: &Shape, change: &str, why: &str) {
+        self.o.report.unmerged(place.on(json!({
             "what": "shape",
-            "slide": sid,
             "shapeId": s.id,
             "change": change,
             "text": s.text,
             "reason": why,
-        }));
+        })));
     }
 
-    /// This side's shape as markup for the stored copy's slide: relationships it refers to are
-    /// found or added there, namespace prefixes it needs are declared, and its id renamed when
-    /// asked.
-    fn carry_shape(
-        &mut self,
-        m: &Slide,
-        t: &Slide,
-        s: &Shape,
-        rename: Option<(u32, u32)>,
-        new_rels: &mut Vec<Relationship>,
-        new_decls: &mut Vec<(String, String)>,
-    ) -> Result<String, String> {
-        let mut frag = m.xml[s.span.0..s.span.1].to_owned();
-        let tags = scan(&frag)?;
-        // Prefixes declared inside the fragment are its own.
-        let mut local: HashSet<String> = HashSet::new();
-        let mut used: HashSet<String> = HashSet::new();
-        let mut rids: Vec<String> = Vec::new();
-        let rp = prefix_for(&m.decls, ns::R);
-        for tag in &tags {
-            let open = &frag[tag.start..tag.open_end];
-            used.insert(prefix(&tag.qname).to_owned());
-            for (name, value) in attrs_of(open) {
-                if let Some(p) = name.strip_prefix("xmlns:") {
-                    local.insert(p.to_owned());
-                    continue;
-                }
-                if name == "xmlns" {
-                    local.insert(String::new());
-                    continue;
-                }
-                let p = prefix(&name);
-                if p.is_empty() || p == "xml" {
-                    continue;
-                }
-                used.insert(p.to_owned());
-                if Some(p) == rp.as_deref() && !value.is_empty() && !rids.contains(&value) {
-                    rids.push(value);
-                }
-            }
-        }
-        for p in used {
-            if local.contains(&p) || p == "xml" {
-                continue;
-            }
-            let mu = decl(&m.decls, &p).ok_or("namespace")?;
-            match decl(&t.decls, &p).or_else(|| decl(new_decls, &p)) {
-                Some(tu) if tu == mu => {}
-                Some(_) => return Err("namespace".into()),
-                None if p.is_empty() => return Err("namespace".into()),
-                None => new_decls.push((p, mu.to_owned())),
-            }
-        }
-        let mut map: HashMap<String, String> = HashMap::new();
-        for rid in rids {
-            let nid = self.resolve_rel(m, t, &rid, new_rels)?;
-            if nid != rid {
-                map.insert(rid, nid);
-            }
-        }
-        if let Some(rp) = rp.filter(|_| !map.is_empty()) {
-            frag = rewrite_attrs(&frag, |name, value| {
-                (prefix(name) == rp)
-                    .then(|| map.get(value).cloned())
-                    .flatten()
-            });
-        }
-        if let Some((old, new)) = rename {
-            let mut done = false;
-            let (old, new) = (old.to_string(), new.to_string());
-            frag = rewrite_attrs_in(&frag, "cNvPr", |name, value| {
-                if !done && name == "id" && value == old {
-                    done = true;
-                    return Some(new.clone());
-                }
-                None
-            });
-        }
-        Ok(frag)
-    }
+    // ------------------------------------------------------------ the presentation part
 
-    /// The stored slide's relationship id for this side's relationship `rid`, adding it (and a
-    /// picture) when needed.
-    fn resolve_rel(
-        &mut self,
-        m: &Slide,
-        t: &Slide,
-        rid: &str,
-        new_rels: &mut Vec<Relationship>,
-    ) -> Result<String, String> {
-        let mr = m.rels.get(rid).ok_or("relationship")?.clone();
-        let same =
-            |r: &Relationship| r.type_ == mr.type_ && r.target == mr.target && r.mode == mr.mode;
-        let short = mr.type_.rsplit('/').next().unwrap_or("").to_owned();
-        if mr.mode == RelMode::External {
-            if mr.type_ != HYPERLINK {
-                return Err(format!("relationship:{short}"));
-            }
-            if let Some(r) = t.rels.values().chain(new_rels.iter()).find(|r| same(r)) {
-                return Ok(r.id.clone());
-            }
-            let id = fresh_rel(&t.rels, new_rels);
-            new_rels.push(Relationship {
-                id: id.clone(),
-                ..mr
-            });
-            self.report.relationships += 1;
-            return Ok(id);
-        }
-        if mr.type_ != IMAGE {
-            return Err(format!("relationship:{short}"));
-        }
-        let m_part = resolve_part_path(&m.part, &mr.target);
-        let bytes = self.m.read(&m_part)?.ok_or("picture missing")?;
-        for r in t.rels.values().chain(new_rels.iter()) {
-            if r.type_ == IMAGE && r.mode == RelMode::Internal {
-                let p = resolve_part_path(&t.part, &r.target);
-                let theirs = match self.plan.add.get(&p) {
-                    Some((b, _)) => Some(b.clone()),
-                    None => self.t.read(&p)?,
-                };
-                if theirs.as_deref() == Some(bytes.as_slice()) {
-                    return Ok(r.id.clone());
-                }
-            }
-        }
-        let name = self.media_name(&m_part, &bytes)?;
-        let id = fresh_rel(&t.rels, new_rels);
-        new_rels.push(Relationship {
-            id: id.clone(),
-            type_: mr.type_.clone(),
-            target: relative_target(&t.part, &name),
-            mode: RelMode::Internal,
-        });
-        self.report.relationships += 1;
-        Ok(id)
-    }
-
-    /// A part name for this side's picture `m_part` in the merged package, adding the picture
-    /// unless the stored copy already has these bytes under that name.
-    fn media_name(&mut self, m_part: &str, bytes: &[u8]) -> Result<String, String> {
-        if self.t.pkg.has(m_part) {
-            if self.t.read(m_part)?.as_deref() == Some(bytes) {
-                return Ok(m_part.to_owned());
-            }
-        } else if let Some((b, _)) = self.plan.add.get(m_part) {
-            if b == bytes {
-                return Ok(m_part.to_owned());
-            }
-        } else {
-            self.add_media(m_part, m_part, bytes);
-            return Ok(m_part.to_owned());
-        }
-        let (dir, file) = m_part.rsplit_once('/').unwrap_or(("", m_part));
-        let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
-        let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
-        let mut n = 1;
-        let name = loop {
-            let cand = if ext.is_empty() {
-                format!("{dir}/{stem}{n}")
-            } else {
-                format!("{dir}/{stem}{n}.{ext}")
-            };
-            if !self.t.pkg.has(&cand) && !self.plan.taken(&cand) {
-                break cand;
-            }
-            n += 1;
-        };
-        self.add_media(m_part, &name, bytes);
-        Ok(name)
-    }
-
-    fn add_media(&mut self, m_part: &str, name: &str, bytes: &[u8]) {
-        let ct = if content_type_for_part(self.t.pkg.content_types(), name).is_some() {
-            None
-        } else {
-            self.m.pkg.content_type(m_part).map(str::to_owned)
-        };
-        self.plan.add.insert(name.to_owned(), (bytes.to_vec(), ct));
-        self.report.media += 1;
-    }
-
-    // ------------------------------------------------------------ slides added or removed
-
-    /// Copy this side's slide into the stored copy under a free part name. Returns the part and
-    /// the presentation's relationship id for it.
-    fn carry_slide(
-        &mut self,
-        sid: &str,
-        s: &Slide,
-        pres_rels: &mut Vec<Relationship>,
-    ) -> Result<(String, String), String> {
-        let dir = s.part.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
-        let mut rels: IndexMap<String, Relationship> = IndexMap::new();
-        for r in s.rels.values() {
-            let short = r.type_.rsplit('/').next().unwrap_or("").to_owned();
-            match (r.type_.as_str(), r.mode) {
-                (SLIDE_LAYOUT, RelMode::Internal) => {
-                    let p = resolve_part_path(&s.part, &r.target);
-                    let mine = self.m.read(&p)?;
-                    let theirs = self.t.read(&p)?;
-                    let same = match (&mine, &theirs) {
-                        (Some(a), Some(b)) => a == b || same_xml(a, b),
-                        _ => false,
-                    };
-                    if !same {
-                        return Err("layout".into());
-                    }
-                    rels.insert(r.id.clone(), r.clone());
-                }
-                (IMAGE, RelMode::Internal) => {
-                    let p = resolve_part_path(&s.part, &r.target);
-                    let bytes = self.m.read(&p)?.ok_or("picture missing")?;
-                    let name = self.media_name(&p, &bytes)?;
-                    let mut r = r.clone();
-                    r.target = relative_target(&format!("{dir}/x.xml"), &name);
-                    rels.insert(r.id.clone(), r);
-                    self.report.relationships += 1;
-                }
-                (HYPERLINK, RelMode::External) => {
-                    rels.insert(r.id.clone(), r.clone());
-                }
-                (NOTES_SLIDE, _) => {
-                    self.report
-                        .unmerged(json!({ "what": "notes", "slide": sid, "change": "added" }));
-                }
-                _ => return Err(format!("relationship:{short}")),
-            }
-        }
-        // Every relationship the slide's markup refers to must have come along.
-        if let Some(rp) = prefix_for(&s.decls, ns::R) {
-            for tag in scan(&s.xml)? {
-                for (name, value) in attrs_of(&s.xml[tag.start..tag.open_end]) {
-                    if prefix(&name) == rp && !rels.contains_key(&value) {
-                        return Err("relationship".into());
-                    }
-                }
-            }
-        }
-        let file = s.part.rsplit('/').next().unwrap_or("slide.xml");
-        let mut name = format!("{dir}/{file}");
-        let mut n = 1;
-        while self.t.pkg.has(&name) || self.plan.taken(&name) {
-            name = format!("{dir}/slide{n}.xml");
-            n += 1;
-        }
-        let ct = self
-            .m
-            .pkg
-            .content_type(&s.part)
-            .unwrap_or(SLIDE_CT)
-            .to_owned();
-        self.plan
-            .add
-            .insert(name.clone(), (s.xml.clone().into_bytes(), Some(ct)));
-        if !rels.is_empty() {
-            self.plan.add.insert(
-                relationships_part_for(&name),
-                (rels_xml(&rels).into_bytes(), None),
-            );
-        }
-        let id = fresh_rel(&self.t.pres_rels, pres_rels);
-        pres_rels.push(Relationship {
-            id: id.clone(),
-            type_: SLIDE.to_owned(),
-            target: relative_target(&self.t.pres, &name),
-            mode: RelMode::Internal,
-        });
-        Ok((name, id))
-    }
-
-    /// Drop the stored copy's slide with presentation relationship `rid`, with its notes and
-    /// comments.
-    fn remove_slide(&mut self, rid: &str) -> Result<(), String> {
-        let Some(rel) = self.t.pres_rels.get(rid).cloned() else {
-            return Ok(());
-        };
-        let Some(part) = self.t.pkg.target(&self.t.pres, &rel) else {
-            return Ok(());
-        };
-        let rels = self.t.pkg.rels(&part).map_err(|e| e.to_string())?.clone();
-        for r in rels.values() {
-            if r.type_ == NOTES_SLIDE || r.type_ == COMMENTS {
-                if let Some(p) = self.t.pkg.target(&part, r) {
-                    self.plan.remove.push(relationships_part_for(&p));
-                    self.plan.remove.push(p);
-                }
-            }
-        }
-        self.plan.remove.push(relationships_part_for(&part));
-        self.plan.remove.push(part);
-        Ok(())
-    }
-
-    /// Rewrite the slide list and the presentation's relationships when they changed.
-    fn write_presentation(
-        &mut self,
-        order: &[Entry],
-        added: &[Relationship],
-    ) -> Result<(), String> {
-        let before: Vec<(&str, &str)> = self
-            .t
-            .slides
-            .iter()
-            .map(|s| (s.sid.as_str(), s.rid.as_str()))
-            .collect();
-        let after: Vec<(&str, &str)> = order
-            .iter()
-            .map(|e| (e.sid.as_str(), e.rid.as_str()))
-            .collect();
-        if before == after {
-            return Ok(());
-        }
-        let xml = &self.t.pres_xml;
-        let tags = scan(xml)?;
-        let root = tags.first().ok_or("empty presentation")?;
-        let d = decls(&xml[root.start..root.open_end]);
-        let p = prefix_for(&d, ns::P).ok_or("namespace")?;
-        let r = prefix_for(&d, ns::R).ok_or("namespace")?;
-        let list = tags
-            .iter()
-            .position(|t| t.parent == Some(0) && t.qname == qname(&p, "sldIdLst"))
-            .ok_or("the stored copy has no slide list")?;
-        let mut spans: HashMap<String, (usize, usize)> = HashMap::new();
-        for t in tags.iter().filter(|t| t.parent == Some(list)) {
-            if let Some(id) = attrs_of(&xml[t.start..t.open_end])
-                .into_iter()
-                .find(|(n, _)| n == "id")
-                .map(|(_, v)| v)
-            {
-                spans.insert(id, (t.start, t.end));
-            }
-        }
-        let mut inner = String::new();
+    /// The slide list, the presentation's own settings and its sections.
+    fn write_presentation(&mut self, order: &[Entry]) -> Result<(), String> {
+        let (bp, mp, tp) = (
+            self.b.pres.clone(),
+            self.o.m.pres.clone(),
+            self.o.t.pres.clone(),
+        );
+        // Every slide's relationship first: a custom show can name one.
+        let mut entries: Vec<(String, String)> = Vec::new();
         for e in order {
-            match spans.get(&e.sid) {
-                Some(&(a, b)) if self.t.slide(&e.sid).is_some_and(|s| s.rid == e.rid) => {
-                    inner.push_str(&xml[a..b])
-                }
-                _ => inner.push_str(&format!(
-                    "<{}sldId id=\"{}\" {r}:id=\"{}\"/>",
-                    if p.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{p}:")
-                    },
-                    e.sid,
-                    e.rid
-                )),
+            let id = match self.o.t.slide(&e.sid).filter(|s| s.part == e.part) {
+                Some(s) => s.rid.clone(),
+                None => self.o.link(&tp, SLIDE, &e.part, RelMode::Internal)?,
+            };
+            entries.push((e.sid.clone(), id));
+        }
+        let (bx, mx) = (self.b.text(&bp)?, self.o.m.text(&mp)?);
+        if bx != mx {
+            let (bn, mn, tn) = (
+                self.b.names(&bp)?,
+                self.o.m.names(&mp)?,
+                self.o.t.names(&tp)?,
+            );
+            let rules = PageRules::new(&bn, &mn, &tn);
+            let tx = self.o.text(&tp)?;
+            let mine = self.mine_wins();
+            let ids = HashMap::new();
+            let mut carry = PageCarry {
+                out: &mut self.o,
+                m_part: &mp,
+                t_part: &tp,
+                near: Vec::new(),
+                ids: &ids,
+                present: None,
+            };
+            let (xml, done) = merge_part(&bx, &mx, &tx, &rules, mine, &mut carry)?;
+            self.part_report(&done, "presentation", &tp);
+            self.o.report.settings += done.taken.len();
+            if let Some(xml) = xml {
+                self.o.set_text(&tp, xml);
             }
         }
-        let lt = &tags[list];
-        let new_xml = if lt.end == lt.open_end {
-            // `<p:sldIdLst/>`
-            format!(
-                "{}>{inner}</{}>{}",
-                &xml[..lt.open_end - 2],
-                lt.qname,
-                &xml[lt.end..]
-            )
-        } else {
-            let close = xml[..lt.end].rfind("</").ok_or("bad slide list")?;
-            format!("{}{inner}{}", &xml[..lt.open_end], &xml[close..])
-        };
-        self.plan
-            .replace
-            .insert(self.t.pres.clone(), new_xml.into_bytes());
-        let kept: HashSet<&str> = order.iter().map(|e| e.rid.as_str()).collect();
-        let gone: HashSet<&str> = self
+
+        let now: Vec<(String, String)> = self
+            .o
             .t
             .slides
             .iter()
-            .map(|s| s.rid.as_str())
-            .filter(|r| !kept.contains(r))
+            .map(|s| (s.sid.clone(), s.rid.clone()))
             .collect();
-        let mut rels: IndexMap<String, Relationship> = self
-            .t
-            .pres_rels
-            .iter()
-            .filter(|(id, _)| !gone.contains(id.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        for r in added {
-            if kept.contains(r.id.as_str()) {
-                rels.insert(r.id.clone(), r.clone());
+        let mut xml = self.o.text(&tp)?;
+        let before = xml.clone();
+        if now != entries {
+            let (p, r) = page_prefixes(&xml)?;
+            let tree = Tree::parse(&xml)?;
+            let v = tree.view()?;
+            let list = v
+                .child(0, "sldIdLst")
+                .ok_or("the stored copy has no slide list")?;
+            let mut inner = String::new();
+            for (sid, rid) in &entries {
+                let kept = v.items[list].kids.iter().find(|&&k| {
+                    let has = |v: &String| v == sid || v == rid;
+                    v.items[k].el.attrs.iter().filter(|a| has(&a.value)).count() == 2
+                });
+                match kept {
+                    Some(&k) => inner.push_str(v.text(k)),
+                    None => {
+                        inner.push_str(&format!("<{p}sldId id=\"{sid}\" {r}:id=\"{rid}\"/>"));
+                    }
+                }
             }
-        }
-        if rels != self.t.pres_rels {
-            self.plan.replace.insert(
-                relationships_part_for(&self.t.pres),
-                rels_xml(&rels).into_bytes(),
+            let mut out = Outcome::default();
+            let it = &v.items[list];
+            out.edit(
+                it.start,
+                it.end,
+                format!("<{p}sldIdLst>{inner}</{p}sldIdLst>"),
             );
+            xml = out.apply(&v);
+        }
+        let ids: Vec<u32> = entries.iter().filter_map(|e| e.0.parse().ok()).collect();
+        xml = sync_sections(&xml, &ids);
+        if xml != before {
+            self.o.set_text(&tp, xml);
         }
         Ok(())
     }
 
     // ------------------------------------------------------------ everything else
 
-    /// Parts outside the slides changed here (notes, layouts, masters, theme): taken when the
-    /// stored copy did not change them and their relationships are the same, else reported.
-    fn other_parts(&mut self, handled: &HashSet<String>) -> Result<(), String> {
-        let mut skip: HashSet<String> = handled.clone();
-        for side in [&self.b, &self.m, &self.t] {
-            skip.insert(side.pres.clone());
-            for s in &side.slides {
-                skip.insert(s.part.clone());
-            }
-        }
-        for name in self.plan.remove.iter().chain(self.plan.add.keys()) {
-            skip.insert(name.clone());
-        }
-        // Notes of a slide added here belong to it.
-        let added: Vec<String> = self
-            .m
-            .slides
-            .iter()
-            .filter(|s| self.b.slide(&s.sid).is_none())
-            .map(|s| s.part.clone())
-            .collect();
-        for part in added {
-            let rels = self.m.pkg.rels(&part).map_err(|e| e.to_string())?.clone();
-            for r in rels.values() {
-                if r.type_ == NOTES_SLIDE || r.type_ == COMMENTS {
-                    if let Some(p) = self.m.pkg.target(&part, r) {
-                        skip.insert(p);
-                    }
-                }
-            }
-        }
+    /// Parts the slides do not lead to, changed here (author lists, table styles, show settings,
+    /// comments of the older kind): lists merge entry by entry, others are taken when the stored
+    /// copy did not change them.
+    fn other_parts(&mut self) -> Result<(), String> {
+        let mut skip = self.b.pages()?;
+        skip.extend(self.o.m.pages()?);
+        skip.insert(self.b.pres.clone());
+        skip.insert(self.o.m.pres.clone());
         let mut names: Vec<String> = self.b.pkg.part_names().map(str::to_owned).collect();
-        for n in self.m.pkg.part_names() {
-            if !names.iter().any(|x| x == n) {
+        for n in self.o.m.pkg.part_names() {
+            if !self.b.pkg.has(n) {
                 names.push(n.to_owned());
             }
         }
         names.small_sort();
+        let owned: HashSet<String> = skip.iter().map(|s| relationships_part_for(s)).collect();
         for name in names {
-            let owner_skipped = name
-                .strip_suffix(".rels")
-                .map(|_| skip.iter().any(|s| relationships_part_for(s) == name))
-                .unwrap_or(false);
             if skip.contains(&name)
-                || owner_skipped
+                || owned.contains(&name)
                 || name == "[Content_Types].xml"
                 || name == "_rels/.rels"
                 || name.starts_with("docProps/")
                 || name.contains("/media/")
+                || self.b.pkg.fingerprint(&name) == self.o.m.pkg.fingerprint(&name)
             {
                 continue;
             }
-            let bb = self.b.read(&name)?;
-            let mb = self.m.read(&name)?;
+            let read = |d: &mut Deck<'_>| d.pkg.read(&name).map_err(|e| e.to_string());
+            let (bb, mb) = (read(&mut self.b)?, read(&mut self.o.m)?);
             if same_bytes(&bb, &mb) {
                 continue;
             }
-            let tb = self.t.read(&name)?;
+            let tb = read(&mut self.o.t)?;
             let kind = part_kind(&name);
             let is_rels = name.ends_with(".rels");
+            let list = match kind.as_str() {
+                "authors" => Some("id"),
+                "tableStyles" => Some("styleId"),
+                _ => None,
+            };
+            if let (Some(key), Some(mb), Some(tb)) = (list, &mb, &tb) {
+                let mx = String::from_utf8_lossy(mb).into_owned();
+                let tx = String::from_utf8_lossy(tb).into_owned();
+                let bx = match &bb {
+                    Some(b) => String::from_utf8_lossy(b).into_owned(),
+                    None => empty_like(&mx)?,
+                };
+                let mine = self.mine_wins();
+                let rules = ListRules(key);
+                let (xml, done) = merge_part(&bx, &mx, &tx, &rules, mine, &mut NoRels)?;
+                self.part_report(&done, &kind, &name);
+                if let Some(xml) = xml {
+                    self.o.set_text(&name, xml);
+                    self.o.report.parts += 1;
+                }
+                continue;
+            }
+            if let (Some("id"), None, Some(_), None) = (list, &bb, &mb, &tb) {
+                self.o.copy_as(&name, &name, &[])?;
+                let pres = self.o.t.pres.clone();
+                self.o.link(&pres, AUTHORS_REL, &name, RelMode::Internal)?;
+                continue;
+            }
             let change = match (&bb, &mb, &tb) {
+                (Some(_), Some(_), Some(_)) if same_bytes(&mb, &tb) => continue,
                 (Some(_), Some(m), Some(_)) if !is_rels && same_bytes(&bb, &tb) => {
                     let rp = relationships_part_for(&name);
-                    let (brs, mrs) = (self.b.read(&rp)?, self.m.read(&rp)?);
-                    if same_bytes(&brs, &mrs) {
-                        self.plan.replace.insert(name.clone(), m.clone());
-                        self.report.parts += 1;
-                        continue;
+                    if self.b.pkg.fingerprint(&rp) == self.o.m.pkg.fingerprint(&rp) {
+                        match String::from_utf8(m.clone()) {
+                            Ok(xml) => {
+                                self.o.set_text(&name, xml);
+                                self.o.report.parts += 1;
+                                continue;
+                            }
+                            Err(_) => "changed",
+                        }
+                    } else {
+                        "relationships"
                     }
-                    "relationships"
                 }
-                (Some(_), Some(_), Some(_)) if same_bytes(&mb, &tb) => continue,
                 (Some(_), Some(_), Some(_)) => "changedBothSides",
                 (None, Some(_), _) => "added",
                 (Some(_), None, _) => "deleted",
                 _ => "changed",
             };
-            self.report
+            self.o
+                .report
                 .unmerged(json!({ "what": kind, "part": name, "change": change }));
         }
         Ok(())
     }
 }
 
-fn fresh_rel(existing: &IndexMap<String, Relationship>, new: &[Relationship]) -> String {
-    let n = existing
-        .keys()
-        .map(String::as_str)
-        .chain(new.iter().map(|r| r.id.as_str()))
-        .filter_map(|id| id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
-        .max()
-        .map_or(1, |n| n + 1);
-    format!("rId{n}")
+/// A notes page's markup, when it stands without its relationships.
+fn self_contained(p: &Page) -> Result<String, String> {
+    if rel_refs(&p.tree.view()?, 0).is_empty() {
+        Ok(p.tree.xml.clone())
+    } else {
+        Err(format!("{}: the notes hold a link or picture", p.part))
+    }
 }
 
-/// `ppt/media/image3.png` seen from `ppt/slides/slide2.xml` → `../media/image3.png`.
-fn relative_target(from_part: &str, to_part: &str) -> String {
-    let from: Vec<&str> = from_part.split('/').collect();
-    let to: Vec<&str> = to_part.split('/').collect();
-    let from_dir = &from[..from.len().saturating_sub(1)];
-    let common = from_dir.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    let mut out: Vec<&str> = vec![".."; from_dir.len() - common];
-    out.extend(&to[common..]);
-    out.join("/")
+/// A part like `xml` with nothing in it, to merge a part base never had.
+fn empty_like(xml: &str) -> Result<String, String> {
+    let root = parse_xml_str(xml).map_err(|e| e.to_string())?.root;
+    let ns = root.ns.as_deref().unwrap_or_default();
+    Ok(format!("<x:{0} xmlns:x=\"{ns}\"/>", root.local))
 }
 
 fn same_bytes(a: &Option<Vec<u8>>, b: &Option<Vec<u8>>) -> bool {
@@ -1317,7 +1467,10 @@ fn same_xml(a: &[u8], b: &[u8]) -> bool {
         return false;
     };
     match (parse_xml_str(a), parse_xml_str(b)) {
-        (Ok(x), Ok(y)) => canon(&x.root) == canon(&y.root),
+        (Ok(x), Ok(y)) => {
+            let c = |e| canon(e, Side::Base, &ListRules("id"));
+            c(&x.root) == c(&y.root)
+        }
         _ => false,
     }
 }
@@ -1336,345 +1489,32 @@ fn part_kind(name: &str) -> String {
     }
 }
 
-fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
-    let mut out = String::from(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
-    );
-    for rel in rels.values() {
-        out.push_str(&format!(
-            "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"",
-            esc(&rel.id),
-            esc(&rel.type_),
-            esc(&rel.target)
-        ));
-        if rel.mode == RelMode::External {
-            out.push_str(" TargetMode=\"External\"");
-        }
-        out.push_str("/>");
-    }
-    out.push_str("</Relationships>");
-    out
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-// ---------------------------------------------------------------- element helpers
-
-fn elems(el: &Element) -> impl Iterator<Item = &Element> {
-    el.children.iter().filter_map(|n| match n {
-        Node::Element(e) => Some(e),
-        Node::Text(_) => None,
-    })
-}
-
-fn is(el: &Element, uri: &str, local: &str) -> bool {
-    el.ns.as_deref() == Some(uri) && el.local == local
-}
-
-fn child<'e>(el: &'e Element, uri: &str, local: &str) -> Option<&'e Element> {
-    elems(el).find(|e| is(e, uri, local))
-}
-
-fn attr_ns(el: &Element, uri: Option<&str>, local: &str) -> Option<String> {
-    el.attrs
-        .iter()
-        .find(|a| a.ns.as_deref() == uri && a.local == local)
-        .map(|a| a.value.clone())
-}
-
-/// A form of `el` that two copies share exactly when their content is the same.
-fn canon(el: &Element) -> String {
-    let mut out = String::new();
-    canon_into(el, &mut out, false);
-    out
-}
-
-/// With `skip_shapes`, the shape tree's children are left out.
-fn canon_into(el: &Element, out: &mut String, skip_shapes: bool) {
-    out.push('<');
-    if let Some(ns) = &el.ns {
-        out.push('{');
-        out.push_str(ns);
-        out.push('}');
-    }
-    out.push_str(&el.local);
-    let mut attrs: Vec<&nitro_xml_opc::xml::Attr> = el.attrs.iter().collect();
-    attrs.small_sort_by(|x, y| (x.ns.as_deref(), &x.local).cmp(&(y.ns.as_deref(), &y.local)));
-    for a in attrs {
-        out.push(' ');
-        if let Some(ns) = &a.ns {
-            out.push('{');
-            out.push_str(ns);
-            out.push('}');
-        }
-        out.push_str(&a.local);
-        out.push_str("=\"");
-        out.push_str(&a.value.replace('"', "&quot;"));
-        out.push('"');
-    }
-    out.push('>');
-    if skip_shapes && is(el, ns::P, "spTree") {
-        out.push_str("</>");
-        return;
-    }
-    let keep_space = el.local == "t";
-    for c in &el.children {
-        match c {
-            Node::Text(s) => {
-                if keep_space || !s.trim().is_empty() {
-                    out.push_str(&s.replace('<', "&lt;"));
-                }
-            }
-            Node::Element(e) => canon_into(e, out, skip_shapes),
-        }
-    }
-    out.push_str("</>");
-}
-
-/// A shape's text for the report, shortened.
-fn excerpt(el: &Element) -> String {
-    let mut text = String::new();
-    let mut stack = vec![el];
-    while let Some(e) = stack.pop() {
-        if e.local == "t" {
-            text.push_str(&e.text_content());
-            continue;
-        }
-        if e.local == "p" && !text.is_empty() && !text.ends_with(' ') {
-            text.push(' ');
-        }
-        let mut kids: Vec<&Element> = elems(e).collect();
-        kids.reverse();
-        stack.extend(kids);
-    }
-    let text = text.trim();
-    let mut out: String = text.chars().take(EXCERPT).collect();
-    if text.chars().count() > EXCERPT {
-        out.push('…');
-    }
-    out
-}
-
-// ---------------------------------------------------------------- raw markup
-
-/// An element's place in the markup.
-struct Tag {
-    start: usize,
-    open_end: usize,
-    end: usize,
-    qname: String,
-    parent: Option<usize>,
-}
-
-/// Every element of `xml` in document order, with byte spans.
-fn scan(xml: &str) -> Result<Vec<Tag>, String> {
-    let b = xml.as_bytes();
-    let bad = || "malformed XML".to_owned();
-    let mut tags: Vec<Tag> = Vec::new();
-    let mut stack: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while let Some(off) = xml[i..].find('<') {
-        let s = i + off;
-        let rest = &xml[s..];
-        let skip_to = |pat: &str| rest.find(pat).map(|k| s + k + pat.len()).ok_or_else(bad);
-        if rest.starts_with("<?") {
-            i = skip_to("?>")?;
-            continue;
-        }
-        if rest.starts_with("<!--") {
-            i = skip_to("-->")?;
-            continue;
-        }
-        if rest.starts_with("<![CDATA[") {
-            i = skip_to("]]>")?;
-            continue;
-        }
-        if rest.starts_with("<!") {
-            i = skip_to(">")?;
-            continue;
-        }
-        if rest.starts_with("</") {
-            let e = skip_to(">")?;
-            let top = stack.pop().ok_or_else(bad)?;
-            tags[top].end = e;
-            i = e;
-            continue;
-        }
-        let mut j = s + 1;
-        let mut quote = 0u8;
-        while j < b.len() {
-            let c = b[j];
-            if quote != 0 {
-                if c == quote {
-                    quote = 0;
-                }
-            } else if c == b'"' || c == b'\'' {
-                quote = c;
-            } else if c == b'>' {
-                break;
-            }
-            j += 1;
-        }
-        if j >= b.len() {
-            return Err(bad());
-        }
-        let self_closing = b[j - 1] == b'/';
-        let name_end = xml[s + 1..j]
-            .find(|c: char| c.is_whitespace() || c == '/')
-            .map_or(j, |k| s + 1 + k);
-        tags.push(Tag {
-            start: s,
-            open_end: j + 1,
-            end: if self_closing { j + 1 } else { 0 },
-            qname: xml[s + 1..name_end].to_owned(),
-            parent: stack.last().copied(),
-        });
-        if !self_closing {
-            stack.push(tags.len() - 1);
-        }
-        i = j + 1;
-    }
-    if !stack.is_empty() {
-        return Err(bad());
-    }
-    Ok(tags)
-}
-
-/// Attribute names and raw values of an opening tag.
-fn attrs_of(open: &str) -> Vec<(String, String)> {
-    attr_spans(open)
-        .into_iter()
-        .map(|(n, v, _)| (n, v))
-        .collect()
-}
-
-/// Attribute names, raw values and where each value starts in the opening tag.
-fn attr_spans(open: &str) -> Vec<(String, String, usize)> {
-    let b = open.as_bytes();
-    let mut out = Vec::new();
-    let mut i = open.find(|c: char| c.is_whitespace()).unwrap_or(open.len());
-    loop {
-        while i < b.len() && (b[i] as char).is_whitespace() {
-            i += 1;
-        }
-        if i >= b.len() || b[i] == b'/' || b[i] == b'>' {
-            break;
-        }
-        let ns = i;
-        while i < b.len() && b[i] != b'=' && !(b[i] as char).is_whitespace() {
-            i += 1;
-        }
-        let name = &open[ns..i];
-        while i < b.len() && b[i] != b'"' && b[i] != b'\'' {
-            i += 1;
-        }
-        if i >= b.len() {
-            break;
-        }
-        let q = b[i];
-        let vs = i + 1;
-        let Some(len) = open[vs..].find(q as char) else {
-            break;
-        };
-        out.push((name.to_owned(), open[vs..vs + len].to_owned(), vs));
-        i = vs + len + 1;
-    }
-    out
-}
-
-/// Rewrite attribute values in every opening tag: `f(name, value)` returns the new value.
-fn rewrite_attrs(xml: &str, f: impl FnMut(&str, &str) -> Option<String>) -> String {
-    rewrite_attrs_where(xml, |_| true, f)
-}
-
-/// As [`rewrite_attrs`], only in elements whose local name is `local`.
-fn rewrite_attrs_in(xml: &str, local: &str, f: impl FnMut(&str, &str) -> Option<String>) -> String {
-    rewrite_attrs_where(xml, |q| q.rsplit(':').next() == Some(local), f)
-}
-
-fn rewrite_attrs_where(
-    xml: &str,
-    pick: impl Fn(&str) -> bool,
-    mut f: impl FnMut(&str, &str) -> Option<String>,
-) -> String {
-    let Ok(tags) = scan(xml) else {
-        return xml.to_owned();
-    };
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for t in tags.iter().filter(|t| pick(&t.qname)) {
-        for (name, value, at) in attr_spans(&xml[t.start..t.open_end]) {
-            if let Some(new) = f(&name, &value) {
-                edits.push((t.start + at, t.start + at + value.len(), esc(&new)));
-            }
-        }
-    }
-    let mut out = xml.to_owned();
-    edits.small_sort_by_key(|e| std::cmp::Reverse(e.0));
-    for (a, b, s) in edits {
-        out.replace_range(a..b, &s);
-    }
-    out
-}
-
-/// Namespace declarations of an opening tag (`""` for the default namespace).
-fn decls(open: &str) -> Vec<(String, String)> {
-    attrs_of(open)
-        .into_iter()
-        .filter_map(|(n, v)| {
-            if n == "xmlns" {
-                Some((String::new(), v))
-            } else {
-                n.strip_prefix("xmlns:").map(|p| (p.to_owned(), v))
-            }
-        })
-        .collect()
-}
-
-fn decl<'d>(decls: &'d [(String, String)], prefix: &str) -> Option<&'d str> {
-    decls
-        .iter()
-        .find(|(p, _)| p == prefix)
-        .map(|(_, u)| u.as_str())
-}
-
-fn prefix_for(decls: &[(String, String)], uri: &str) -> Option<String> {
-    decls.iter().find(|(_, u)| u == uri).map(|(p, _)| p.clone())
-}
-
-fn prefix(qname: &str) -> &str {
-    qname.split_once(':').map_or("", |(p, _)| p)
-}
-
-fn qname(prefix: &str, local: &str) -> String {
-    if prefix.is_empty() {
-        local.to_owned()
-    } else {
-        format!("{prefix}:{local}")
-    }
-}
-
 // ---------------------------------------------------------------- report
 
-struct Report {
+pub(crate) struct Report {
     prefer: Prefer,
     conflicts: Vec<Value>,
     conflict_count: usize,
     unmerged: Vec<Value>,
-    slides_changed: usize,
-    slides_inserted: usize,
-    slides_deleted: usize,
-    slides_moved: usize,
-    shapes_changed: usize,
-    shapes_inserted: usize,
-    shapes_deleted: usize,
-    relationships: usize,
-    media: usize,
-    parts: usize,
+    pub slides_changed: usize,
+    pub slides_inserted: usize,
+    pub slides_deleted: usize,
+    pub slides_moved: usize,
+    pub shapes_changed: usize,
+    pub shapes_inserted: usize,
+    pub shapes_deleted: usize,
+    pub shapes_moved: usize,
+    pub layouts_changed: usize,
+    pub layouts_added: usize,
+    pub layouts_deleted: usize,
+    pub masters_changed: usize,
+    pub masters_added: usize,
+    pub settings: usize,
+    pub notes: usize,
+    pub comments: usize,
+    pub relationships: usize,
+    pub media: usize,
+    pub parts: usize,
 }
 
 impl Report {
@@ -1691,20 +1531,38 @@ impl Report {
             shapes_changed: 0,
             shapes_inserted: 0,
             shapes_deleted: 0,
+            shapes_moved: 0,
+            layouts_changed: 0,
+            layouts_added: 0,
+            layouts_deleted: 0,
+            masters_changed: 0,
+            masters_added: 0,
+            settings: 0,
+            notes: 0,
+            comments: 0,
             relationships: 0,
             media: 0,
             parts: 0,
         }
     }
 
-    fn conflict(&mut self, c: Value) {
+    /// Everything counted for a page's content, to tell whether a merge changed it.
+    fn pages(&self) -> usize {
+        self.shapes_changed
+            + self.shapes_inserted
+            + self.shapes_deleted
+            + self.shapes_moved
+            + self.settings
+    }
+
+    pub fn conflict(&mut self, c: Value) {
         self.conflict_count += 1;
         if self.conflicts.len() < MAX_LISTED {
             self.conflicts.push(c);
         }
     }
 
-    fn unmerged(&mut self, entry: Value) {
+    pub fn unmerged(&mut self, entry: Value) {
         if self.unmerged.len() < MAX_LISTED && !self.unmerged.contains(&entry) {
             self.unmerged.push(entry);
         }
@@ -1722,6 +1580,15 @@ impl Report {
                 "shapesChanged": self.shapes_changed,
                 "shapesInserted": self.shapes_inserted,
                 "shapesDeleted": self.shapes_deleted,
+                "shapesMoved": self.shapes_moved,
+                "layoutsChanged": self.layouts_changed,
+                "layoutsInserted": self.layouts_added,
+                "layoutsDeleted": self.layouts_deleted,
+                "mastersChanged": self.masters_changed,
+                "mastersInserted": self.masters_added,
+                "settings": self.settings,
+                "notes": self.notes,
+                "comments": self.comments,
                 "relationships": self.relationships,
                 "media": self.media,
                 "parts": self.parts,
@@ -1732,38 +1599,5 @@ impl Report {
             "warnings": [],
         });
         MergeOutcome { bytes, report }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn relative_targets_climb_out_of_the_slide_folder() {
-        // Catches: a carried picture or slide pointing at `ppt/slides/ppt/media/...` instead of
-        // `../media/...`, so PowerPoint shows a red X.
-        assert_eq!(
-            relative_target("ppt/slides/slide2.xml", "ppt/media/image3.png"),
-            "../media/image3.png"
-        );
-        assert_eq!(
-            relative_target("ppt/presentation.xml", "ppt/slides/slide11.xml"),
-            "slides/slide11.xml"
-        );
-    }
-
-    #[test]
-    fn attribute_rewrites_touch_values_not_text() {
-        // Catches: a relationship id rename that also rewrites slide text or a lookalike
-        // attribute (`r:id` vs `id`).
-        let xml = r#"<p:pic><p:cNvPr id="4" name="rId2"/><a:blip r:embed="rId2"/><a:t>rId2</a:t></p:pic>"#;
-        let out = rewrite_attrs(xml, |n, v| {
-            (n == "r:embed" && v == "rId2").then(|| "rId9".into())
-        });
-        assert_eq!(
-            out,
-            r#"<p:pic><p:cNvPr id="4" name="rId2"/><a:blip r:embed="rId9"/><a:t>rId2</a:t></p:pic>"#
-        );
     }
 }

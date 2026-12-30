@@ -41,16 +41,21 @@ pub trait Rules {
     fn skip(&self, _el: &Element) -> bool {
         false
     }
-    /// Whether a child of `parent` found in these copies is merged at all.
-    fn takes(&self, _parent: &Element, _base: bool, _mine: bool, _theirs: bool) -> bool {
+    /// Whether the child `key` of `parent`, found in these copies, is merged at all.
+    fn takes(
+        &self,
+        _parent: &Element,
+        _key: &str,
+        (_base, _mine, _theirs): (bool, bool, bool),
+    ) -> bool {
         true
     }
     /// Merged attribute by attribute and child by child when both sides changed it.
     fn split(&self, _el: &Element) -> bool {
         false
     }
-    /// Place of a child called `local` in the schema's order, when it has one.
-    fn rank(&self, _parent: &Element, _local: &str) -> Option<usize> {
+    /// Place of a child in the schema's order, when it has one.
+    fn rank(&self, _parent: &Element, _el: &Element) -> Option<usize> {
         None
     }
     /// An attribute's value as compared between copies; `None` leaves it out.
@@ -98,12 +103,12 @@ impl Rules for ThemeRules {
     fn skip(&self, el: &Element) -> bool {
         el.local == "extLst"
     }
-    fn rank(&self, parent: &Element, local: &str) -> Option<usize> {
+    fn rank(&self, parent: &Element, el: &Element) -> Option<usize> {
         let order: &[&str] = match parent.local.as_str() {
             "theme" => &["themeElements", "objectDefaults", "extraClrSchemeLst"],
             _ => return None,
         };
-        order.iter().position(|x| *x == local)
+        order.iter().position(|x| *x == el.local)
     }
 }
 
@@ -288,21 +293,45 @@ impl Outcome {
         !self.edits.is_empty()
     }
 
+    /// Put `text` in place of the stored copy's bytes `from..to`.
+    pub fn edit(&mut self, from: usize, to: usize, text: String) {
+        self.edits.push((from, to, text));
+    }
+
+    /// The stored copy's bytes `from..to` with this outcome's edits in, which must all be inside.
+    /// Namespaces the edits need move to `outer`, which writes the part.
+    pub fn splice(mut self, xml: &str, (from, to): (usize, usize), outer: &mut Outcome) -> String {
+        for d in std::mem::take(&mut self.decls) {
+            if !outer.decls.contains(&d) {
+                outer.decls.push(d);
+            }
+        }
+        for e in &mut self.edits {
+            e.0 -= from;
+            e.1 -= from;
+        }
+        self.write(&xml[from..to])
+    }
+
     /// The stored copy's text with the edits in.
     pub fn apply(mut self, t: &View<'_>) -> String {
         self.declare(t);
+        self.write(t.xml)
+    }
+
+    fn write(&mut self, xml: &str) -> String {
         self.edits.small_sort_by_key(|e| (e.0, e.1));
-        let mut out = String::with_capacity(t.xml.len() + 256);
+        let mut out = String::with_capacity(xml.len() + 256);
         let mut at = 0;
         for (a, b, s) in &self.edits {
             if *a < at {
                 continue;
             }
-            out.push_str(&t.xml[at..*a]);
+            out.push_str(&xml[at..*a]);
             out.push_str(s);
             at = *b;
         }
-        out.push_str(&t.xml[at..]);
+        out.push_str(&xml[at..]);
         out
     }
 
@@ -424,10 +453,8 @@ impl<'x, 't> Merge<'x, 't> {
             let m = mu.get(&key).unwrap_or(&none);
             let t = tu.get(&key).unwrap_or(&none);
             let parent = self.m.items[mi].el;
-            if !self
-                .rules
-                .takes(parent, !b.is_empty(), !m.is_empty(), !t.is_empty())
-            {
+            let has = (!b.is_empty(), !m.is_empty(), !t.is_empty());
+            if !self.rules.takes(parent, &key, has) {
                 continue;
             }
             let bc = self.canon_all(Side::Base, b);
@@ -551,7 +578,7 @@ impl<'x, 't> Merge<'x, 't> {
                 edits.push((it.start, it.end, s));
             }
             if !text.is_empty() {
-                inserts.push((self.place((mi, ti), mu, tu, mine[0], name), text));
+                inserts.push((self.place((mi, ti), mu, tu, mine[0]), text));
             }
         }
         out.decls.extend(decls);
@@ -560,14 +587,7 @@ impl<'x, 't> Merge<'x, 't> {
 
     /// Where a new child goes among the stored element's children: after the sibling it follows
     /// here, within what the schema allows.
-    fn place(
-        &self,
-        (mi, ti): (usize, usize),
-        mu: &Units,
-        tu: &Units,
-        child: usize,
-        name: &str,
-    ) -> usize {
+    fn place(&self, (mi, ti): (usize, usize), mu: &Units, tu: &Units, child: usize) -> usize {
         let kids = &self.t.items[ti].kids;
         let parent = self.t.items[ti].el;
         let mut pos = self.m.items[mi]
@@ -582,10 +602,10 @@ impl<'x, 't> Merge<'x, 't> {
                 kids.iter().position(|x| x == last)
             })
             .map_or(0, |p| p + 1);
-        if let Some(r) = self.rules.rank(parent, name) {
+        if let Some(r) = self.rules.rank(parent, self.m.items[child].el) {
             let ranks: Vec<Option<usize>> = kids
                 .iter()
-                .map(|&k| self.rules.rank(parent, &self.t.items[k].el.local))
+                .map(|&k| self.rules.rank(parent, self.t.items[k].el))
                 .collect();
             if let Some(k) = ranks.iter().rposition(|x| x.is_some_and(|x| x < r)) {
                 pos = pos.max(k + 1);
@@ -595,6 +615,20 @@ impl<'x, 't> Merge<'x, 't> {
             }
         }
         pos
+    }
+
+    /// This side's element `i` as markup to put inside the stored copy's element `under`.
+    pub fn copy(
+        &self,
+        i: usize,
+        under: usize,
+        carry: &mut dyn Carry,
+        out: &mut Outcome,
+    ) -> Result<String, String> {
+        let mut decls = Vec::new();
+        let text = self.fragment(i, under, carry, &mut decls, &out.decls)?;
+        out.decls.extend(decls);
+        Ok(text)
     }
 
     /// This side's element `i` as markup for the stored copy, inside its element `under`.
@@ -1058,8 +1092,9 @@ mod tests {
         fn split(&self, el: &Element) -> bool {
             matches!(el.local.as_str(), "s" | "p")
         }
-        fn rank(&self, parent: &Element, local: &str) -> Option<usize> {
-            (parent.local == "p").then(|| ["a", "b", "c", "d"].iter().position(|x| *x == local))?
+        fn rank(&self, parent: &Element, el: &Element) -> Option<usize> {
+            (parent.local == "p")
+                .then(|| ["a", "b", "c", "d"].iter().position(|x| *x == el.local))?
         }
     }
 

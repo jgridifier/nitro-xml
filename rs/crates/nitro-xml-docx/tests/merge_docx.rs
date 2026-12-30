@@ -1634,7 +1634,7 @@ fn corpus_lists_styles_and_moves_merge_on_real_word_files() {
                 let p = &doc[i..e];
                 p.contains("</w:t>") && !p.contains("w:sectPr") && !p.contains("<w:pict")
             })
-            .last()
+            .next_back()
             .filter(|(i, _)| *i > body && doc[body..*i].contains("</w:t>"));
         let based = {
             let d = doc.clone();

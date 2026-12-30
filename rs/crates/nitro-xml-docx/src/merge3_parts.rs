@@ -337,7 +337,12 @@ impl Rules for WordRules {
         )
     }
 
-    fn takes(&self, parent: &Element, base: bool, mine: bool, theirs: bool) -> bool {
+    fn takes(
+        &self,
+        parent: &Element,
+        _key: &str,
+        (base, mine, theirs): (bool, bool, bool),
+    ) -> bool {
         match parent.local.as_str() {
             // Lists and styles added here arrive with the paragraphs that use them, and what one
             // side removed stays with the other.
@@ -375,7 +380,7 @@ impl Rules for WordRules {
         )
     }
 
-    fn rank(&self, parent: &Element, local: &str) -> Option<usize> {
+    fn rank(&self, parent: &Element, el: &Element) -> Option<usize> {
         let order: &[&str] = match parent.local.as_str() {
             "abstractNum" => ABSTRACT_NUM,
             "num" => &["abstractNumId", "lvlOverride"],
@@ -391,7 +396,7 @@ impl Rules for WordRules {
             "settings" => SETTINGS,
             _ => return None,
         };
-        order.iter().position(|x| *x == local)
+        order.iter().position(|x| *x == el.local)
     }
 
     fn attr<'a>(&self, side: Side, el: &Element, a: &'a Attr) -> Option<Cow<'a, str>> {

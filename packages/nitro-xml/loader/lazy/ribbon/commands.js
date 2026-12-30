@@ -165,7 +165,6 @@ const FILL_PICTURE = [it("format.picture-fill", "picture", "Picture…", "Pictur
 const FILL_SUBMENUS = [...FILL_PICTURE, ...FILL_GRADIENTS, ...FILL_TRANSPARENCY];
 const pptxDrawing = {
   g: "Drawing",
-  co: 1,
   big: [
     { ...shapesMenu("Shapes"), tid: "shapes" },
     { ...menu("arrange", "Arrange", ARRANGE_MENU, "Arrange"), tid: "arrange" },
@@ -188,7 +187,6 @@ export const formatPainter = it(
 /** PowerPoint Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
 const pptxClip = {
   g: "Clipboard",
-  co: 2,
   big: [
     it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
     splitBig("paste", "Paste", [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")]),
@@ -381,7 +379,6 @@ const pptxParagraph = {
  */
 const pptxSlides = {
   g: "Slides",
-  co: 3,
   big: [
     it("insert.slide", "slide", "New Slide"),
     {
@@ -417,7 +414,6 @@ const pptxSlides = {
 };
 const pptxEditing = {
   g: "Editing",
-  co: 0,
   big: [find.big[0], menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select")],
 };
 

@@ -30,11 +30,11 @@ export const CSS = `
 .nx[data-size=compact] .nx-b{min-width:28px;padding:0 calc(var(--sp) * 0.5)}
 .nx[data-size=compact] .nx-r{min-width:2.8em}
 .nx-more{position:relative;display:flex;align-items:center;margin-left:auto}
-.nx-pop{position:absolute;right:0;top:100%;z-index:10;display:flex;flex-direction:column;gap:calc(var(--sp) * 0.75);padding:calc(var(--sp) * 0.75);background:var(--nx-surface-2,var(--surf));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
-.nx-pop .nx-g{padding:0;margin:0;flex-direction:column;align-items:stretch}
+.nx-pop{position:absolute;right:0;top:100%;z-index:10;display:flex;flex-direction:column;width:min(332px,calc(100vw - 16px));max-height:min(70vh,560px);overflow:auto;overscroll-behavior:contain;gap:calc(var(--sp) * 0.75);padding:calc(var(--sp) * 0.75);background:var(--nx-surface-2,var(--surf));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
+.nx-pop .nx-g{flex:none;padding:0;margin:0;flex-direction:column;align-items:stretch}
 .nx-pop .nx-g::after{display:none}
 .nx-pop .nx-cap{display:block;text-align:left;color:var(--mut);font-size:var(--t-xs);padding:0 0 2px}
-.nx-pop .nx-row{flex-wrap:wrap}
+.nx-pop .nx-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:1px}
 .nx-pop .nx-b{justify-content:flex-start}
 .nx-pop .nx-l{display:inline}
 :host([data-nx]) .chrome .b,:host([data-nx]) .chrome .d,:host([data-nx]) .chrome .xve-ribbon,:host([data-nx]) .chrome .xfb-save{display:none!important}

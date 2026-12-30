@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- Word: the embedded toolbar keeps bold, italic, underline, color, styles, lists and alignment on the bar and shows which are on; they were all in the More menu at any width. The More menu has two columns, headings and scrolls. Font color, Highlight and Shading (and Fill and Outline in PowerPoint) open the color menu there too; they applied one fixed color.
+- Word: Home > Styles shows whole rows, and a ticked menu entry lines up with the others.
 - Word: a References tab. Table of Contents lists the headings with dots and page numbers, and Update Table reads them again; footnotes and endnotes are typed in a dialog, which also changes the one at the cursor; captions number themselves. All are real Word fields.
 - Word: a Design tab: themes, theme colors and fonts, watermarks, page color and page borders. Page color and page borders that came with a file now show too.
 - Word: Accept and Reject are one split button each, like PowerPoint's.

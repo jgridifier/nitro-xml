@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MANIFEST } from "../lazy/embedded/manifest.js";
+import { PPTX_SPEC } from "../lazy/ribbon/color-menu.js";
+import { DOCX_SPEC } from "../lazy/ribbon/color-spec-docx.js";
 
 const pptxRibbon = readFileSync(
   fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/pptx_edit.rs", import.meta.url)),
@@ -73,6 +75,24 @@ describe("embedded pptx and docx toolbars", () => {
     assert.ok(!cmds("pptx").includes("home.scale-down"));
     assert.ok(!cmds("pptx").includes("home.shading"));
     assert.ok(!cmds("pptx").includes("home.page-break-before"));
+  });
+
+  it("puts Word's everyday tools before the ones that fold into More", () => {
+    // Catches: Bold sharing a group with forty rare commands, so no width can show it outside the More menu.
+    const ids = MANIFEST.docx.groups.map((g) => g.id);
+    assert.deepEqual(ids.slice(0, 6), ["File", "Clipboard", "Font", "Styles", "Lists", "Alignment"]);
+    assert.equal(ids.at(-1), "View");
+    for (const g of MANIFEST.docx.groups.slice(2, 6)) assert.ok(g.items.length <= 8, `${g.id} is too wide to stay on the bar`);
+    for (const id of ["Table", "More font", "Paragraph", "Borders", "Page setup"]) assert.ok(ids.indexOf(id) > ids.indexOf("Editing"), `${id} folds after Find`);
+  });
+
+  it("opens a colour menu that knows the command of the button", () => {
+    // Catches: Font color painting the text one fixed red with no way to choose, or a button that opens a kind of menu nobody defined.
+    for (const [format, spec] of [["docx", DOCX_SPEC], ["pptx", PPTX_SPEC]]) {
+      const picks = MANIFEST[format].groups.flatMap((g) => g.items).filter((it) => it.pick);
+      assert.ok(picks.some((it) => it.c === "home.font-color"), format);
+      for (const it of picks) assert.equal(spec.kinds[it.pick]?.cmd, it.c, `${format} ${it.c}`);
+    }
   });
 
   it("keeps a shell Copy for a read-only Word or PowerPoint toolbar", () => {

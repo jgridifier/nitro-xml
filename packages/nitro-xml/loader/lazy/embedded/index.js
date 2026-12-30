@@ -63,7 +63,7 @@ function build(host, spec) {
     for (const it of g.items) {
       if (it.r) html += `<span class="nx-r" data-r="${it.r}" role="status"></span>`;
       else {
-        const tg = it.p ? ' aria-pressed="false"' : "";
+        const tg = it.p ? ' aria-pressed="false"' : it.pick ? ' aria-haspopup="menu" aria-expanded="false"' : "";
         html += `<button type="button" class="nx-b" part="embedded-button" tabindex="-1" aria-label="${esc((it.t || it.l).replace(/ \(.*/, ""))}" title="${esc(it.t || it.l)}" data-i="${btns.length}"${tg}>${svg(it.i)}<span class="nx-l" aria-hidden="true">${esc(it.l)}</span></button>`;
         btns.push(it);
       }
@@ -102,11 +102,13 @@ function build(host, spec) {
       let on = true;
       let dis = false;
       let pressed = null;
+      let toggles = !!it.p;
       if (it.c) {
-        const m = it.u ? { has: hasRibbon(chrome), dis: false, on: false } : rd(it.c);
+        const m = it.u ? { has: hasRibbon(chrome), dis: false, on: false, pr: false } : rd(it.c);
         on = m.has && !(hide && hide.has(it.c));
         dis = !m.has || m.dis;
         pressed = String(m.on);
+        toggles ||= m.pr; // the engine says which commands are on/off ones, such as Bold or a style
       } else if (it.v) {
         // Shell Copy only while the editor's home.copy is absent (read-only chrome).
         on = !rd("home.copy").has;
@@ -117,7 +119,7 @@ function build(host, spec) {
       } else if (it.x) pressed = String(findOpen);
       el.hidden = !on;
       el.disabled = dis;
-      if (it.p) el.setAttribute("aria-pressed", pressed === "true" ? "true" : "false");
+      if (toggles || el.hasAttribute("aria-pressed")) el.setAttribute("aria-pressed", pressed === "true" ? "true" : "false");
     });
     if (hostGrp) {
       for (const b of hostGrp.querySelectorAll("[data-hcmd]")) {
@@ -225,6 +227,7 @@ function build(host, spec) {
 
   // Mouse presses must not steal focus from the document surface.
   bar.addEventListener("pointerdown", (e) => e.target.closest(".nx-b") && e.preventDefault());
+  let colors = null;
   bar.addEventListener("click", (e) => {
     const b = e.target.closest(".nx-b");
     if (!b || b.disabled) return;
@@ -242,10 +245,15 @@ function build(host, spec) {
     }
     const it = btns[b.dataset.i];
     if (!it) return;
+    if (it.pick) {
+      // The More menu stays open behind the colours of a button that is in it, so the colours have a place to hang from.
+      colors ||= import("./colors.js").then((m) => m.attachColors(host, bar, () => (closePop(false), sync())));
+      return void colors.then((c) => c.press(b, { sp: "arrow", pick: it.pick })).catch((err) => ((colors = null), host._emitError(err)));
+    }
     if (!pop.hidden) closePop(false);
     (it.c ? host.shellAction("cmd", it.c) : host.shellAction(it.x && b.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a || "")).catch((e) => host._emitError(e));
   });
-  const outside = (e) => !e.composedPath().includes(more) && closePop(false);
+  const outside = (e) => !e.composedPath().some((n) => n === more || (n.classList && n.classList.contains("cpm"))) && closePop(false);
   document.addEventListener("pointerdown", outside);
 
   function applyHostBtns(addList) {
@@ -318,6 +326,7 @@ function build(host, spec) {
       host._frameChrome || (host._d && host.shellAction("ui", "b").catch((e) => host._emitError(e)));
       ro && ro.disconnect();
       document.removeEventListener("pointerdown", outside);
+      colors && colors.then((c) => c.destroy(), () => {}); // a failed load was reported where it was pressed
       bar.remove();
       style.remove();
       host.removeAttribute("data-nx");

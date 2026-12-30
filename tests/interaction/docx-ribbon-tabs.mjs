@@ -163,6 +163,24 @@ try {
 
 	const all = new Set(Object.values(heights));
 	check(all.size === 1, `the ribbon changes height from tab to tab: ${JSON.stringify(heights)}`);
+
+	// The small toolbar of an embedded document: everyday tools sit on the bar at a laptop's width and Bold shows the caret's state.
+	await page.setViewportSize({ width: 1200, height: 900 });
+	await page.goto(`${base}/docx-embedded.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	const small = (name) => page.locator(`.nx > .nx-g .nx-b[aria-label="${name}"]`);
+	for (const name of ['Bold', 'Set the font color', 'Heading 1', 'Bullets', 'Align left']) {
+		await small(name).waitFor({ state: 'visible', timeout: 30_000 }).catch(() => check(false, `embedded: ${name} is not on the bar at 1200 px`));
+	}
+	const text = await line('This sample');
+	await page.mouse.dblclick(text.x + 4, text.y);
+	await small('Bold').click();
+	await page
+		.waitForFunction(() => document.querySelector('nitro-docx').shadowRoot.querySelector('.nx-b[aria-label="Bold"]').getAttribute('aria-pressed') === 'true', null, { timeout: 10_000 })
+		.catch(() => check(false, 'embedded: Bold is not lit on bold text'));
+	await small('Set the font color').click();
+	await page.locator('.nx [data-testid="color-menu"] .sw[data-v="FF0000"]').click();
+	await page.waitForTimeout(500);
+	check(/<w:color w:val="FF0000"/.test((await parts())('word/document.xml')), 'embedded: the red picked in the color menu is not in the saved file');
 	await context.close();
 } catch (e) {
 	failures.push(String((e && e.stack) || e));

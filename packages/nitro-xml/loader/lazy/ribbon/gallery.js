@@ -70,7 +70,8 @@ export function previewStyles(root, byKey) {
     const span = b.querySelector("span");
     if (!span) continue;
     if (typeof x.pf === "string") span.style.fontFamily = x.pf;
-    if (Number.isFinite(x.ps)) span.style.fontSize = x.ps + "pt";
+    // A tile is one line high: a title shows its face and weight, not its size.
+    if (Number.isFinite(x.ps)) span.style.fontSize = Math.min(x.ps, 13) + "pt";
     if (x.b) span.style.fontWeight = "700";
   }
 }

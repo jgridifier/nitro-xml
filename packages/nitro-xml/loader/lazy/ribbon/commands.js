@@ -1929,7 +1929,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Header & Footer": "story", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
 
 export function tabsFor(format, unit, edit) {
   // Excel moves between sheets with the tabs under the grid, so its ribbon has no Previous / Next.

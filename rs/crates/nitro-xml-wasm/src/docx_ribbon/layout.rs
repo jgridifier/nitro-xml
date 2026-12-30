@@ -41,7 +41,17 @@ const PAGE_MAX: i64 = 31680;
 impl DocxState {
     /// The section the caret is in: what a package op names it by (the `paraId` of the paragraph that ends it, `null`
     /// for the last one) and its properties as the page was laid out.
-    pub(super) fn caret_section(&self) -> Option<(Value, &Value)> {
+    pub(crate) fn caret_section(&self) -> Option<(Value, &Value)> {
+        if let Some(index) = self.story_section() {
+            let sections = self.session.model.sections.as_ref()?;
+            let here = sections.get(index)?;
+            let end = here
+                .get("endsAtBlockId")
+                .filter(|_| index + 1 < sections.len());
+            let mut blocks = self.session.model.blocks.iter();
+            let anchor = end.and_then(|id| blocks.find(|b| b.get("id") == Some(id))?.get("paraId"));
+            return Some((anchor.cloned().unwrap_or(Value::Null), here));
+        }
         let host = &self.edit.as_ref()?.session.host;
         let caret = host.top_level_block_of(self.caret_block()?)?;
         let model = &self.session.model;

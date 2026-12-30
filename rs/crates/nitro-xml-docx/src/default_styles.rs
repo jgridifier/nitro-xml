@@ -20,6 +20,15 @@ fn toc(level: u32) -> String {
     )
 }
 
+/// Word's built-in `Header` or `Footer` style: single spaced, with a stop in the middle and one at the right of a 6.5 inch
+/// column.
+pub(crate) fn header_style_xml(id: &str) -> String {
+    format!(
+        r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{name}"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>"#,
+        name = id.to_lowercase()
+    )
+}
+
 pub(crate) fn note_styles(id: &str, name: &str) -> String {
     format!(
         r#"<w:style w:type="paragraph" w:styleId="{id}Text"><w:name w:val="{name} text"/><w:basedOn w:val="Normal"/><w:link w:val="{id}TextChar"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style><w:style w:type="character" w:styleId="{id}TextChar"><w:name w:val="{name} Text Char"/><w:basedOn w:val="DefaultParagraphFont"/><w:link w:val="{id}Text"/><w:uiPriority w:val="99"/><w:semiHidden/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style><w:style w:type="character" w:styleId="{id}Reference"><w:name w:val="{name} reference"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>"#

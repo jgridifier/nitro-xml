@@ -14,6 +14,7 @@ mod header_footer;
 pub mod notes;
 mod package;
 pub(crate) mod section;
+pub mod story;
 mod styles;
 
 pub(crate) use package::PackageEdit;
@@ -29,17 +30,23 @@ pub(crate) fn apply_all(host: &DocxHost, saved: Vec<u8>) -> Result<Vec<u8>, Stri
     }
     let mut package = PackageEdit::open(&saved)?;
     for op in &host.package_ops {
-        apply(&mut package, op)?;
+        apply(&mut package, host, op)?;
     }
     package.finish()
 }
 
-fn apply(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), String> {
+fn apply(package: &mut PackageEdit<'_>, host: &DocxHost, op: &Value) -> Result<(), String> {
     match op.get("op").and_then(Value::as_str).unwrap_or("") {
         "section" => section::apply(package, op),
         "sectionBreak" => header_footer::section_break(package, op),
         "tableStyle" => styles::table_style(package, op),
         "headerFooter" => header_footer::apply(package, op),
+        "story" => story::apply(package, host, op),
+        "clearStory" => header_footer::clear(package, op),
+        "evenOdd" => {
+            let on = op.get("on").and_then(Value::as_bool).unwrap_or(false);
+            super::settings_part::even_odd_op(package, on)
+        }
         "note" => notes::apply(package, op),
         "theme" => design::theme(package, op),
         "watermark" => design::watermark(package, op),

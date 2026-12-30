@@ -43,6 +43,9 @@ impl DocxState {
         start: ViewPos,
         end: ViewPos,
     ) -> Option<Result<OfficeEffect, String>> {
+        if let Some(story) = self.story_mut() {
+            return story.format_selection(id, start, end);
+        }
         let a = self.view_to_block(start.0, start.1, start.2)?;
         let b = self.view_to_block(end.0, end.1, end.2)?;
         self.typing = None;

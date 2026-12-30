@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { NUMBER_FORMATS, QAT, officeCommandHidden, tabsFor } from "../lazy/ribbon/commands.js";
+import { CONTEXT_TABS, NUMBER_FORMATS, QAT, officeCommandHidden, tabsFor } from "../lazy/ribbon/commands.js";
 import { MANIFEST } from "../lazy/embedded/manifest.js";
 import { trackDirty } from "../lazy/ribbon/dirty.js";
 
@@ -342,6 +342,8 @@ describe("Office ribbon manifests", () => {
       "layout.margins=narrow", "layout.orientation=landscape", "layout.size=a4", "layout.columns=2",
       "insert.picture", "insert.table", "insert.page-break", "insert.blank-page", "insert.link", "insert.header", "insert.footer",
       "insert.page-number=remove", "insert.break=nextPage", "insert.break=column",
+      "insert.field=PAGE", "insert.field=NUMPAGES", "headerfooter.first", "headerfooter.odd-even", "headerfooter.header-distance",
+      "headerfooter.footer-distance", "headerfooter.remove=header", "headerfooter.remove=footer",
       "tablelayout.row-above", "tablelayout.delete-table", "tablelayout.merge", "tablelayout.split", "tablelayout.split-table",
       "tablelayout.height", "tablelayout.width", "tablelayout.autofit=window", "tablelayout.align=middle-center",
       "tablelayout.sort=asc", "tablelayout.repeat-header", "tablelayout.to-text", "tabledesign.header-row",
@@ -358,9 +360,17 @@ describe("Office ribbon manifests", () => {
     for (const id of ["home.shape-dash", "home.caps", "home.small-caps", "home.double-strike"]) assert.ok(ids(tabsFor("pptx", "Slide", true)).includes(id), id);
   });
 
+  it("the Header & Footer tab comes with a header and leaves with it", () => {
+    // Catches: the tab always showing, or its buttons that go to a header and close it sending a command the engine lacks.
+    assert.equal(CONTEXT_TABS["Header & Footer"], "story");
+    const items = tabsFor("docx", "Page", true)["Header & Footer"].flatMap((g) => [...(g.big || []), ...(g.rows || []).flat()]);
+    assert.deepEqual(items.filter((x) => x.o).map((x) => [x.o, x.a]), [["docx-story", "-:header"], ["docx-story", "-:footer"], ["docx-story", ""]]);
+    assert.equal(tabsFor("pptx", "Slide", true)["Header & Footer"], undefined);
+  });
+
   it("Word's tabs stand in Word's order", () => {
     // Catches: a new tab added at the end, where nobody who knows Word looks for it.
-    const tabs = Object.keys(tabsFor("docx", "Page", true)).filter((t) => !/Format|Table/.test(t));
+    const tabs = Object.keys(tabsFor("docx", "Page", true)).filter((t) => !CONTEXT_TABS[t]);
     assert.deepEqual(tabs, ["Home", "Insert", "Design", "Layout", "References", "Review", "View"]);
   });
 

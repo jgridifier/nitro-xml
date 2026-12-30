@@ -26,6 +26,7 @@ mod docx_edit;
 mod docx_refresh;
 mod docx_review;
 mod docx_ribbon;
+mod docx_story;
 mod sheet_selection_tests;
 
 mod cell_menu_op;

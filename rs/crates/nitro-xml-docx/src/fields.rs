@@ -5,6 +5,14 @@ pub fn field_name(instr: &str) -> String {
     instr.split_whitespace().next().unwrap_or("").to_uppercase()
 }
 
+/// Whether the page or the clock decides what a field shows: its text is worked out, never the one saved.
+pub fn is_page_field(instr: &str) -> bool {
+    matches!(
+        field_name(instr).as_str(),
+        "PAGE" | "NUMPAGES" | "SECTIONPAGES" | "DATE" | "TIME"
+    )
+}
+
 pub fn is_field_locked(run: &serde_json::Value) -> bool {
     run.get("fieldFlags")
         .and_then(|f| f.get("locked"))

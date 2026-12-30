@@ -60,6 +60,14 @@ pub struct DocxState {
     /// What the painted view was last built from, so the next refresh can rebuild only what an edit
     /// changed (see `docx_refresh`). `None` until a full refresh has set it.
     pub(crate) view_sync: Option<crate::docx_refresh::ViewSync>,
+    /// The header or footer being typed in (see `docx_story`).
+    pub(crate) story: Option<crate::docx_story::Story>,
+    /// The undo or redo just taken was a step of a header's or footer's text.
+    pub(crate) story_stepped: bool,
+    /// In a header's own state: what the ids of its blocks start with on the page.
+    pub(crate) id_prefix: String,
+    /// In a header's own state: the number of the page it is edited on, how many there are, and how many in its section.
+    pub(crate) shown_fields: Option<[String; 3]>,
 }
 
 /// Smallest page-count growth that repaints a whole-document viewer while its layout is still growing.
@@ -121,6 +129,10 @@ impl DocxState {
             painted_floor: 0,
             pending_resync: false,
             view_sync: None,
+            story: None,
+            story_stepped: false,
+            id_prefix: String::new(),
+            shown_fields: None,
         })
     }
 
@@ -344,7 +356,6 @@ impl DocxState {
         let key = self.paint_key();
         let total = self.page_count();
         let independent = self.session.pages_paint_independently();
-        let mut edited = false;
         if let Some(prev) = self
             .painted
             .filter(|p| independent && p.key == key && self.painted_spans.len() == p.pages)
@@ -399,7 +410,6 @@ impl DocxState {
                     stack,
                     labeled_total: prev.labeled_total,
                 });
-                edited = true;
             }
         }
         let append = self
@@ -448,8 +458,9 @@ impl DocxState {
             labeled_total,
         });
         self.painted_floor = 0;
-        let relabeled = self.relabel_pages(key, total, strings, commands);
-        append.is_some() || edited || relabeled
+        self.relabel_pages(key, total, strings, commands);
+        // A whole repaint is one even after pages were edited in place: it starts the commands over.
+        append.is_some()
     }
 
     /// Once the layout is whole and every page is in the DOM, tell the pages painted under an older page
@@ -461,16 +472,16 @@ impl DocxState {
         total: usize,
         strings: &mut StringTable,
         commands: &mut nitro_xml_render::CommandBuffer,
-    ) -> bool {
+    ) {
         let Some(prev) = self.painted else {
-            return false;
+            return;
         };
         if !self.session.layout_complete()
             || prev.pages != total
             || self.painted_spans.len() != total
             || prev.labeled_total == Some(total)
         {
-            return false;
+            return;
         }
         let relabel: Vec<(usize, PaintedPage)> =
             self.painted_spans.iter().copied().enumerate().collect();
@@ -498,7 +509,6 @@ impl DocxState {
             stack,
             labeled_total: Some(total),
         });
-        true
     }
 
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {
@@ -592,6 +602,9 @@ impl DocxState {
     /// Host selection run lengths for paragraph `bid` (#561): `{ "runs": [len0, ...] }`
     /// or `{}` when `bid` is not found. Read-only; never mutates document or dirty state.
     pub(crate) fn host_paragraph_runs(&self, bid: &str) -> Value {
+        if let Some(story) = self.story_ref().filter(|_| self.in_story(bid)) {
+            return story.host_paragraph_runs(bid);
+        }
         if let Some(edit) = self.edit.as_ref() {
             if let Some(bi) = self.block_index_from_view(bid) {
                 if let Some(block) = edit.session.host.block_at(bi) {
@@ -1075,8 +1088,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         .unwrap_or(false);
 
     if !layout_ready || !paint_ready {
-        handle.commands.begin();
-        handle.frame_append = false;
+        // What an earlier pass left pending still goes to the page: `painted` counts on it.
         return;
     }
 

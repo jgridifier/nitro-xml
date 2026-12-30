@@ -604,6 +604,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   if (o.format === "docx" && edit && full) {
     onEl("nitro-table-context", (e) => setContext("table", !!e.detail.inTable));
     onEl("nitro-picture-context", (e) => (setContext("picture", e.detail.picked), sync()));
+    // Word goes to the Header & Footer tab as a header opens, and back to Home as it closes.
+    onEl("nitro-story-context", (e) => {
+      const was = $('[role=tab][data-ctx="story"]');
+      setContext("story", !!e.detail.part);
+      if (e.detail.part && !was) selectTab("Header & Footer");
+      sync();
+    });
   }
   if (o.format === "docx" && edit) {
     onEl("nitro-parse-complete", showRedlines);
@@ -1031,6 +1038,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, m.dlg, ch()), fail);
       if (m && m.sel) return void toggleSelectionPane();
       if (m && m.ap) return void toggleAnimationPane();
+      if (m && m.o) return void act(m.o, m.a).catch(fail);
       return void (m && act("cmd", m.c).catch(refused(m)));
     }
     if (t.dataset.k) {

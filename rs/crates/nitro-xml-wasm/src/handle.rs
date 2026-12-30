@@ -1752,6 +1752,9 @@ impl Handle {
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
+        if op == "docx-story" {
+            return self.docx_story(arg);
+        }
         if op == "docx-picture" {
             return self.docx_picture(arg);
         }
@@ -3100,7 +3103,7 @@ impl Handle {
                 obj.insert("k".into(), k);
             }
             // Tab into a table cell selects its content: the other end of the selection.
-            if let Some(a) = docx.key_anchor.take() {
+            if let Some(a) = docx.take_key_anchor() {
                 obj.insert("a".into(), a);
             }
         }
@@ -3346,6 +3349,51 @@ impl Handle {
             }
         }
         Ok(out.to_string())
+    }
+
+    /// `<page>:header` or `<page>:footer` opens that page's header or footer for typing (page `-`: the active one),
+    /// `at:<page>:<y>` the one at that point of the page if there is one (`y` CSS pixels at 100%), an empty argument goes back
+    /// to the text. Returns the caret, like [`Self::docx_caret`]; `{}` when the point is in the text.
+    fn docx_story(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bytes = std::sync::Arc::clone(&self.bytes);
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let point = arg.strip_prefix("at:").and_then(|p| {
+            let (page, y) = p.split_once(':')?;
+            Some((
+                page.to_owned(),
+                docx.story_zone(page.parse().ok()?, y.parse().ok()?),
+            ))
+        });
+        let at = match &point {
+            Some((_, "")) => return Ok("{}".into()),
+            Some((page, part)) => Some((page.as_str(), *part)),
+            None => arg.split_once(':'),
+        };
+        match at {
+            Some((page, part)) => {
+                let page = page.parse().unwrap_or(docx.active);
+                docx.open_story(&bytes, page, part != "footer")
+                    .map_err(docx_edit_error)?;
+            }
+            None => docx.close_story(),
+        }
+        process_frame(self);
+        self.refresh_office_ribbon();
+        self.shell.touch_chrome_rest();
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&self.chrome_payload(false)).unwrap_or(serde_json::json!({}));
+        if let (Some(k), Some(obj)) = (
+            self.docx.as_mut().and_then(|d| d.caret_json()),
+            payload.as_object_mut(),
+        ) {
+            obj.insert("k".into(), k);
+        }
+        Ok(payload.to_string())
     }
 
     /// Pick the picture under the pointer (`DocxState::pick_picture`), or with `?` say whether one still is picked; the

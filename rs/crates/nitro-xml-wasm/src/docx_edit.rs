@@ -110,6 +110,9 @@ impl DocxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        if let Some(r) = self.story_command(id) {
+            return r;
+        }
         self.typing = None;
         self.stamp_track_date();
         if let Some(r) = self.dispatch_review(id) {
@@ -136,6 +139,7 @@ impl DocxState {
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         if matches!(id, "edit.undo" | "edit.redo") {
+            self.story_stepped = self.story.is_some() && self.story_step(id == "edit.redo");
             return self.step_history(id);
         }
         edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
@@ -208,6 +212,9 @@ impl DocxState {
     /// The equation beside the caret (`{linear, display}`, or `null`) and the gallery's equations, for the Equation
     /// dialog.
     pub fn equation_json(&mut self) -> Value {
+        if let Some(story) = self.story_mut() {
+            return story.equation_json();
+        }
         let selected = self.caret_paragraph().and_then(|(bi, off, _)| {
             let host = &self.edit.as_ref()?.session.host;
             nitro_xml_docx::edit::equation::equation_at(host, bi, off)
@@ -292,6 +299,11 @@ impl DocxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
+        if spec.contains("insert.picture") {
+            if let Some(story) = self.story_mut() {
+                return story.apply_raw_edit(spec);
+            }
+        }
         self.typing = None;
         if let Some(done) = self.insert_spec(spec) {
             return done;
@@ -329,7 +341,7 @@ impl DocxState {
     }
 
     /// Undo the newest step and forget it, so Redo cannot bring the refused edit back.
-    fn take_back_last_step(&mut self) {
+    pub(crate) fn take_back_last_step(&mut self) {
         if let Some(edit) = self.edit.as_mut() {
             if edit.session.undo().is_ok_and(|label| label.is_some()) {
                 edit.session.history.drop_last_undone();
@@ -362,6 +374,9 @@ impl DocxState {
         alt: bool,
         shift: bool,
     ) -> Result<KeyOutcome, String> {
+        if let Some(story) = self.story_mut() {
+            return story.type_key(key, ctrl, meta, alt, shift);
+        }
         self.stamp_track_date();
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         // Word: Ctrl+Left/Right move by word, Ctrl+Up/Down by paragraph (the handle maps Option on
@@ -423,6 +438,14 @@ impl DocxState {
                     "delta": if shift { -1 } else { 1 },
                 })),
                 (bi, off),
+            ),
+            // Headers are lined up with tabs. In the text the key goes to the next control.
+            "Tab" if !shift && !self.id_prefix.is_empty() => (
+                "ins",
+                Some(serde_json::json!({
+                    "command": "insertText", "blockIndex": bi, "offset": off, "text": "\t",
+                })),
+                (bi, off + 1),
             ),
             "Tab" => return Ok(KeyOutcome::Ignored),
             // Enter on an empty list item ends the list (one level up when nested).
@@ -898,6 +921,10 @@ impl DocxState {
     /// which re-numbers blocks (`p7` instead of `p6-s1`), so view lookups use
     /// `session.model.blocks` when it matches `host.blocks` in length.
     pub(crate) fn view_block_id(&self, bi: usize) -> String {
+        format!("{}{}", self.id_prefix, self.own_block_id(bi))
+    }
+
+    fn own_block_id(&self, bi: usize) -> String {
         let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
         if edit_len == Some(self.session.model.blocks.len()) {
             if let Some(path) = self
@@ -927,6 +954,7 @@ impl DocxState {
     }
 
     pub(crate) fn block_index_from_view(&self, bid: &str) -> Option<usize> {
+        let bid = bid.strip_prefix(&self.id_prefix)?;
         let edit = self.edit.as_ref()?;
         let host = &edit.session.host;
         let is_para = |b: &Value| b.get("type").and_then(|t| t.as_str()) == Some("paragraph");
@@ -960,6 +988,9 @@ impl DocxState {
 
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.caret_json();
+        }
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
             self.view_block_id(bi),
@@ -968,8 +999,19 @@ impl DocxState {
         ]))
     }
 
+    /// Where the selection a key made starts (see [`Self::key_anchor`]); taken once.
+    pub(crate) fn take_key_anchor(&mut self) -> Option<serde_json::Value> {
+        match self.story_mut() {
+            Some(story) => story.take_key_anchor(),
+            None => self.key_anchor.take(),
+        }
+    }
+
     /// Code-point length of each run in the caret's paragraph (`getSelection()` run mapping).
     pub fn caret_runs_json(&mut self) -> Option<Vec<usize>> {
+        if let Some(story) = self.story_mut() {
+            return story.caret_runs_json();
+        }
         let (bi, _, _) = self.caret_paragraph()?;
         let edit = self.edit.as_ref()?;
         let block = edit.session.host.block_at(bi)?;
@@ -985,6 +1027,13 @@ impl DocxState {
         shown_before: usize,
         shown_total: usize,
     ) -> bool {
+        if self.in_story(block_id) {
+            let story = self.story_mut();
+            return story
+                .is_some_and(|s| s.set_caret_from_view(block_id, shown_before, shown_total));
+        }
+        // A place in the document's own text.
+        self.close_story();
         let Some(bi) = self.block_index_from_view(block_id) else {
             return false;
         };
@@ -1036,6 +1085,9 @@ impl DocxState {
         start: (&str, usize, usize),
         end: (&str, usize, usize),
     ) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.delete_range(start, end);
+        }
         self.stamp_track_date();
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
@@ -1109,6 +1161,9 @@ impl DocxState {
         end: (&str, usize, usize),
         key: &str,
     ) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.delete_range_and_type(start, end, key);
+        }
         let len_before = self
             .edit
             .as_ref()
@@ -1140,6 +1195,9 @@ impl DocxState {
         end: (&str, usize, usize),
         text: &str,
     ) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.replace_range_text(start, end, text);
+        }
         let len_before = self.edit.as_ref()?.session.history.done().len();
         self.delete_range(start, end)?;
         let (bi, off, _) = self.caret_paragraph()?;
@@ -1162,6 +1220,9 @@ impl DocxState {
     /// The text of the selection `a..b` (view positions) with its look, for the clipboard: `docx-copy`. `None` when
     /// it has no text or crosses a table cell edge.
     pub fn copy_rich(&self, a: ViewPos, b: ViewPos) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_ref() {
+            return story.copy_rich(a, b);
+        }
         let (a, b) = (
             self.view_to_block(a.0, a.1, a.2)?,
             self.view_to_block(b.0, b.1, b.2)?,
@@ -1179,6 +1240,9 @@ impl DocxState {
         text: &str,
         rich: Option<&serde_json::Value>,
     ) -> Result<(Option<serde_json::Value>, usize), String> {
+        if let Some(story) = self.story_mut() {
+            return story.paste_text(sel, text, rich);
+        }
         self.stamp_track_date();
         self.typing = None;
         // The look comes with its own text (`docx-copy`, or another program's HTML).
@@ -1267,6 +1331,14 @@ impl DocxState {
 
     /// [`Self::refresh_view`], saying whether the incremental path did it.
     pub(crate) fn refresh_view_reporting(&mut self, original: &[u8]) -> Result<bool, String> {
+        if self.story.is_some() {
+            return self.refresh_story(original);
+        }
+        self.refresh_document(original)
+    }
+
+    /// The view of the document's own text.
+    pub(crate) fn refresh_document(&mut self, original: &[u8]) -> Result<bool, String> {
         let result = match self.refresh_view_incremental() {
             Ok(true) => Ok(true),
             Ok(false) => self.refresh_view_full(original).map(|()| false),
@@ -1292,6 +1364,7 @@ impl DocxState {
         if self.adopt_edited_paragraphs(&mut next)? {
             return Ok(());
         }
+        next.session.set_active_story(self.session.active_story());
         let active = self.active;
         let zoom = self.zoom;
         let review_mode = self.session.review_mode;
@@ -1332,7 +1405,10 @@ impl DocxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
-        let pressed = edit.pressed_commands();
+        // The controls show the text the caret is in: the header's while one is open.
+        let text = self.story_ref().unwrap_or(self);
+        let shown = text.edit.as_ref().unwrap_or(edit);
+        let pressed = shown.pressed_commands();
         let item = |id, label, enabled| RibbonItem { id, label, enabled };
         let mut items = vec![
             item("file.save", "Save", true),
@@ -1344,10 +1420,10 @@ impl DocxState {
         // The caret paragraph's style rides the same chrome refresh as the toggles above; the
         // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
         // The Font box shows the caret run's font from here (`data-pfont`, as PowerPoint and Excel do).
-        let (font, pt) = edit.caret_font();
+        let (font, pt) = shown.caret_font();
         format!(
             "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"></span>{}",
-            esc(&edit.caret_style_id()),
+            esc(&shown.caret_style_id()),
             esc(&font),
             pt,
             self.ribbon_state()

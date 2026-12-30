@@ -11,6 +11,7 @@ use nitro_xml_opc::opc::Package;
 use nitro_xml_opc::write::PackageWriter;
 
 use super::comment_parts::{prefix_of, tag_end, RelWant};
+use super::package_ops::PackageEdit;
 use crate::edit::host::DocxHost;
 
 const SETTINGS_PART: &str = "word/settings.xml";
@@ -51,6 +52,26 @@ const BEFORE: &[&str] = &[
     "documentType",
     "mailMerge",
     "revisionView",
+];
+
+/// More of them, up to `evenAndOddHeaders`.
+const BEFORE_EVEN_ODD: &[&str] = &[
+    "trackRevisions",
+    "doNotTrackMoves",
+    "doNotTrackFormatting",
+    "documentProtection",
+    "autoFormatOverride",
+    "styleLockTheme",
+    "styleLockQFSet",
+    "defaultTabStop",
+    "autoHyphenation",
+    "consecutiveHyphenLimit",
+    "hyphenationZone",
+    "doNotHyphenateCaps",
+    "showEnvelope",
+    "summaryLength",
+    "clickAndTypeStyle",
+    "defaultTableStyle",
 ];
 
 /// A top-level child of `w:settings`: byte range and local name.
@@ -143,11 +164,11 @@ fn val_is_off(open_tag: &str) -> bool {
     })
 }
 
-fn patch_flag(xml: &str, on: bool) -> Option<String> {
+fn patch_flag(xml: &str, name: &str, before: &dyn Fn(&str) -> bool, on: bool) -> Option<String> {
     let (kids, close) = scan(xml)?;
     let prefix = prefix_of(xml, W).map_or_else(String::new, |p| format!("{p}:"));
-    let found = kids.iter().find(|c| c.local == "trackRevisions");
-    let element = format!("<{prefix}trackRevisions/>");
+    let found = kids.iter().find(|c| c.local == name);
+    let element = format!("<{prefix}{name}/>");
     match (found, on) {
         (Some(c), true) if val_is_off(&c.open_tag) => {
             Some(format!("{}{element}{}", &xml[..c.start], &xml[c.end..]))
@@ -157,7 +178,7 @@ fn patch_flag(xml: &str, on: bool) -> Option<String> {
         (None, true) => {
             let at = kids
                 .iter()
-                .find(|c| !BEFORE.contains(&c.local.as_str()))
+                .find(|c| !before(&c.local))
                 .map_or(close, |c| c.start);
             Some(format!("{}{element}{}", &xml[..at], &xml[at..]))
         }
@@ -175,15 +196,38 @@ pub fn patch(xml: &str, on: bool) -> Option<String> {
         cur.replace_range(c.start..c.end, "");
         changed = true;
     }
-    match patch_flag(&cur, on) {
+    match patch_flag(&cur, "trackRevisions", &|c| BEFORE.contains(&c), on) {
         Some(x) => Some(x),
         None => changed.then_some(cur),
     }
 }
 
-fn minimal() -> String {
+/// `xml` with `w:evenAndOddHeaders` set on or removed; `None` when nothing needs to change.
+fn patch_even_odd(xml: &str, on: bool) -> Option<String> {
+    let before = |c: &str| BEFORE.contains(&c) || BEFORE_EVEN_ODD.contains(&c);
+    patch_flag(xml, "evenAndOddHeaders", &before, on)
+}
+
+/// `{"op":"evenOdd","on":bool}`: Word's Different Odd & Even Pages.
+pub(crate) fn even_odd_op(package: &mut PackageEdit<'_>, on: bool) -> Result<(), String> {
+    match package.text(SETTINGS_PART)? {
+        Some(xml) => {
+            if let Some(patched) = patch_even_odd(&xml, on) {
+                package.put_part(SETTINGS_PART, &patched, CT_SETTINGS)?;
+            }
+        }
+        None if on => {
+            package.put_part(SETTINGS_PART, &minimal("evenAndOddHeaders"), CT_SETTINGS)?;
+            package.relate("word/document.xml", SETTINGS, "settings.xml", false)?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+fn minimal(flag: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"{W}\"><w:trackRevisions/></w:settings>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"{W}\"><w:{flag}/></w:settings>"
     )
 }
 
@@ -209,7 +253,7 @@ pub fn write_track_setting(
             }
         }
         None if on => {
-            writer.add_text(SETTINGS_PART, minimal(), Some(CT_SETTINGS));
+            writer.add_text(SETTINGS_PART, minimal("trackRevisions"), Some(CT_SETTINGS));
             wants.push(RelWant {
                 type_: SETTINGS.to_owned(),
                 target: "settings.xml".to_owned(),
@@ -223,9 +267,22 @@ pub fn write_track_setting(
 
 #[cfg(test)]
 mod tests {
-    use super::patch;
+    use super::{patch, patch_even_odd};
 
     const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#;
+
+    #[test]
+    fn different_odd_and_even_pages_goes_where_the_schema_puts_it() {
+        // Catches: Word refusing a file whose w:evenAndOddHeaders stands before w:defaultTabStop, or an off that stays on.
+        let xml = format!(
+            "{HEAD}<w:zoom/><w:trackRevisions/><w:defaultTabStop w:val=\"720\"/><w:footnotePr/></w:settings>"
+        );
+        let on = patch_even_odd(&xml, true).expect("added");
+        assert!(
+            on.contains("<w:defaultTabStop w:val=\"720\"/><w:evenAndOddHeaders/><w:footnotePr/>")
+        );
+        assert_eq!(patch_even_odd(&on, false).as_deref(), Some(xml.as_str()));
+    }
 
     #[test]
     fn catches_track_revisions_written_out_of_schema_order_or_disturbing_neighbours() {

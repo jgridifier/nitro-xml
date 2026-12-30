@@ -33,6 +33,7 @@ pub(crate) fn items() -> impl Iterator<Item = Item> {
         .chain(picture::ITEMS)
         .chain(references::ITEMS)
         .chain(design::ITEMS)
+        .chain(STORY_ITEMS)
         .copied()
 }
 
@@ -50,18 +51,22 @@ impl DocxState {
             .or_else(|| self.picture_command(name, arg))
             .or_else(|| self.references_command(name, arg))
             .or_else(|| self.design_command(name, arg))
+            .or_else(|| self.header_footer_command(name, arg.unwrap_or("")))
     }
 
     /// The hidden state spans of every tab.
     pub(crate) fn ribbon_state(&self) -> String {
+        let text = self.story_ref().unwrap_or(self);
         [
-            self.home_state(),
+            text.home_state(),
+            text.link_state(),
             self.insert_state(),
             self.layout_state(),
-            self.table_state(),
-            self.picture_state(),
+            text.table_state(),
+            text.picture_state(),
             self.references_state(),
             self.design_state(),
+            self.story_state(),
         ]
         .concat()
     }
@@ -95,6 +100,16 @@ impl DocxState {
         Ok(OfficeEffect::Applied)
     }
 }
+
+/// The Header & Footer tab (`docx_story`).
+const STORY_ITEMS: &[Item] = &[
+    ("headerfooter.edit", "Edit Header and Footer"),
+    ("headerfooter.first", "Different First Page"),
+    ("headerfooter.odd-even", "Different Odd & Even Pages"),
+    ("headerfooter.header-distance", "Header from Top"),
+    ("headerfooter.footer-distance", "Footer from Bottom"),
+    ("headerfooter.remove", "Remove Header or Footer"),
+];
 
 /// Commands the editor core runs (`nitro_xml_docx::editor::commands`), not a tab module.
 const ENGINE_ITEMS: &[Item] = &[

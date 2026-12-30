@@ -345,6 +345,7 @@ export function mountCommentsPane({ pane, el, edit, root, signal }) {
   async function openDraft() {
     if (!edit) throw nitroError("read_only", "comments cannot be changed in read-only mode");
     const where = selectionArgs(el);
+    if (el.shadowRoot.querySelector(".dom[data-story]")) throw nitroError("comment_bad_range", "A header or footer takes no comments, as in Word.");
     if (!where) throw nitroError("comment_bad_range", "place the cursor or select text to comment on");
     pane.hidden = false;
     root && root.dispatchEvent(new CustomEvent("nitro-comments-pane", { detail: { open: true } }));

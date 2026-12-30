@@ -28,6 +28,10 @@ cannot run changes nothing and says why.
 | `insert.link` | `{"href","text"}`, or `{"remove":true}` |
 | `insert.header`, `insert.footer` | `{"left","center","right","differentFirst"}`; `{page}`, `{pages}` and `{date}` in the text are fields |
 | `insert.page-number` | place, side and look: `bottom:center:of` (looks: `plain`, `page`, `of`), or `remove` |
+| `insert.field` | in an open header or footer: `PAGE`, `NUMPAGES`, `SECTIONPAGES`, or a date that is always today's: `DATE \@ "MMMM d, yyyy"` |
+| `headerfooter.first`, `headerfooter.odd-even` | `on`, `off`, or nothing to turn it the other way |
+| `headerfooter.header-distance`, `headerfooter.footer-distance` | inches from the edge of the page |
+| `headerfooter.remove` | `header`, `footer` |
 | `design.theme` | `{"theme":"Ocean"}` |
 | `design.colors` | `{"scheme":"Blue Green"}`, or your brand's: `{"name":"Acme","colors":{"accent1":"#0A66C2"}}` |
 | `design.fonts` | `{"scheme":"Georgia"}`, or `{"heading":"Acme Sans","body":"Inter"}` |
@@ -55,3 +59,15 @@ These take no argument: `home.bold`, `home.italic`, `home.bullets`, `home.number
 `tablelayout.delete-row`, `tablelayout.delete-column`, `tablelayout.delete-table`, `tablelayout.split-table`, `tablelayout.to-text`,
 `tablelayout.repeat-header`, `tabledesign.header-row`, `tabledesign.total-row`, `tabledesign.banded-rows`,
 `tabledesign.first-column`, `tabledesign.last-column`, `tabledesign.banded-columns`, `picture.delete`.
+
+## Typing in a header or footer
+
+A double-click at the top or bottom of a page opens its header or footer, and Esc closes it. To do the same from your own button:
+
+```js
+await word.shellAction("docx-story", "-:header"); // the header of the page on screen; "2:footer" is the footer of page 2
+await word.shellAction("docx-story", "");         // back to the text
+```
+
+While one is open, the commands above act in it. `nitro-story-context` on the element tells which is open: `event.detail.part` is
+the header's file part, or null when it closes.

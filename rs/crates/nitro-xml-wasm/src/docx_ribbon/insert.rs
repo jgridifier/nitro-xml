@@ -20,6 +20,7 @@ pub(super) const ITEMS: &[Item] = &[
     ("insert.break", "Breaks"),
     ("insert.link", "Link"),
     ("insert.text", "Date and Time"),
+    ("insert.field", "Field"),
     ("insert.header", "Header"),
     ("insert.footer", "Footer"),
     ("insert.page-number", "Page Number"),
@@ -40,6 +41,7 @@ impl DocxState {
             ("insert.blank-page", None) => self.blank_page(),
             ("insert.table", Some(size)) => self.table_at_caret(size),
             ("insert.text", Some(text)) => self.text_at_caret(text),
+            ("insert.field", Some(code)) => self.field_at_caret(code),
             ("insert.link", arg) => self.link(arg.unwrap_or(""), None),
             // The picked file (the loader opens the picker): what `insert_spec` takes, without the command.
             ("insert.picture", Some(arg)) => match serde_json::from_str(arg) {
@@ -137,6 +139,33 @@ impl DocxState {
             nitro_xml_docx::edit::text::insert_text(host, block, offset, text)
                 .map_err(|e| e.to_string())?;
             Ok((block, offset + text.len()))
+        })
+    }
+
+    /// A page number, total or date that keeps itself right: `code` is the field's instruction.
+    fn field_at_caret(&mut self, code: &str) -> Result<OfficeEffect, String> {
+        let name = code.split_whitespace().next().unwrap_or("").to_uppercase();
+        if !matches!(
+            name.as_str(),
+            "PAGE" | "NUMPAGES" | "SECTIONPAGES" | "DATE" | "TIME"
+        ) || code.contains(['\n', '\r'])
+        {
+            return Err(format!(
+                "field_invalid: {name} is not a field this can insert"
+            ));
+        }
+        let shown = match (&self.shown_fields, name.as_str()) {
+            (Some(shown), "PAGE") => shown[0].clone(),
+            (Some(shown), "NUMPAGES") => shown[1].clone(),
+            (Some(shown), "SECTIONPAGES") => shown[2].clone(),
+            (_, "DATE" | "TIME") => self.session.shown_field(0, code).unwrap_or_default(),
+            _ => "1".to_owned(),
+        };
+        self.at_caret("field", |host, block, offset| {
+            let end =
+                nitro_xml_docx::edit::references::insert_field(host, block, offset, code, &shown)
+                    .map_err(|e| e.to_string())?;
+            Ok((block, end))
         })
     }
 
@@ -319,9 +348,8 @@ impl DocxState {
         )
     }
 
-    /// `data-wlink`: the link at the caret (`{href}`), for the Link dialog. `data-whf`: the text of the header and footer
-    /// the caret's section shows, for theirs.
-    pub(super) fn insert_state(&self) -> String {
+    /// `data-wlink`: the link at the caret (`{href}`), for the Link dialog.
+    pub(super) fn link_state(&self) -> String {
         let Some(edit) = self.edit.as_ref() else {
             return String::new();
         };
@@ -330,12 +358,16 @@ impl DocxState {
             .and_then(|(link, _, _)| link.get("href").cloned())
             .map(|href| json!({ "href": href }).to_string())
             .unwrap_or_default();
+        format!("<span hidden data-wlink=\"{}\"></span>", esc(&link))
+    }
+
+    /// `data-whf`: the text of the header and footer the caret's section shows, for their dialog.
+    pub(super) fn insert_state(&self) -> String {
+        if self.edit.is_none() {
+            return String::new();
+        }
         let hf = self.header_footer_text();
-        format!(
-            "<span hidden data-wlink=\"{}\"></span><span hidden data-whf=\"{}\"></span>",
-            esc(&link),
-            esc(&hf.to_string())
-        )
+        format!("<span hidden data-whf=\"{}\"></span>", esc(&hf.to_string()))
     }
 
     fn header_footer_text(&self) -> Value {
@@ -587,11 +619,7 @@ mod tests {
             .expect("link");
         s.refresh_view(NOTES).expect("refresh");
         assert!(shown(&s).contains(r#""href":"https://example.com/?a=1&b=2""#));
-        assert!(
-            s.insert_state().contains("example.com"),
-            "{}",
-            s.insert_state()
-        );
+        assert!(s.link_state().contains("example.com"), "{}", s.link_state());
         s.set_caret(at, 3);
         run(
             &mut s,

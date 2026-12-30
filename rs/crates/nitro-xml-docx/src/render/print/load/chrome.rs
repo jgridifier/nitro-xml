@@ -11,7 +11,8 @@ use super::super::header_footer::field_values;
 use super::PrintSession;
 use crate::layout::chrome::{slot_of, story_of, Chrome};
 use crate::layout::{
-    page_number_values, CachedMeasurer, LayoutReviewOptions, PendingMeasure, SpacingRule,
+    field_display_text, page_number_values, CachedMeasurer, LayoutReviewOptions, PageFieldContext,
+    PendingMeasure, SpacingRule,
 };
 
 #[derive(Default)]
@@ -114,6 +115,59 @@ impl PrintSession {
         (label, pages.len().to_string(), own.max(1).to_string())
     }
 
+    /// What a page field shows on page `index`; `None` for a field the page does not decide.
+    pub fn shown_field(&self, index: usize, instr: &str) -> Option<String> {
+        if !crate::fields::is_page_field(instr) {
+            return None;
+        }
+        let (page, pages, section) = self.page_field_texts(index);
+        let values = field_values(page, 1, 1, &self.now);
+        let values = PageFieldContext {
+            num_pages: pages,
+            section_pages: section,
+            ..values
+        };
+        let run = serde_json::json!({ "field": { "instr": instr } });
+        Some(field_display_text(&run, &values))
+    }
+
+    /// Show `blocks` as the header (or footer) `part` of the `slot` pages, in a document that has none: the first section
+    /// gets it, as [`crate::write::package_ops::story`] saves it.
+    pub fn add_story(&mut self, header: bool, slot: &str, part: &str, blocks: &[Value]) {
+        let kind = if header { "headers" } else { "footers" };
+        let Some(section) = self.model.sections.iter_mut().flatten().next() else {
+            return;
+        };
+        if !section.get(kind).is_some_and(Value::is_object) {
+            section[kind] = serde_json::json!({});
+        }
+        section[kind][slot] = serde_json::json!({ "partName": part, "blocks": blocks });
+        self.story_changed(part);
+    }
+
+    /// Take the header or footer `part` out of the view: nothing was typed in it.
+    pub fn drop_story(&mut self, part: &str) {
+        for section in self.model.sections.iter_mut().flatten() {
+            for kind in ["headers", "footers"] {
+                if let Some(slots) = section.get_mut(kind).and_then(Value::as_object_mut) {
+                    slots.retain(|_, c| c.get("partName").and_then(Value::as_str) != Some(part));
+                    if slots.is_empty() {
+                        if let Some(section) = section.as_object_mut() {
+                            section.remove(kind);
+                        }
+                    }
+                }
+            }
+        }
+        self.story_changed(part);
+    }
+
+    fn story_changed(&mut self, part: &str) {
+        self.chrome.layouts.forget(part);
+        self.totals_in_chrome = std::cell::OnceCell::new();
+        self.chrome.stale.extend(0..self.result.pages.len());
+    }
+
     /// Put `blocks` in the story kept in `part`, wherever the document shows it. The pages that do are painted again, the
     /// page being typed in first; the text is laid out again only when the story outgrows its margin.
     pub fn set_story_blocks(&mut self, part: &str, blocks: &[Value]) {
@@ -136,9 +190,7 @@ impl PrintSession {
             }
         }
         if any {
-            self.chrome.layouts.forget(part);
-            self.totals_in_chrome = std::cell::OnceCell::new();
-            self.chrome.stale.extend(0..self.result.pages.len());
+            self.story_changed(part);
         }
     }
 

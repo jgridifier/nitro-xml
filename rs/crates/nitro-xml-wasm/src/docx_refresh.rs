@@ -232,6 +232,29 @@ impl ViewSync {
 }
 
 impl DocxState {
+    /// Whether the view was built from a rewritten package, which a header's text alone does not change again.
+    pub(crate) fn view_is_rewritten(&self) -> bool {
+        self.view_sync.as_ref().is_some_and(|s| s.rewritten)
+    }
+
+    /// Whether anything but the text's blocks changed since the view was built.
+    pub(crate) fn rest_changed(&self) -> bool {
+        match (self.edit.as_ref(), self.view_sync.as_ref()) {
+            (Some(edit), Some(sync)) => rest_fingerprint(&edit.session.host) != sync.rest_fp,
+            _ => true,
+        }
+    }
+
+    /// The view took a header's text over from the package log: nothing else changed.
+    pub(crate) fn capture_story_sync(&mut self) {
+        if let (Some(edit), Some(sync)) = (self.edit.as_ref(), self.view_sync.as_mut()) {
+            let host = &edit.session.host;
+            host.mark_view_clean();
+            sync.rest_fp = rest_fingerprint(host);
+            sync.other_dirty = other_dirty(host);
+        }
+    }
+
     /// Re-sync the incremental bookkeeping with the edit session after the view was rebuilt in
     /// full from the saved package.
     pub(crate) fn capture_view_sync(&mut self) {

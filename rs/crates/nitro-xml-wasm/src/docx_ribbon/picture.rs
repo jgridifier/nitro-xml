@@ -40,6 +40,9 @@ impl DocxState {
     /// Pick the picture the pointer is on: `<paragraph id>:<n>` is the n-th one in the lines of a paragraph,
     /// `float:<page>:<n>` the n-th one beside the text of a page, anything else none. Whether one is picked now.
     pub fn pick_picture(&mut self, at: &str) -> bool {
+        if let Some(story) = self.story_mut() {
+            return story.pick_picture(at);
+        }
         self.picked = self.find_picture(at);
         self.picked.is_some()
     }
@@ -198,6 +201,9 @@ impl DocxState {
 
     /// The picked picture for the loader's frame around it: `{"picked":true,"free":<can be dragged>,"key"}` or `{}`.
     pub fn picked_json(&self) -> Value {
+        if let Some(story) = self.story_ref() {
+            return story.picked_json();
+        }
         match self.picked_image() {
             Some((block, run, image)) => json!({
                 "picked": true,

@@ -77,8 +77,8 @@ mod xml_util;
 
 pub use body::{
     get_media, parse_blocks_from_container, parse_blocks_from_container_limited, read_package,
-    read_package_first_view, read_package_with_opts, BodyParseStats, BodyViewOpts, DocumentModel,
-    LoadedDocument,
+    read_package_first_view, read_package_with_opts, story_id_prefix, BodyParseStats, BodyViewOpts,
+    DocumentModel, LoadedDocument,
 };
 pub use write::{save_docx, save_docx_with_options, DocxSaveOptions};
 
@@ -102,12 +102,13 @@ pub use theme::{diagram_color_theme, parse_color_scheme_mapping, parse_theme};
 
 pub mod render;
 pub use editor::DocxEditor;
+pub use layout::chrome::{has_title_page, story_of};
 pub use layout::review_markup;
 pub use layout::{
     apply_uax9_result, create_fake_measurer, layout_document, layout_document_model,
-    layout_document_model_cached, layout_until_measured, measure_font_css, page_numbers,
-    relayout_incremental, relayout_incremental_model, reorder_line_fragments_uax9, CachedLayout,
-    CachedMeasurer, DirtyHint, LayoutResult, LayoutSession, MeasureCache, MeasureKey,
+    layout_document_model_cached, layout_until_measured, measure_font_css, page_number_values,
+    page_numbers, relayout_incremental, relayout_incremental_model, reorder_line_fragments_uax9,
+    CachedLayout, CachedMeasurer, DirtyHint, LayoutResult, LayoutSession, MeasureCache, MeasureKey,
     MeasureSample, PendingKind, PendingMeasure, TickStatus,
 };
 pub use render::print::ActiveStory;

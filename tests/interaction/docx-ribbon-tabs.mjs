@@ -132,6 +132,29 @@ try {
 	check(/<w:pgBorders /.test(part('word/document.xml')), 'the page border did not reach the saved file');
 	check((await shown('.dve-print-watermark')) > 0, 'the watermark is not on the page');
 
+	// A double-click in the top margin types in the header, with Word's tab for it; Escape goes back to the text.
+	await caretIn('This sample');
+	const sheet = page.locator('nitro-docx .dve-print-page').first();
+	await sheet.scrollIntoViewIfNeeded();
+	const paper = await sheet.boundingBox();
+	await page.mouse.dblclick(paper.x + paper.width / 2, paper.y + paper.height * 0.05);
+	const headerTab = page.locator('.ox [role=tab][data-t="Header & Footer"]');
+	await headerTab.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => check(false, 'a double-click in the top margin opens no header'));
+	await page.keyboard.type('Quarterly report ', { delay: 20 });
+	await page.waitForTimeout(400);
+	check(await line('Quarterly report'), 'what is typed in the header is not on the page');
+	await height('Header & Footer');
+	await press('Header & Footer', 'insert.page-number', 'insert.field=PAGE');
+	await press('Header & Footer', 'go-to-footer');
+	await page.keyboard.type('Acme', { delay: 20 });
+	await page.keyboard.press('Escape');
+	await headerTab.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => check(false, 'Escape does not close the footer'));
+	check((await page.locator('nitro-docx .dve-print-page').count()) > 0 && (await page.locator('nitro-docx .dve-story-on').count()) === 0, 'the footer still shows as open');
+	await caretIn('This sample');
+	part = await parts();
+	const stories = [1, 2, 3, 4].map((n) => part(`word/header${n}.xml`) + part(`word/footer${n}.xml`)).join('');
+	check(stories.includes('Quarterly report') && /instrText[^>]*> ?PAGE/.test(stories) && stories.includes('>Acme<'), 'the header and footer typed on the page are not in the saved file');
+
 	// Insert > Pictures: the file picked goes in; a press picks it, its tab comes, a corner handle resizes it.
 	await caretIn('This sample');
 	const chooser = page.waitForEvent('filechooser', { timeout: 15_000 });

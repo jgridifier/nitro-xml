@@ -1221,6 +1221,23 @@ fn part_context(
     }))
 }
 
+/// What the ids of the blocks of a header or footer start with.
+pub fn story_id_prefix(part: &str) -> String {
+    format!(
+        "{}-",
+        part.replace(|c: char| !c.is_ascii_alphanumeric(), "")
+    )
+}
+
+/// The relationships and media of `word/document.xml` in a story's own package (`write::package_ops::story`).
+pub(crate) fn story_context(pkg: &mut Package<'_>) -> Result<DrawingContext, OpcError> {
+    Ok(DrawingContext {
+        media_parts: pkg.part_names().map(str::to_owned).collect(),
+        content_types: pkg.content_types().clone(),
+        rels: pkg.rels("word/document.xml")?.clone(),
+    })
+}
+
 #[inline(never)]
 fn resolve_slots(
     pkg: &mut Package<'_>,
@@ -1263,10 +1280,7 @@ fn resolve_slots(
                 *field_markup = true;
             }
             let root = parse_xml_str(xml)?.root;
-            let prefix = format!(
-                "{}-",
-                path.replace(|c: char| !c.is_ascii_alphanumeric(), "")
-            );
+            let prefix = story_id_prefix(&path);
             let ctx = part_context(pkg, &path, drawings)?;
             let blocks = parse_blocks_from_container(&root, &prefix, ctx.as_ref());
             cache.insert(path.clone(), blocks.clone());

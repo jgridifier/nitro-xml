@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Styles an edit adds to `word/styles.xml`.
 
-use nitro_xml_opc::xml::{parse_xml_str, Element};
+use nitro_xml_opc::xml::{parse_xml_str, Element, Node};
 use serde_json::Value;
 
 use super::package::{PackageEdit, DOCUMENT};
@@ -42,6 +42,20 @@ pub(super) fn add(root: &mut Element, id: &str, xml: &str) -> Result<(), String>
         .map_err(|e| e.to_string())?;
     root.children.append(&mut doc.root.children);
     Ok(())
+}
+
+/// Add the styles of the `w:styles` element `added` that `root` does not have.
+pub(super) fn add_all(root: &mut Element, mut added: Element) {
+    let id = |n: &Node| match n {
+        Node::Element(e) if named_w(e, "style") => get_w(Some(e), "styleId"),
+        _ => None,
+    };
+    let had: std::collections::HashSet<String> = root.children.iter().filter_map(id).collect();
+    root.children.extend(
+        std::mem::take(&mut added.children)
+            .into_iter()
+            .filter(|n| id(n).is_some_and(|id| !had.contains(&id))),
+    );
 }
 
 /// `{"op":"tableStyle","id","colors"}`: a built-in table style in the theme colours `colors`.

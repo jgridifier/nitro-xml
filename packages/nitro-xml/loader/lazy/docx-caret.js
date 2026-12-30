@@ -74,9 +74,14 @@ export function attach(el) {
     for (const _ of s) n++;
     return n;
   };
+  // Typing in headers and footers (docx-story.js, its own chunk). While one is open the caret stays in it.
+  let story = null;
+  const scope = () => story && story.root();
   /** Every text line (document-wide navigation) or, by default, only those on pages near the viewport. */
-  const linesOf = (all) =>
-    all ? Array.from(dom.querySelectorAll(".dve-print-line")).filter((l) => l.closest("[data-bid]")) : linesNear(dom);
+  const linesOf = (all) => {
+    const own = scope();
+    return own || all ? Array.from((own || dom).querySelectorAll(".dve-print-line")).filter((l) => l.closest("[data-bid]")) : linesNear(dom);
+  };
   /** Blocks of one paragraph in document order. One pass over the blocks serves every lookup until the DOM changes. */
   let blockMap = null;
   const blocksOf = (bid) => {
@@ -146,7 +151,7 @@ export function attach(el) {
   const domBids = () => {
     const bids = [];
     const seen = new Set();
-    for (const node of dom.querySelectorAll("[data-bid]")) {
+    for (const node of (scope() || dom).querySelectorAll("[data-bid]")) {
       const id = node.dataset.bid;
       if (!seen.has(id)) { seen.add(id); bids.push(id); }
     }
@@ -379,7 +384,7 @@ export function attach(el) {
   const lineAt = (x, y) => {
     for (const n of sr.elementsFromPoint(x, y)) {
       const l = n.closest && n.closest(".dve-print-line");
-      if (l && l.closest("[data-bid]") && dom.contains(l)) return l;
+      if (l && l.closest("[data-bid]") && (scope() || dom).contains(l)) return l;
     }
     let best = null;
     let bd = Infinity;
@@ -656,12 +661,31 @@ export function attach(el) {
     pictures = m.attachPictures(el, { v, dom, blocksOf, hideCaret: () => (bar.style.display = "none"), signal: listeners.signal });
   }).catch((e) => el._emitError && el._emitError(e));
 
+  void import("./docx-story.js").then((m) => {
+    if (listeners.signal.aborted) return;
+    story = m.attachStory(el, {
+      v,
+      dom,
+      caretTo: (k) => (clearSel(), (reveal = true), setFromK(k, false)),
+      caretAt: async (x, y) => {
+        // The page is painted a frame or two after the header opened.
+        for (let i = 0; i < 40 && story.isOpen() && !scope(); i++) await new Promise((r) => requestAnimationFrame(r));
+        const line = lineAt(x, y);
+        if (!line) return;
+        clearSel();
+        reveal = false;
+        await commit(hitLine(line, x));
+      },
+      signal: listeners.signal,
+    });
+    story.sync();
+  }).catch((e) => el._emitError && el._emitError(e));
+
   listen(v,
     "pointerdown",
     (e) => {
       if (e.button !== 0 || !editable()) return;
       if (e.composedPath().some((n) => n.classList?.contains("nxpic"))) return;
-      if (pictures && pictures.press(e)) return;
       wrapDoc();
       preReplaceState = null;
       const now = performance.now();
@@ -674,6 +698,10 @@ export function attach(el) {
       lastDownX = e.clientX;
       lastDownY = e.clientY;
       const detail = e.detail || clickCount;
+      // While a header or footer is open the text behind it, pictures included, takes no press.
+      const inPage = e.clientX - dom.getBoundingClientRect().left <= dom.clientWidth;
+      if (inPage && story && story.press(e, detail)) return;
+      if (pictures && pictures.press(e)) return;
 
       if (el.document) el.document._nxCaretK = null;
       const d = dom.getBoundingClientRect();
@@ -1072,11 +1100,12 @@ export function attach(el) {
     if (appendOnly(records)) return;
     if (anchor) rehold();
     updateSel(); place(true); drawHighlights();
+    story?.place();
     if (el._nxPicked) pictures.painted();
   });
   mo.observe(dom, { childList: true, subtree: true });
   listen(dom, "scroll", () => { place(true); drawHighlights(); }, { passive: true });
-  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); pictures?.place(); }) : null;
+  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); pictures?.place(); story?.place(); }) : null;
   resize?.observe(v);
 
   let focusGen = 0;
@@ -1147,6 +1176,12 @@ export function attach(el) {
         return { c: text };
       }
     }
+    if (op === "docx-story") {
+      preReplaceState = null;
+      const r = await origAction(op, arg);
+      story?.answered(r);
+      return r;
+    }
     if (op === "cmd" && editable()) preReplaceState = null;
     // Ctrl+K names no address: the Link dialog opens over the ribbon and sends `insert.link=<address>`.
     const frame = op === "cmd" && arg === "insert.link" && editable() && frameOf(el);
@@ -1179,6 +1214,7 @@ export function attach(el) {
       // Undo and Redo show what they changed, and an insert what went in, wherever the page was scrolled to.
       if (/^edit\.(undo|redo)|^insert\.(?!header|footer|page-number)/.test(arg)) reveal = true;
       setFromK(c && c.k, false, c && c.runs);
+      story?.sync();
     }
     return r;
   };

@@ -5,7 +5,7 @@
 //! section. Each other key is one property; a missing key leaves that property alone:
 //! `margins` `{top,right,bottom,left}` (twips), `size` `{w,h}` (twips, the paper upright), `orient`
 //! `"portrait"|"landscape"`, `columns` `{count,space?,separator?,widths?:[[w,space],...]}`, `titlePage` (a first page
-//! without the others' header and footer), `borders` `{style,size,color}` (the same line on the four sides of the page, 24
+//! without the others' header and footer), `headerDistance` / `footerDistance` (twips from the edge of the page), `borders` `{style,size,color}` (the same line on the four sides of the page, 24
 //! points in from its edge; `size` in eighths of a point; `{}` takes them away).
 
 use serde_json::Value;
@@ -164,6 +164,26 @@ fn change(sect: &mut Element, op: &Value) -> Result<(), String> {
             for (name, v) in [("header", "720"), ("footer", "720"), ("gutter", "0")] {
                 set_w_attr(margins, name, v);
             }
+        }
+    }
+    for (key, side) in [("headerDistance", "header"), ("footerDistance", "footer")] {
+        if let Some(twips) = int(op, key) {
+            let had = first_w(Some(sect), "pgMar").is_some();
+            let margins = child(sect, "pgMar");
+            if !had {
+                for (name, v) in [
+                    ("top", "1440"),
+                    ("right", "1440"),
+                    ("bottom", "1440"),
+                    ("left", "1440"),
+                    ("header", "720"),
+                    ("footer", "720"),
+                    ("gutter", "0"),
+                ] {
+                    set_w_attr(margins, name, v);
+                }
+            }
+            set_w_attr(margins, side, &twips.to_string());
         }
     }
     if let Some(on) = op.get("titlePage").and_then(Value::as_bool) {

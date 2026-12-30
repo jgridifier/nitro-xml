@@ -128,6 +128,12 @@ impl DocxState {
                 "end": host_position(host, r, "end")?,
             }));
         }
+        let at = ["selection", "caret"].map(|k| v.get(k).and_then(|s| s.as_str()));
+        if at.iter().flatten().any(|id| self.in_story(id)) {
+            return Err(
+                "comment_bad_range: a header or footer takes no comments, as in Word".into(),
+            );
+        }
         if let Some(sel) = v.get("selection").and_then(|s| s.as_str()) {
             let parts: Vec<&str> = sel.split(':').collect();
             if parts.len() == 6 {

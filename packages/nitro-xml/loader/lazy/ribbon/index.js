@@ -1031,7 +1031,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, m.dlg, ch()), fail);
       if (m && m.sel) return void toggleSelectionPane();
       if (m && m.ap) return void toggleAnimationPane();
-      return void (m && act("cmd", m.c).catch(fail));
+      return void (m && act("cmd", m.c).catch(refused(m)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
@@ -1076,7 +1076,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail), back(e));
-      if (it.c) return void (group(null), act("cmd", it.c).catch(fail), back(e));
+      if (it.c) return void (group(null), act("cmd", it.c).catch(refused(it)), back(e));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
     if (t.closest(".pane, .sheets")) {
@@ -1127,6 +1127,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const left = !at || at === document.body || (at !== o.el && !at.getClientRects().length) || (at.localName === "button" && at.closest(".rib, .tb, .foot") && !at.closest("[role=menu], .rg[data-open]"));
     if (left) docFocus.focus();
   });
+  /** What a press the engine refused does: the error event, and in Word a message box with the reason (it did nothing one could see). */
+  const refused = (it) => (e) => {
+    fail(e);
+    if (o.format === "docx") import("./word-dialogs.js").then((d) => d.showRefusal(root, it.l, e, docFocus)).catch(fail);
+  };
   /** One of Word's small dialogs (`word:<kind>`, word-dialogs.js). */
   const wordDialog = (dlg) => import("./word-dialogs.js").then((d) => d.openWordDialog(dlg.slice(5), root, (id) => act("cmd", id), docFocus, ch(), o.el)).catch(fail);
   const menuEl = $(".fm");
@@ -1410,7 +1415,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       }
       await comments.refresh();
     } catch (e) {
-      fail(e);
+      refused({ l: "Comments" })(e);
     }
   }
   root.addEventListener("nitro-comments-pane", () => sync());

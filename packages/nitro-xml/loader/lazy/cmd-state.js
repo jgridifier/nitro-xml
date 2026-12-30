@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+/** Selector of a command's control in the chrome. An id can carry its argument, quotes included (`design.colors={"scheme":"Red"}`). */
+export const cmdSelector = (id) => `[data-a="cmd"][data-g="${id.replace(/["\\]/g, "\\$&")}"]`;
+
 /**
  * Command state (`has`, `dis`, `on`, `pr`) for engine command ids, as the Office frame, the embedded toolbar and the
  * context menus read it from the engine's chrome. While a JS frame owns the chrome, the engine sends one hidden
@@ -11,7 +14,7 @@ export function cmdReader(ch) {
   const cs = ch && ch.querySelector(".nx-cs");
   if (!cs) {
     return (id) => {
-      const c = ch && ch.querySelector(`[data-a="cmd"][data-g="${id}"]`);
+      const c = ch && ch.querySelector(cmdSelector(id));
       const p = c ? c.getAttribute("aria-pressed") : null;
       return { has: !!c, dis: !!c && c.disabled, on: p === "true", pr: p !== null };
     };

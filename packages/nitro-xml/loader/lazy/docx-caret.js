@@ -660,7 +660,7 @@ export function attach(el) {
     "pointerdown",
     (e) => {
       if (e.button !== 0 || !editable()) return;
-      if (e.composedPath().some((n) => n.classList?.contains("nxp"))) return;
+      if (e.composedPath().some((n) => n.classList?.contains("nxpic"))) return;
       if (pictures && pictures.press(e)) return;
       wrapDoc();
       preReplaceState = null;

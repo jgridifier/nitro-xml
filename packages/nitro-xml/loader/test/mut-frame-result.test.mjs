@@ -40,4 +40,12 @@ describe("mut-frame result lightening", () => {
     assert.equal(JSON.parse(lightMutResult(JSON.stringify({ k: ["s", 3], ps: true }))).ps, true);
     assert.equal(JSON.parse(lightMutResult(JSON.stringify({ id: "s" }))).id, "s");
   });
+
+  it("keeps what Word's Copy and a press on a Word picture answer", () => {
+    // Catches: lightMutResult dropping `rich`, so copied text pastes without its look, or `picked`, so no picture could be picked.
+    const rich = { exact: true, lines: [] };
+    assert.deepEqual(JSON.parse(lightMutResult(JSON.stringify({ rich }))).rich, rich);
+    const light = JSON.parse(lightMutResult(JSON.stringify({ picked: true, key: "p2:0", free: false })));
+    assert.deepEqual([light.picked, light.key, light.free], [true, "p2:0", false]);
+  });
 });

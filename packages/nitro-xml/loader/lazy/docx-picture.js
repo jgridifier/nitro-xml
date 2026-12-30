@@ -9,12 +9,12 @@
  */
 
 const STYLE =
-  ".nxp{position:absolute;z-index:6;display:none;box-sizing:border-box;border:1px solid var(--nx-canvas-select,#0f6cbd);pointer-events:none}" +
-  ".nxp[data-free]{pointer-events:auto;cursor:move}" +
-  ".nxp i{position:absolute;width:9px;height:9px;margin:-5px;box-sizing:border-box;border:1px solid var(--nx-canvas-handle-border,#8a8a8a);border-radius:50%;background:var(--nx-canvas-handle-fill,#fff);pointer-events:auto;touch-action:none}" +
-  ".nxp i::after{content:'';position:absolute;inset:-6px}" +
+  ".nxpic{position:absolute;z-index:6;display:none;box-sizing:border-box;border:1px solid var(--nx-canvas-select,#0f6cbd);pointer-events:none}" +
+  ".nxpic[data-free]{pointer-events:auto;cursor:move}" +
+  ".nxpic i{position:absolute;width:9px;height:9px;margin:-5px;box-sizing:border-box;border:1px solid var(--nx-canvas-handle-border,#8a8a8a);border-radius:50%;background:var(--nx-canvas-handle-fill,#fff);pointer-events:auto;touch-action:none}" +
+  ".nxpic i::after{content:'';position:absolute;inset:-6px}" +
   ":host([readonly=false]) img.dve-print-picture{cursor:pointer}" +
-  "@media print{.nxp{display:none!important}}";
+  "@media print{.nxpic{display:none!important}}";
 
 /** The handles: name, place in the frame (0 to 1), and the pointer over it. */
 const HANDLES = [
@@ -52,7 +52,7 @@ export function attachPictures(el, o) {
   st.textContent = STYLE;
   el.shadowRoot.appendChild(st);
   const frame = document.createElement("div");
-  frame.className = "nxp";
+  frame.className = "nxpic";
   frame.dataset.testid = "docx-picture-frame";
   for (const [name, x, y, cursor] of HANDLES) {
     const i = document.createElement("i");

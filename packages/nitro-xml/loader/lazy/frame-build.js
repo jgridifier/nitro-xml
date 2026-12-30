@@ -32,6 +32,10 @@ export function lightMutResult(result) {
       ps: o.ps, // pptx caret question: it stands at the start of a paragraph
       tab: o.tab, // pptx Tab / Shift+Tab: the shape selected now, `{ id, name }`
       removedControlChars: o.removedControlChars,
+      rich: o.rich, // docx copy: the selected text with its look
+      picked: o.picked, // docx picture: whether one is picked, its `key`, and whether text flows around it
+      key: o.key,
+      free: o.free,
     });
   } catch {
     return result;

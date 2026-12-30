@@ -11,6 +11,11 @@ const state = (ch, key) => {
   const text = ch?.querySelector(`[data-${key}]`)?.dataset[key];
   return text ? JSON.parse(text) : {};
 };
+/** An engine refusal in words for the user: without the step it rolled back and its code, and as a sentence. */
+export const reason = (e) => {
+  const text = String((e && e.message) || e).replace(/^rolled back `[^`]*`: /, "").replace(/^[a-z][a-z0-9_]*: /, "");
+  return text.charAt(0).toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".");
+};
 const inches = (twips) => String(Math.round((twips / 1440) * 100) / 100);
 const number = (k, l, v) => ({ k, l, v, type: "number", step: "0.05", min: "0" });
 
@@ -114,6 +119,34 @@ const DIALOGS = {
   },
 };
 
+/** A message box for a press that was refused: its command's name and the reason, until OK, Enter or Escape. */
+export function showRefusal(root, title, e, opener) {
+  root.querySelector(".cfd")?.remove();
+  const el = document.createElement("div");
+  el.className = "cfd";
+  el.setAttribute("role", "alertdialog");
+  el.setAttribute("aria-modal", "true");
+  el.setAttribute("aria-label", title);
+  el.dataset.testid = "word-refusal";
+  el.innerHTML = `<div class="cfd-b"><h2>${esc(title)}</h2><p role="alert" style="margin:0">${esc(reason(e))}</p><div class="cfd-a"><button type="button" class="ok" data-testid="word-refusal-ok">OK</button></div></div>`;
+  const close = () => {
+    el.remove();
+    opener.focus();
+  };
+  el.addEventListener("click", (x) => {
+    x.stopPropagation();
+    if (x.target.closest("button")) close();
+  });
+  el.addEventListener("keydown", (x) => {
+    x.stopPropagation();
+    if (x.key !== "Escape") return;
+    x.preventDefault();
+    close();
+  });
+  root.appendChild(el);
+  el.querySelector("button").focus();
+}
+
 /**
  * @param {string} kind a key of DIALOGS
  * @param {Element} root the ribbon root the dialog is placed in
@@ -161,7 +194,7 @@ export function openWordDialog(kind, root, apply, opener, ch, host) {
       const r = await apply(id);
       if (r && r.pe) throw r.pe;
     } catch (e) {
-      err.textContent = e && e.message ? e.message : String(e);
+      err.textContent = reason(e);
       return;
     }
     close();

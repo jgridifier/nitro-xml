@@ -157,12 +157,18 @@ try {
 	await page.evaluate(() => {
 		const sr = document.querySelector('nitro-docx').shadowRoot;
 		const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').includes('This sample'));
-		const at = [...line.querySelectorAll('span')].find((n) => !n.children.length && /sample/.test(n.textContent)).getBoundingClientRect();
+		// The word itself: a line is one span, whose middle is another word or the space between two.
+		const text = [...line.querySelectorAll('span')].find((n) => !n.children.length && /sample/.test(n.textContent)).firstChild;
+		const range = document.createRange();
+		range.setStart(text, text.data.indexOf('sample'));
+		range.setEnd(text, text.data.indexOf('sample') + 'sample'.length);
+		const at = range.getBoundingClientRect();
 		window.__word = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
 	});
 	const word = await page.evaluate(() => window.__word);
 	await page.mouse.dblclick(word.x, word.y);
 	await page.waitForTimeout(350);
+	check((await page.evaluate(() => document.querySelector('nitro-docx')._nxSel?.text)) === 'sample', 'a double click did not select the word');
 	await page.keyboard.press('Control+b');
 	await page.waitForTimeout(500);
 	await page.keyboard.press('Control+c');

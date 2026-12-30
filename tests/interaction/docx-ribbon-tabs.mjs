@@ -45,6 +45,7 @@ try {
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 	const page = await context.newPage();
 	page.on('pageerror', (e) => failures.push(`page error: ${e.message}`));
+	page.on('dialog', (d) => void d.accept()); // "unsaved changes", on the way to the embedded page
 	await page.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 	await page.waitForFunction(() => {
 		const e = document.querySelector('nitro-docx');
@@ -105,10 +106,10 @@ try {
 
 	// A press that cannot do anything says why.
 	await press('References', 'references.toc=update');
-	const box = page.locator('.ox [data-testid="word-refusal"]');
-	await box.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => check(false, 'Update Table with no table of contents says nothing'));
+	const refusal = page.locator('.ox [data-testid="word-refusal"]');
+	await refusal.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => check(false, 'Update Table with no table of contents says nothing'));
 	await page.keyboard.press('Enter');
-	check((await box.count()) === 0, 'Enter does not close the message box');
+	check((await refusal.count()) === 0, 'Enter does not close the message box');
 
 	// A table of contents, whose lines are what Word's own Update Field would write.
 	await press('References', 'references.toc', 'toc-insert');

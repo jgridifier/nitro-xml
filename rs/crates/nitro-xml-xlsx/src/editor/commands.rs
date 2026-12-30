@@ -284,6 +284,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "pivot.collapse"
         | "pivot.group"
         | "pivot.ungroup"
+        | "pivot.calculated-field"
         | "pivot.clear"
         | "pivot.remove"
         | "pivot.layout"

@@ -166,6 +166,7 @@ export const CONTROL_TIPS = {
       "pivot.insert-slicer": "SF",
       "pivot.refresh": "F",
       "pivot.change-source": "I",
+      "pivot.calculated-field": "J",
       "pivot.clear": "W",
       "pivot.remove": "D",
       "pivot.field-list": "L",

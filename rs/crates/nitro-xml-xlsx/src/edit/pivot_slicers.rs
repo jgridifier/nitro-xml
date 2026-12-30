@@ -216,6 +216,12 @@ fn insert_jobs(
         &|_, cache, report, _| {
             for (f, field) in cache.fields.iter().enumerate() {
                 if fields.contains(&field.name) {
+                    if cache.is_calc(f) {
+                        return Err(EditError::refused(
+                            "slicer_no_source",
+                            format!("{} is a calculated field. A slicer filters by a column of the data.", field.name),
+                        ));
+                    }
                     report.sliced.insert(f);
                 }
             }

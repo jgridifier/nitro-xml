@@ -30,7 +30,7 @@ mod text_num;
 mod value;
 
 pub use criteria::{MatchKey, Matches};
-pub use eval::{call_function, dump_fn_cases, evaluate_formula, GridHost};
+pub use eval::{call_function, dump_fn_cases, evaluate_formula, evaluate_named, GridHost};
 pub use host::{CallCtx, EvalHost};
 use nitro_xml_opc::small_sort::SmallSort;
 pub use spec::{param_kind, FuncKind, FunctionSpec, ParamKind};

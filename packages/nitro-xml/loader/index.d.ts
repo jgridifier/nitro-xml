@@ -193,7 +193,7 @@ export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: nu
 export type XlsxPivotField = string | number;
 export type XlsxPivotFunction = "sum" | "count" | "average" | "max" | "min" | "product" | "countNums" | "stdDev" | "stdDevp" | "var" | "varp";
 /** A value to work out. Left out, `function` is `sum` for numbers and `count` for anything else, `name` is like "Sum of Sales" and `numberFormat` the format of the data. */
-export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow"; name?: string; numberFormat?: string }
+export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total, or beside the other items of a `base` field: added up along them (`runTotal`), or as the difference from (`difference`, `percentDiff`) or share of (`percent`) one of them. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow" | "runTotal" | "difference" | "percent" | "percentDiff"; /** A field in `rows` or `columns`; the innermost row field when left out. */ base?: XlsxPivotField; /** What to compare with: the item before (when left out), the one after, or one as it reads in the report. */ baseItem?: "previous" | "next" | string | number | boolean | null; name?: string; numberFormat?: string }
 /** What a PivotTable shows. Each list replaces the one it had; what is left out stays. A field is on one of `rows`, `columns` and `filters`. */
 export interface XlsxPivotLayout {
   rows?: XlsxPivotField[]; columns?: XlsxPivotField[]; filters?: XlsxPivotField[]; values?: (XlsxPivotField | XlsxPivotValue)[];
@@ -202,10 +202,18 @@ export interface XlsxPivotLayout {
   sort?: Record<string, "ascending" | "descending">;
   /**
    * Shows a column of dates by these units; `[]` shows its single dates again. The smallest unit takes the column's place and the
-   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. Refused with `pivot_cannot_group` for a
-   * column that holds anything but dates.
+   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. A column of numbers takes steps instead:
+   * `{ by: 10 }`, with `start` and `end` where they are not the data's own. Refused with `pivot_cannot_group` for a column that
+   * holds anything but dates, or anything but numbers.
    */
-  group?: Record<string, ("days" | "months" | "quarters" | "years")[]>;
+  group?: Record<string, ("days" | "months" | "quarters" | "years")[] | { start?: number; end?: number; by?: number }>;
+  /**
+   * Calculated fields by name: a formula over the other fields (`{ Margin: "Profit/Sales" }`; a name with spaces goes in single
+   * quotes), worked out from their sums on every line, totals included. A new one goes to `values` unless the same command lists
+   * those. `{ name, formula }` renames one, `null` deletes it. They can only stand in `values`. A formula that can't be read is
+   * refused with `pivot_formula`.
+   */
+  calculated?: Record<string, string | { name?: string; formula?: string } | null>;
   /** Fold one item of a row field, or with no `item` all of them; `collapsed: false` unfolds. */
   collapse?: { field: XlsxPivotField; item?: string | number | boolean | null; collapsed?: boolean };
   layout?: "compact" | "outline" | "tabular"; subtotals?: boolean; /** The row of totals at the end. */ grandTotalRow?: boolean; /** The column of totals at the end. */ grandTotalColumn?: boolean;
@@ -1025,7 +1033,7 @@ export type NitroCommandId =
    * `pivot.grand-totals=both|rows|columns|off`, `pivot.style=PivotStyleLight16` (`pivot.style=none`); the options toggle.
    */
   | "insert.pivot-table" | "data.refresh-all" | "pivot.refresh" | "pivot.change-source" | "pivot.field-list"
-  | "pivot.expand" | "pivot.collapse" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
+  | "pivot.expand" | "pivot.collapse" | "pivot.group" | "pivot.ungroup" | "pivot.calculated-field" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
   | "pivot.style" | "pivot.row-headers" | "pivot.column-headers" | "pivot.banded-rows" | "pivot.banded-columns"
   | "insert.sparkline-line" | "insert.sparkline-column" | "insert.sparkline-winloss"
   | "sparkline.kind" | "sparkline.high" | "sparkline.low" | "sparkline.negative" | "sparkline.first" | "sparkline.last"

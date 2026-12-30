@@ -191,6 +191,7 @@ const CHROME_META = [
   { id: "pivot.collapse",            label: "Collapse Field",                   shortcut: null,            editing: true  },
   { id: "pivot.group",               label: "Group Field...",                   shortcut: null,            editing: true  },
   { id: "pivot.ungroup",             label: "Ungroup",                          shortcut: null,            editing: true  },
+  { id: "pivot.calculated-field",    label: "Calculated Field...",              shortcut: null,            editing: true  },
   { id: "pivot.clear",               label: "Clear PivotTable",                 shortcut: null,            editing: true  },
   { id: "pivot.remove",              label: "Delete PivotTable",                shortcut: null,            editing: true  },
   { id: "pivot.layout",              label: "Report Layout",                    shortcut: null,            editing: true  },

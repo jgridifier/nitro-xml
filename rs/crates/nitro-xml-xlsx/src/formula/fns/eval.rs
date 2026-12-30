@@ -1129,6 +1129,13 @@ pub fn evaluate_formula(
     host.run().rows_json()
 }
 
+/// What `ast` comes to where the names in `scope` (upper case) stand for its values: a formula with no cells behind it.
+pub fn evaluate_named(ast: &FormulaAst, host: &GridHost, scope: &HashMap<String, Value>) -> Scalar {
+    let at = (0, 0, 0);
+    let value = eval_node(host, ast, ast, at, scope);
+    clean(ctx(host, at).to_scalar(&value))
+}
+
 /// Differential dump: one `{formula, rows}` object per case.
 pub fn dump_fn_cases(cases: &Json) -> Json {
     let Some(list) = cases.as_array() else {

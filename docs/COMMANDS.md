@@ -505,6 +505,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | insert.table | Create a table | — | no |
 | pivot.banded-columns | Banded Columns | — | no |
 | pivot.banded-rows | Banded Rows | — | no |
+| pivot.calculated-field | Calculated Field... | — | no |
 | pivot.change-source | Change Data Source... | — | no |
 | pivot.clear | Clear PivotTable | — | no |
 | pivot.collapse | Collapse Field | — | no |

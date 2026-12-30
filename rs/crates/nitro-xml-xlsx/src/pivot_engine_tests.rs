@@ -47,6 +47,7 @@ fn value(field: usize, agg: Agg, name: &str) -> ValueField {
         field,
         agg,
         show: ShowAs::Normal,
+        base: None,
         name: name.to_owned(),
         num_fmt: "General".to_owned(),
     }
@@ -358,4 +359,208 @@ fn a_value_shown_as_its_share_of_a_total() {
             "Loans|26.8|28.6|27.7"
         ]
     );
+}
+
+fn along(show: ShowAs, field: usize, item: BaseItem) -> ValueField {
+    ValueField {
+        show,
+        base: Some(ShowBase { field, item }),
+        ..value(3, Agg::Sum, "Sum of Sales")
+    }
+}
+
+#[test]
+fn a_running_total_adds_up_along_its_base_field_and_starts_again_under_each_parent() {
+    // Catches: a running total that carries on from one region into the next, that counts the total line as one more
+    // item, or that runs along the columns when its base field is in rows.
+    let mut report = sum_report(&[2], &[0]);
+    report.values = vec![along(ShowAs::RunningTotal, 2, BaseItem::Previous)];
+    let grid = work_out(&sales(), &report).unwrap();
+    assert_eq!(
+        text(&grid)[1..],
+        [
+            "|East|West|Grand Total",
+            "Q1|2100|2530|4630",
+            "Q2|4335|4945|9280",
+            "Grand Total|||",
+        ]
+    );
+    // The base field in columns runs across.
+    report.values = vec![along(ShowAs::RunningTotal, 0, BaseItem::Previous)];
+    let grid = work_out(&sales(), &report).unwrap();
+    assert_eq!(
+        text(&grid)[2..],
+        ["Q1|2100|4630|", "Q2|2235|4650|", "Grand Total|4335|9280|"]
+    );
+    let mut report = sum_report(&[0, 1], &[]);
+    report.values = vec![along(ShowAs::RunningTotal, 1, BaseItem::Previous)];
+    let grid = work_out(&sales(), &report).unwrap();
+    assert_eq!(
+        text(&grid)[1..],
+        [
+            "East|",
+            "Cards|1765",
+            "Loans|4335",
+            "West|",
+            "Cards|1960",
+            "Loans|4945",
+            "Grand Total|"
+        ]
+    );
+    // By the outer field: the same product one region on.
+    report.values = vec![along(ShowAs::RunningTotal, 0, BaseItem::Previous)];
+    let grid = work_out(&sales(), &report).unwrap();
+    assert_eq!(
+        text(&grid)[1..],
+        [
+            "East|4335",
+            "Cards|1765",
+            "Loans|2570",
+            "West|9280",
+            "Cards|3725",
+            "Loans|5555",
+            "Grand Total|"
+        ]
+    );
+}
+
+#[test]
+fn a_difference_is_from_the_item_before_after_or_named() {
+    // Catches: the first line compared with nothing shown as a number, a share off by one hundred percent, a base item
+    // that isn't in the data taken for the first, and a base field that is not in the report.
+    let lines = |v: ValueField| {
+        let mut report = sum_report(&[2], &[0]);
+        report.values = vec![v];
+        text(&work_out(&sales(), &report).unwrap())[2..].to_vec()
+    };
+    let item = |s: &str| BaseItem::Item(PivotValue::Text(s.into()));
+    assert_eq!(
+        lines(along(ShowAs::Difference, 2, BaseItem::Previous)),
+        ["Q1|||", "Q2|135|-115|20", "Grand Total|||"]
+    );
+    assert_eq!(
+        lines(along(ShowAs::Difference, 2, BaseItem::Next)),
+        ["Q1|-135|115|-20", "Q2|||", "Grand Total|||"]
+    );
+    assert_eq!(
+        lines(along(ShowAs::OfItem, 0, item("West")))[0],
+        format!("Q1|{}|1|", 2100.0 / 2530.0)
+    );
+    assert_eq!(
+        lines(along(ShowAs::DifferenceShare, 2, item("Q1")))[1],
+        format!(
+            "Q2|{}|{}|{}",
+            135.0 / 2100.0,
+            -115.0 / 2530.0,
+            20.0 / 4630.0
+        )
+    );
+    assert_eq!(
+        lines(along(ShowAs::Difference, 2, item("Q9")))[0],
+        "Q1|#N/A|#N/A|#N/A"
+    );
+    assert_eq!(
+        lines(along(ShowAs::RunningTotal, 1, BaseItem::Previous))[0],
+        "Q1|#N/A|#N/A|#N/A"
+    );
+}
+
+#[test]
+fn a_calculated_field_is_worked_out_from_the_sums_of_every_line_totals_included() {
+    // Catches: a margin added up instead of worked out again on the total line, a field with a space in its name not
+    // found, one calculated field not usable in another, a text column that stops the formula, and a division by
+    // nothing that is a number.
+    let data = cache(
+        &["Region", "Profit", "Net Sales"],
+        &[
+            &["East", "10", "100"],
+            &["East", "30", "100"],
+            &["West", "5", "50"],
+            &["North", "7", ""],
+        ],
+    );
+    let calc = |name: &str, formula: &str| CalcField {
+        name: name.to_owned(),
+        formula: formula.to_owned(),
+    };
+    let data = data.with_calcs(&[
+        calc("Margin", "Profit/'Net Sales'"),
+        calc("Points", "IFERROR(Margin*100,0)"),
+        calc("Lost", "Gone*2"),
+    ]);
+    assert_eq!(data.columns(), 3);
+    let report = PivotReport {
+        rows: vec![0],
+        values: vec![
+            value(3, Agg::Sum, "Sum of Margin"),
+            value(4, Agg::Sum, "Sum of Points"),
+            value(1, Agg::Sum, "Sum of Profit"),
+            value(5, Agg::Sum, "Sum of Lost"),
+        ],
+        ..PivotReport::default()
+    };
+    assert_eq!(
+        text(&work_out(&data, &report).unwrap())[1..],
+        [
+            "East|0.2|20|40|#NAME?",
+            "North|#DIV/0!|0|7|#NAME?",
+            "West|0.1|10|5|#NAME?",
+            "Grand Total|0.208|20.8|52|#NAME?",
+        ]
+    );
+}
+
+#[test]
+fn numbers_are_cut_into_equal_steps() {
+    // Catches: a number on an edge put in the step before, the greatest number left out of the last step, whole numbers
+    // labelled as if they had fractions (and the other way round), and what is outside the set ends dropped.
+    use crate::pivot_dates::{natural_steps, DateGroup, NumberGroup};
+    let ages = cache(
+        &["Age", "N"],
+        &[
+            &["18", "1"],
+            &["27", "1"],
+            &["28", "1"],
+            &["47", "1"],
+            &["48", "1"],
+            &["70", "1"],
+            &["", "1"],
+        ],
+    );
+    let lines = |data: &PivotCache, start, end, by| {
+        let steps = NumberGroup { start, end, by };
+        let name = data.fields[0].name.clone();
+        let data = data.grouped(&[DateGroup::of_numbers(&name, steps)], false);
+        let report = PivotReport {
+            rows: vec![0],
+            values: vec![value(1, Agg::Sum, "Sum of N")],
+            grand_row: false,
+            ..PivotReport::default()
+        };
+        text(&work_out(&data, &report).unwrap())[1..].to_vec()
+    };
+    assert_eq!(natural_steps(&ages.fields[0]), Some((18.0, 70.0, 10.0)));
+    assert_eq!(
+        lines(&ages, None, None, 10.0),
+        ["<18|1", "18-27|2", "28-37|1", "38-47|1", "48-57|1", "68-77|1"]
+    );
+    assert_eq!(
+        lines(&ages, Some(20.0), Some(60.0), 20.0),
+        ["<20|2", "20-39|2", "40-60|2", ">60|1"]
+    );
+    let rates = cache(
+        &["Rate", "N"],
+        &[&["0.1", "1"], &["0.3", "1"], &["0.35", "1"], &["0.4", "1"]],
+    );
+    assert_eq!(
+        lines(&rates, Some(0.0), None, 0.1),
+        ["0.1-0.2|1", "0.3-0.4|3"]
+    );
+    let none = NumberGroup {
+        start: None,
+        end: None,
+        by: 0.0,
+    };
+    assert!(none.steps(0.0, 1.0).is_err());
+    assert!(NumberGroup { by: 1e-9, ..none }.steps(0.0, 1.0).is_err());
 }

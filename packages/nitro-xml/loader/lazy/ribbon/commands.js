@@ -1652,8 +1652,8 @@ const XLSX_PIVOT_ANALYZE = [
   {
     g: "Group",
     big: [
-      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years"),
-      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date of the column again"),
+      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years, or a column of numbers in steps"),
+      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date or number of the column again"),
     ],
   },
   { g: "Filter", big: [it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this PivotTable by a field", { tid: "pivot.insert-slicer" })] },
@@ -1664,6 +1664,7 @@ const XLSX_PIVOT_ANALYZE = [
       it("pivot.change-source", "pivotSource", "Change Data Source", "Change Data Source: pick other cells or another table for this PivotTable"),
     ],
   },
+  { g: "Calculations", big: [it("pivot.calculated-field", "insertFunction", "Calculated Field", "Calculated Field: a formula over the fields of this PivotTable, for example Profit/Sales")] },
   {
     g: "Actions",
     big: [

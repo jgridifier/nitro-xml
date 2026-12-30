@@ -1075,7 +1075,7 @@ fn adapt_run(
             .and_then(|v| v.as_str())
             .map(str::to_string),
         small_caps: formatting.get("smallCaps").and_then(|v| v.as_bool()),
-        vanish: vanish.then_some(true),
+        vanish: (vanish && model.show_hidden).then_some(true),
         double_strike: formatting.get("doubleStrike").and_then(|v| v.as_bool()),
     }
 }

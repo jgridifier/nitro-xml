@@ -21,8 +21,8 @@ use crate::block_ids::BlockIdShift;
 use crate::layout::{
     adapt_paragraph_patch, document_list_labels, prepare_layout_document_input_with_context,
     AdaptContext, CachedMeasurer, Convergence, CursorState, LayoutColumnBox, LayoutDocumentInput,
-    LayoutPageBox, LayoutReviewOptions, LayoutSession, PatchDecline, StepKey, StepKind, StepTable,
-    BLOCK_STEP,
+    LayoutPageBox, LayoutReviewOptions, LayoutSession, PatchDecline, SpacingRule, StepKey,
+    StepKind, StepTable, BLOCK_STEP,
 };
 
 use super::{PrintSession, StringIntern, BACKGROUND_PAGE_SLICE};
@@ -226,6 +226,13 @@ impl PrintSession {
                 Ok(Relayout::Full(reason))
             }
         }
+    }
+
+    /// Space the paragraphs as the upstream reference does, not as Word does, and lay the document out again. For the
+    /// visual checks that compare the two.
+    pub fn space_as_reference(&mut self) {
+        self.model.paragraph_spacing = SpacingRule::Reference;
+        self.reset_layout();
     }
 
     fn review_options(&self) -> LayoutReviewOptions {

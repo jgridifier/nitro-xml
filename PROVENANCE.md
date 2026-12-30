@@ -340,7 +340,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-docx/src/layout/text_breaks.rs` | `src/core/docx/layout/text-breaks.ts` @ e66aaec | UAX#14-lite line break tokens; `unicode-segmentation` for graphemes. |
 | `rs/crates/nitro-xml-docx/src/layout/input.rs` | `src/core/docx/layout/input.ts` @ e66aaec | Layout input serde types. |
 | `rs/crates/nitro-xml-docx/src/layout/result.rs` | `src/core/docx/layout/result.ts` @ e66aaec | `LayoutResult` and page/box types. Paragraph/table `kind` is `serde(skip)` so the `LayoutBlockBox` tag owns JSON `kind` and column blocks round-trip. |
-| `rs/crates/nitro-xml-docx/src/layout/keep_rules.rs` | `src/core/docx/layout/keep-rules.ts` @ e66aaec | Widow/orphan and contextual spacing rules. |
+| `rs/crates/nitro-xml-docx/src/layout/keep_rules.rs` | `src/core/docx/layout/keep-rules.ts` @ e66aaec | Widow/orphan and contextual spacing rules. Spacing between paragraphs follows Word (`space_between`); upstream's stays for the comparisons with it. |
 | `rs/crates/nitro-xml-docx/src/layout/tab_stops.rs` | `src/core/docx/layout/tab-stops.ts` @ e66aaec | Tab placement during line layout. |
 | `rs/crates/nitro-xml-docx/src/layout/util.rs` | `src/core/docx/expect-defined.ts` @ e66aaec | `expect_defined` helper used by layout. |
 | `rs/crates/nitro-xml-docx/src/layout/wrap.rs` | `src/core/docx/layout/wrap.ts` @ e66aaec | Float wrap exclusions and line boxes. |
@@ -350,7 +350,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-docx/src/layout/paragraph_layout.rs` | `src/core/docx/layout/paragraph-layout.ts` @ e66aaec | Single-paragraph line breaking. |
 | `rs/crates/nitro-xml-docx/src/layout/table_layout.rs` | `src/core/docx/layout/table-layout.ts` @ e66aaec | Table row/cell stack and split. |
 | `rs/crates/nitro-xml-docx/src/layout/page_cursor.rs` | `src/core/docx/layout/page-cursor.ts` @ e66aaec | Lazy page/column cursor. Cursor scalars can be saved and restored, and fingerprinted, so a layout pass can restart in the middle (edit-time re-pagination). |
-| `rs/crates/nitro-xml-docx/src/layout/flow_paragraph.rs` | `src/core/docx/layout/flow-paragraph.ts` @ e66aaec | Paginate paragraphs. |
+| `rs/crates/nitro-xml-docx/src/layout/flow_paragraph.rs` | `src/core/docx/layout/flow-paragraph.ts` @ e66aaec | Paginate paragraphs. The space before a paragraph lies above it, as in Word. |
 | `rs/crates/nitro-xml-docx/src/layout/flow_table.rs` | `src/core/docx/layout/flow-table.ts` @ e66aaec | Paginate tables (`&dyn TextMeasurer`). |
 | `rs/crates/nitro-xml-docx/src/layout/floats.rs` | `src/core/docx/layout/floats.ts` @ e66aaec | Float positioning pass. |
 | `rs/crates/nitro-xml-docx/src/layout/balance_columns.rs` | `src/core/docx/layout/balance-columns.ts` @ e66aaec | Column balance helpers (partial wire-up). |

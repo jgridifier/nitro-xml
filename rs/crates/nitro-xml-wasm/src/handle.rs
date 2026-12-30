@@ -1604,6 +1604,15 @@ impl Handle {
             process_frame(self);
             return self.shell_action("ui", "");
         }
+        if op == "docx-spacing" {
+            // Test-only (visual parity harness): space the paragraphs as the oracle does, not as Word does.
+            let Some(d) = self.docx.as_mut() else {
+                return Ok("{}".into());
+            };
+            d.session.space_as_reference();
+            process_frame(self);
+            return self.shell_action("ui", "");
+        }
         if op == "view-filter" {
             // Filtering in a read-only viewer: shown, never saved, never dirty.
             if !self.editor.read_only() {

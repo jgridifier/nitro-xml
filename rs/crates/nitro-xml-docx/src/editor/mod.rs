@@ -350,6 +350,7 @@ fn document_model_from_host(host: &DocxHost) -> crate::body::DocumentModel {
         endnote_num_fmt: None,
         even_and_odd_headers: host.even_and_odd_headers,
         auto_hyphenation: false,
+        paragraph_spacing: Default::default(),
         page_background: None,
         comments: host.comments.clone(),
         track_changes: None,

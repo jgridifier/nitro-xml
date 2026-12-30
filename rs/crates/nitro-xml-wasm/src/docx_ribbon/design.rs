@@ -166,7 +166,7 @@ impl DocxState {
 }
 
 /// The words of the watermark a header holds.
-fn watermark_in(v: &Value) -> Option<&str> {
+pub(super) fn watermark_in(v: &Value) -> Option<&str> {
     match v {
         Value::Object(o) => match o.get("watermark") {
             Some(mark) => mark.get("text").and_then(Value::as_str),

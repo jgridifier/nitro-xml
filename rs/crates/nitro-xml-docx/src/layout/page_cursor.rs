@@ -403,6 +403,7 @@ impl PageCursor {
         }
     }
 
+    /// Put the box where the cursor is, plus the `y_px` it comes with, and go `advance_px` on.
     pub fn place(&mut self, mut block_box: LayoutBlockBox, advance_px: f64) {
         let section_index = self.section_index;
         let y_px = self.y_px;
@@ -419,8 +420,8 @@ impl PageCursor {
             }
         }
         match &mut block_box {
-            LayoutBlockBox::Paragraph(p) => p.y_px = y_px,
-            LayoutBlockBox::Table(t) => t.y_px = y_px,
+            LayoutBlockBox::Paragraph(p) => p.y_px += y_px,
+            LayoutBlockBox::Table(t) => t.y_px += y_px,
         }
         let block_id = match &block_box {
             LayoutBlockBox::Paragraph(p) => p.block_id.clone(),

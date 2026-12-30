@@ -71,17 +71,11 @@ impl DocxState {
             Ok(command) => command,
             Err(e) => return Some(Err(e)),
         };
-        // A built-in style the document does not have yet comes with its definition.
         let define = match &command {
-            Command::Style(Some(id)) if !self.has_table_style(id) => {
-                let colors = theme_palette(theme).unwrap_or_default();
-                if table_style_gallery::style_xml(id, &colors).is_none() {
-                    return Some(Err(format!(
-                        "table_style_unknown: \"{id}\" is not a table style of this document or of Word"
-                    )));
-                }
-                Some(json!({ "op": "tableStyle", "id": id, "colors": colors }))
-            }
+            Command::Style(Some(id)) => match self.table_style_op(id) {
+                Ok(define) => define,
+                Err(e) => return Some(Err(e)),
+            },
             _ => None,
         };
         let caret = self.caret_paragraph().map(|(bi, off, _)| (bi, off))?;
@@ -113,6 +107,22 @@ impl DocxState {
             self.set_caret(p, off);
         }
         Some(Ok(OfficeEffect::Applied))
+    }
+
+    /// The package op that defines a built-in style the document does not have yet.
+    pub(super) fn table_style_op(&self, id: &str) -> Result<Option<Value>, String> {
+        if self.has_table_style(id) {
+            return Ok(None);
+        }
+        let colors = theme_palette(self.session.model.theme.as_ref()).unwrap_or_default();
+        if table_style_gallery::style_xml(id, &colors).is_none() {
+            return Err(format!(
+                "table_style_unknown: \"{id}\" is not a table style of this document or of Word"
+            ));
+        }
+        Ok(Some(
+            json!({ "op": "tableStyle", "id": id, "colors": colors }),
+        ))
     }
 
     fn has_table_style(&self, id: &str) -> bool {

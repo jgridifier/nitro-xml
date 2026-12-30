@@ -69,6 +69,27 @@ impl<'a> PackageEdit<'a> {
         Ok(self.trees.get_mut(name).map(|t| &mut t.root))
     }
 
+    /// The body, styles, headers, notes and other Word parts that take a colour from the theme, and those ops already opened.
+    pub(crate) fn theme_colored_parts(&mut self) -> Vec<String> {
+        let names: Vec<String> = self
+            .package
+            .part_names()
+            .filter(|n| n.starts_with("word/") && n.ends_with(".xml"))
+            .filter(|n| !n.starts_with("word/theme/") && !self.trees.contains_key(*n))
+            .map(str::to_owned)
+            .collect();
+        let mut found: Vec<String> = self.trees.keys().cloned().collect();
+        for name in names {
+            // A part that is no text has no colours to change.
+            if let Ok(Some(text)) = self.package.text(&name) {
+                if text.contains(":themeColor=") || text.contains(":themeFill=") {
+                    found.push(name);
+                }
+            }
+        }
+        found
+    }
+
     /// `word/document.xml`'s root.
     pub(crate) fn document(&mut self) -> Result<&mut Element, String> {
         self.part(DOCUMENT)?

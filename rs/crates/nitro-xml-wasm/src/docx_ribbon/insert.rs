@@ -10,6 +10,7 @@ use nitro_xml_docx::edit::DocxHost;
 use nitro_xml_pptx::edit::picture::{decode_base64, sniff, PictureError};
 use serde_json::{json, Value};
 
+use super::design::watermark_in;
 use super::Item;
 use crate::docx::DocxState;
 use crate::office_edit::{esc, OfficeEffect};
@@ -111,9 +112,16 @@ impl DocxState {
             .and_then(|(r, c)| Some((r.parse().ok()?, c.parse().ok()?)))
             .ok_or("table_size_invalid: a table size is rows x columns")?;
         let width = self.column_width();
+        // Word's Table Grid: the lines, and no space after the text of a cell.
+        let define = self.table_style_op("TableGrid")?;
         self.at_caret("insert table", |host, block, offset| {
             let at = insert_table_at(host, block, offset, rows, cols, width)
                 .map_err(|e| e.to_string())?;
+            host.blocks[at]["style"] = json!("TableGrid");
+            if let Some(table) = host.blocks[at].as_object_mut() {
+                table.remove("borders");
+            }
+            host.package_ops.extend(define.iter().cloned());
             let cell = nitro_xml_docx::edit::host::CellPath {
                 block: at,
                 row: 0,
@@ -373,6 +381,10 @@ fn line_text(story: Option<&Value>) -> Value {
         let mut text = String::new();
         let mut field = String::new();
         for run in runs(b) {
+            // A watermark is in the header but not in its text; changing the text keeps it.
+            if watermark_in(&run).is_some() {
+                continue;
+            }
             more |= run.get("image").is_some();
             let instr = run
                 .get("field")
@@ -672,7 +684,14 @@ mod tests {
             .filter_map(Value::as_u64)
             .sum();
         assert!((8500..=9500).contains(&width), "{width}");
-        assert_eq!(table["borders"]["insideH"]["style"], "single");
+        // Its lines come from Table Grid, which also leaves no space under a cell's text (rows were twice as tall).
+        assert_eq!(table["style"], "TableGrid");
+        let styles = json!(s.session.model.table_styles);
+        let grid = styles["styles"]["TableGrid"].to_string();
+        assert!(
+            grid.contains("insideH") && grid.contains(r#""spacingAfterTwips":0"#),
+            "{grid}"
+        );
         assert!(s.caret_cell().is_some(), "the caret is in the first cell");
         assert!(
             s.dispatch_chrome("insert.table=2x2").is_err(),
@@ -714,6 +733,18 @@ mod tests {
         assert!(!shown(&s).contains("NUMPAGES"));
         assert_eq!(s.header_footer_text()["footer"]["left"], "Draft");
         undo_all(&mut s, NOTES, 4);
+
+        // A watermark stays when the header it sits in gets text or a page number, and is no text of its own.
+        run(&mut s, NOTES, "design.watermark=DRAFT");
+        assert_eq!(
+            s.header_footer_text()["header"],
+            json!({"left": "", "center": "", "right": "", "more": false})
+        );
+        run(&mut s, NOTES, r#"insert.header={"left":"Acme"}"#);
+        run(&mut s, NOTES, "insert.page-number=top:right");
+        let page = shown(&s);
+        assert!(page.contains("DRAFT") && page.contains("Acme"), "{page}");
+        undo_all(&mut s, NOTES, 3);
 
         // A document that has them: they are changed in place, not added a second time.
         let mut s = state(MEMO);

@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use super::flow_paragraph::place_paragraph;
 use super::flow_table::place_table;
-use super::input::{parse_block, LayoutBlock, LayoutSectionSerde};
-use super::keep_rules::{suppresses_spacing, ParagraphSpacingCtx};
+use super::input::{parse_block, LayoutBlock, LayoutSectionSerde, SpacingRule};
+use super::keep_rules::{space_between, suppresses_spacing, ParagraphSpacingCtx};
 use super::measure::TextMeasurer;
 use super::page_cursor::{BalanceHint, CursorState, PageCursor};
 use super::paragraph_layout::{layout_paragraph, ParagraphLayoutResult};
@@ -235,11 +235,27 @@ impl SectionFlow {
         cached
     }
 
+    /// Whether the paragraph is spaced as Word does it, not as the upstream reference.
+    fn word_spacing(&self, index: usize) -> bool {
+        matches!(self.block(index), Some(LayoutBlock::Paragraph(p)) if p.spacing_rule != SpacingRule::Reference)
+    }
+
     fn spacing_before_for(&mut self, index: usize, measurer: &dyn TextMeasurer) -> f64 {
         if !matches!(self.block(index), Some(LayoutBlock::Paragraph(_))) {
             return 0.0;
         }
         let layout = self.paragraph_layout(index, measurer);
+        if self.word_spacing(index) {
+            if index == 0 || self.cursor.at_column_top() {
+                return layout.spacing_before_px;
+            }
+            if let (Some(LayoutBlock::Paragraph(prev)), Some(LayoutBlock::Paragraph(cur))) =
+                (self.block(index - 1), self.block(index))
+            {
+                return space_between(prev, cur);
+            }
+            return layout.spacing_before_px;
+        }
         let previous = index > 0;
         if previous {
             if let (Some(LayoutBlock::Paragraph(prev)), Some(LayoutBlock::Paragraph(cur))) =

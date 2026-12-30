@@ -124,6 +124,11 @@ try {
 	await press('Design', 'design.page-borders', 'design.page-borders=single:1.5');
 	part = await parts();
 	check(part('word/theme/theme1.xml').includes('A5300F'), 'the theme colours did not reach the saved file');
+	const heading = await page.evaluate(() => {
+		const word = [...document.querySelector('nitro-docx').shadowRoot.querySelectorAll('[role=heading] span')].find((e) => e.textContent.trim() === 'shipped');
+		return word && getComputedStyle(word).color;
+	});
+	check(heading === 'rgb(123, 36, 11)', `the headings keep the old theme's color: ${heading}`);
 	check(/<w:pgBorders /.test(part('word/document.xml')), 'the page border did not reach the saved file');
 	check((await shown('.dve-print-watermark')) > 0, 'the watermark is not on the page');
 
@@ -171,6 +176,13 @@ try {
 
 	const all = new Set(Object.values(heights));
 	check(all.size === 1, `the ribbon changes height from tab to tab: ${JSON.stringify(heights)}`);
+
+	// In half a laptop's screen groups fold one at a time: Font and Paragraph stay on the bar, and nothing scrolls sideways.
+	await page.setViewportSize({ width: 900, height: 900 });
+	await page.locator('.ox [role=tab][data-t="Home"]').click();
+	await page.waitForTimeout(500);
+	for (const id of ['home.bold', 'home.bullets']) check(await page.locator(`.ox .rbn [data-testid="ribbon-command-${id}"]`).first().isVisible(), `${id} is not on the bar at 900 px`);
+	check(await page.evaluate(() => { const b = document.querySelector('.ox .rbn'); return b.scrollWidth <= b.clientWidth; }), 'the Home ribbon scrolls sideways at 900 px');
 
 	// The small toolbar of an embedded document: everyday tools sit on the bar at a laptop's width and Bold shows the caret's state.
 	await page.setViewportSize({ width: 1200, height: 900 });

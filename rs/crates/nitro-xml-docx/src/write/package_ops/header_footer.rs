@@ -18,6 +18,7 @@ use serde_json::Value;
 use nitro_xml_opc::xml::{ns, parse_xml_str, Attr, Element, Node};
 
 use super::super::element::{first_w_mut, make_w, set_w_attr};
+use super::design::{put_watermark, take_watermarks};
 use super::section::{body_mut, child, for_each_section};
 use super::PackageEdit;
 use crate::write::package_ops::package::DOCUMENT;
@@ -50,6 +51,9 @@ pub(super) fn apply(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), Str
     let root = package
         .part(&part)?
         .ok_or_else(|| format!("{part} missing"))?;
+    // A watermark lives in the header but is no part of its text: it stays, whatever the text becomes.
+    let mut watermarks = Vec::new();
+    take_watermarks(root, &mut watermarks);
     if let Some((align, text)) = number {
         remove_page_numbers(root);
         if !text.is_empty() {
@@ -82,6 +86,9 @@ pub(super) fn apply(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), Str
     }
     if !root.children.iter().any(|n| matches!(n, Node::Element(_))) {
         root.children.push(Node::Element(make_w("p")));
+    }
+    for run in watermarks {
+        put_watermark(root, run);
     }
     Ok(())
 }

@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- Word: a References tab. Table of Contents lists the headings with dots and page numbers, and Update Table reads them again; footnotes and endnotes are typed in a dialog, which also changes the one at the cursor; captions number themselves. All are real Word fields.
+- Word: a Design tab: themes, theme colors and fonts, watermarks, page color and page borders. Page color and page borders that came with a file now show too.
+- Word: Accept and Reject are one split button each, like PowerPoint's.
 - Word: pictures can be picked, resized with handles, dragged and deleted, with a Picture Format tab: change picture, alt text, text wrapping, alignment and size. Works on pictures that came with the file.
 - Word: a Table Design tab, and a Table Layout tab with the rest of Word's commands. Design has the style options, a gallery of 40 table styles in the document's colors, cell shading and borders. Layout merges and splits cells, splits the table, sets row heights and column widths, distributes and autofits them, aligns text nine ways, sets cell margins and the table's position, sorts, repeats header rows and turns a table into text. All of it works on the selected cells.
 - Word: rows and columns can be added and deleted in tables with merged cells. The merged cell grows or shrinks; it used to be refused.

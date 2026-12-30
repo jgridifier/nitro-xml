@@ -105,10 +105,10 @@ pub use editor::DocxEditor;
 pub use layout::review_markup;
 pub use layout::{
     apply_uax9_result, create_fake_measurer, layout_document, layout_document_model,
-    layout_document_model_cached, layout_until_measured, measure_font_css, relayout_incremental,
-    relayout_incremental_model, reorder_line_fragments_uax9, CachedLayout, CachedMeasurer,
-    DirtyHint, LayoutResult, LayoutSession, MeasureCache, MeasureKey, MeasureSample, PendingKind,
-    PendingMeasure, TickStatus,
+    layout_document_model_cached, layout_until_measured, measure_font_css, page_numbers,
+    relayout_incremental, relayout_incremental_model, reorder_line_fragments_uax9, CachedLayout,
+    CachedMeasurer, DirtyHint, LayoutResult, LayoutSession, MeasureCache, MeasureKey,
+    MeasureSample, PendingKind, PendingMeasure, TickStatus,
 };
 pub use render::{
     line_numbering_from_section, page_borders_from_section, paint_print_layout,

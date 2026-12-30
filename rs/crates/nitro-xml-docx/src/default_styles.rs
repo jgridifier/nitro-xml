@@ -20,20 +20,25 @@ fn toc(level: u32) -> String {
     )
 }
 
-fn note_styles(id: &str, name: &str) -> String {
+pub(crate) fn note_styles(id: &str, name: &str) -> String {
     format!(
         r#"<w:style w:type="paragraph" w:styleId="{id}Text"><w:name w:val="{name} text"/><w:basedOn w:val="Normal"/><w:link w:val="{id}TextChar"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style><w:style w:type="character" w:styleId="{id}TextChar"><w:name w:val="{name} Text Char"/><w:basedOn w:val="DefaultParagraphFont"/><w:link w:val="{id}Text"/><w:uiPriority w:val="99"/><w:semiHidden/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style><w:style w:type="character" w:styleId="{id}Reference"><w:name w:val="{name} reference"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>"#
     )
 }
 
 /// Paragraph style element for the gallery ids the editor can apply.
-/// `None` when `style_id` is not one of Title / Heading1 / Heading2 / Heading3.
+/// `None` for any other id.
 pub fn builtin_paragraph_style_xml(style_id: &str) -> Option<String> {
     Some(match style_id {
         "Title" => r#"<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="10"/><w:qFormat/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:contextualSpacing/></w:pPr><w:rPr><w:rFonts w:ascii="Calibri Light" w:hAnsi="Calibri Light" w:eastAsia="Calibri Light" w:cs="Times New Roman"/><w:spacing w:val="-10"/><w:kern w:val="28"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr></w:style>"#.to_owned(),
         "Heading1" => heading("Heading1", "heading 1", 0, 240, 32, "2F5496"),
         "Heading2" => heading("Heading2", "heading 2", 1, 40, 26, "2F5496"),
         "Heading3" => heading("Heading3", "heading 3", 2, 40, 24, "1F3763"),
+        "TOC1" => toc(1),
+        "TOC2" => toc(2),
+        "TOC3" => toc(3),
+        "TOCHeading" => r#"<w:style w:type="paragraph" w:styleId="TOCHeading"><w:name w:val="TOC Heading"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="39"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="0"/></w:pPr><w:rPr><w:rFonts w:ascii="Calibri Light" w:hAnsi="Calibri Light" w:eastAsia="Calibri Light" w:cs="Times New Roman"/><w:color w:val="2F5496"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>"#.to_owned(),
+        "Caption" => r#"<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="35"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:spacing w:after="200" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="44546A"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>"#.to_owned(),
         _ => return None,
     })
 }

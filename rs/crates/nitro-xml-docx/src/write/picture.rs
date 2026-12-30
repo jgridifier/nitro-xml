@@ -361,7 +361,7 @@ fn drawing_tree(
     drawing
 }
 
-fn el(uri: &str, local: &str) -> Element {
+pub(super) fn el(uri: &str, local: &str) -> Element {
     Element {
         ns: Some(uri.into()),
         local: local.to_owned(),

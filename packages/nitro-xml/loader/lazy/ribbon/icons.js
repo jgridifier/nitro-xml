@@ -2,6 +2,12 @@
 // Canonical 24x24 stroke icons (drawn for this project; no Microsoft assets). Inner markup only.
 // Elements with class="a" take the app accent colour; everything else is currentColor.
 export const ICONS = {
+  themes: '<path d="M4 5h12v12H4z"/><path class="a" d="M8 9h12v11H8zM11 16l3-4 3 4z"/>',
+  watermark: '<path d="M6 3h12v18H6z"/><path class="a" d="M8.5 16.5l7-9M8.5 11l3-4M12.5 17l3-4"/>',
+  toc: '<path d="M4 6h9M4 10h9M7 14h6M7 18h6"/><path class="a" d="M16 6h4M16 10h4M16 14h4M16 18h4" stroke-dasharray="1.5 1.5"/>',
+  footnote: '<path d="M5 4h14v16H5zM8 8h6M8 11h4"/><path class="a" d="M8 15h8M8 17.5h5M15 7l1.5-1v3"/>',
+  endnote: '<path d="M4 3h11v14H4z"/><path d="M7 7h5M7 10h3"/><path class="a" d="M9 9h11v12H9zM12 14h5M12 17h3"/>',
+  caption: '<path d="M4 4h16v10H4zM7 12l3-4 3 3 2-2 3 3"/><path class="a" d="M4 18h3M9 18h11"/>',
   notes: '<path d="M5 4h14v16H5z"/><path class="a" d="M8 9h8M8 13h8M8 17h5"/>',
   fillColor: '<path d="M6 11l6-6 6 6-6 6z"/><path class="a" d="M4 20h16"/>',
   fontColor: '<path d="M8 16l4-10 4 10M9.5 12h5"/><path class="a" d="M5 20h14"/>',

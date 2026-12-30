@@ -9,7 +9,9 @@
 //!
 //! An op is `{"op": <kind>, ...}`; [`apply_all`] sends each to its kind's module.
 
+mod design;
 mod header_footer;
+pub mod notes;
 mod package;
 pub(crate) mod section;
 mod styles;
@@ -38,6 +40,10 @@ fn apply(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), String> {
         "sectionBreak" => header_footer::section_break(package, op),
         "tableStyle" => styles::table_style(package, op),
         "headerFooter" => header_footer::apply(package, op),
+        "note" => notes::apply(package, op),
+        "theme" => design::theme(package, op),
+        "watermark" => design::watermark(package, op),
+        "pageColor" => design::page_color(package, op),
         other => Err(format!("unknown package op {other:?}")),
     }
 }

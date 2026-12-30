@@ -14,7 +14,7 @@ const engine = readFileSync(enginePath, "utf8") + readFileSync(wasmPath, "utf8")
 /** What the Word strip offers: the ids listed in each ribbon tab's module. */
 const wordStrip = new Set([
   "file.save", "edit.undo", "edit.redo",
-  ...["mod", "home", "insert", "layout", "table", "picture"].flatMap((name) => {
+  ...["mod", "home", "insert", "layout", "table", "picture", "references", "design"].flatMap((name) => {
     const src = readFileSync(new URL(`../../../../rs/crates/nitro-xml-wasm/src/docx_ribbon/${name}.rs`, import.meta.url), "utf8");
     return [...src.matchAll(/^    \("([a-z0-9.-]+)", "/gm)].map((m) => m[1]);
   }),
@@ -347,6 +347,8 @@ describe("Office ribbon manifests", () => {
       "tablelayout.sort=asc", "tablelayout.repeat-header", "tablelayout.to-text", "tabledesign.header-row",
       "tabledesign.banded-rows", "tabledesign.style=GridTable4-Accent1", "tabledesign.shading", "tabledesign.borders=all",
       "picture.change", "picture.wrap=square", "picture.position=center", "picture.delete", "format.alt-text", "format.height",
+      "references.toc", "references.toc=update", "references.toc=remove", "references.footnote", "references.endnote", "references.caption",
+      "design.watermark=DRAFT", "design.watermark=none", "design.page-color", "design.page-borders=single:0.5", "design.page-borders=none",
     ]) assert.ok(offered.includes(id), `Word lost ${id}`);
     // Catches: a Word-only command offered in PowerPoint, or a slide command in Word.
     const slide = choices(tabsFor("pptx", "Slide", true));
@@ -354,6 +356,12 @@ describe("Office ribbon manifests", () => {
       "home.first-line", "home.hidden", "home.expand-spacing", "home.scale-up", "layout.margins=narrow"]) assert.ok(!slide.includes(id), id);
     for (const id of ["insert.slide", "insert.text-box", "home.group", "home.ungroup", "home.shape-dash"]) assert.ok(!bound.includes(id), id);
     for (const id of ["home.shape-dash", "home.caps", "home.small-caps", "home.double-strike"]) assert.ok(ids(tabsFor("pptx", "Slide", true)).includes(id), id);
+  });
+
+  it("Word's tabs stand in Word's order", () => {
+    // Catches: a new tab added at the end, where nobody who knows Word looks for it.
+    const tabs = Object.keys(tabsFor("docx", "Page", true)).filter((t) => !/Format|Table/.test(t));
+    assert.deepEqual(tabs, ["Home", "Insert", "Design", "Layout", "References", "Review", "View"]);
   });
 
   it("Word's Table Styles gallery lists exactly the styles the engine can write and draw", () => {

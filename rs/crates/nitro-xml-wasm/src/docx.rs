@@ -55,6 +55,8 @@ pub struct DocxState {
     pub(crate) key_anchor: Option<Value>,
     /// The picture picked with the pointer (Picture Format acts on it).
     pub(crate) picked: Option<crate::docx_ribbon::Picked>,
+    /// A table of contents was just written: its page numbers are corrected once the pages are laid out.
+    pub(crate) toc_pending: bool,
     /// What the painted view was last built from, so the next refresh can rebuild only what an edit
     /// changed (see `docx_refresh`). `None` until a full refresh has set it.
     pub(crate) view_sync: Option<crate::docx_refresh::ViewSync>,
@@ -108,6 +110,7 @@ impl DocxState {
             typing: None,
             key_anchor: None,
             picked: None,
+            toc_pending: false,
             text_clip: String::new(),
             review_author: String::new(),
             painted: None,
@@ -167,7 +170,7 @@ impl DocxState {
                 "theme": m.theme, "sections": m.sections, "footnotes": m.footnotes,
                 "endnotes": m.endnotes, "footnoteNumFmt": m.footnote_num_fmt,
                 "endnoteNumFmt": m.endnote_num_fmt, "evenOdd": m.even_and_odd_headers,
-                "autoHyphenation": m.auto_hyphenation, "comments": m.comments,
+                "autoHyphenation": m.auto_hyphenation, "pageBackground": m.page_background, "comments": m.comments,
                 "trackChanges": m.track_changes, "trackFormatting": m.track_formatting,
                 "trackMoves": m.track_moves, "media": m.media_part_names,
             },
@@ -1036,6 +1039,13 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
     } else {
         false
     };
+
+    // A view that has to change again is painted by the pass that lays it out.
+    if handle.docx.as_mut().is_some_and(|d| d.settle_toc()) && handle.refresh_office_view().is_err()
+    {
+        // The table is in the document; the view keeps the numbers it had until the next edit.
+        handle.shell.dirty_ui = true;
+    }
 
     let paint_ready = handle
         .docx

@@ -90,13 +90,16 @@ fn deleted_pictures(base: &[Value], runs: &[Value]) -> Vec<usize> {
     let mut next = 0;
     (0..base.len())
         .filter(|&j| {
-            base[j]
+            // A shape or a chart has no picture file and is not one Delete takes away.
+            let part = base[j]
                 .get("image")
-                .is_some_and(|i| i.get("partName").is_some())
+                .and_then(|i| i.get("partName")?.as_str());
+            part.is_some_and(|p| !p.is_empty())
         })
         .filter(|&j| {
-            let found =
-                (next..runs.len()).find(|&i| super::picture::is_edit_of(&base[j], &runs[i]));
+            let found = (next..runs.len()).find(|&i| {
+                same_atom(&base[j], &runs[i]) || super::picture::is_edit_of(&base[j], &runs[i])
+            });
             if let Some(i) = found {
                 next = i + 1;
             }
@@ -385,6 +388,9 @@ fn write_paragraph_content(
         sync_p_style(&mut out, paragraph);
     }
 
+    if base.is_none_or(|b| b.get("tabStops") != paragraph.get("tabStops")) {
+        sync_tabs(&mut out, paragraph);
+    }
     sync_num_pr(&mut out, paragraph);
     if paragraph.get("markRevision").filter(|m| !m.is_null())
         != base
@@ -706,6 +712,36 @@ fn sync_p_style(out: &mut Element, paragraph: &Value) {
     let mut el = make_w("pStyle");
     set_w_attr(&mut el, "val", style);
     p_pr.children.insert(0, Node::Element(el));
+}
+
+/// `w:tabs` follows the block's `tabStops`.
+fn sync_tabs(out: &mut Element, paragraph: &Value) {
+    let stops = paragraph.get("tabStops").and_then(Value::as_array);
+    if stops.is_none_or(Vec::is_empty) && first_w_mut(out, "pPr").is_none() {
+        return;
+    }
+    if first_w_mut(out, "pPr").is_none() {
+        out.children.insert(0, Node::Element(make_w("pPr")));
+    }
+    let Some(p_pr) = first_w_mut(out, "pPr") else {
+        return;
+    };
+    remove_w_children(p_pr, "tabs");
+    let mut tabs = make_w("tabs");
+    for stop in stops.into_iter().flatten() {
+        let mut tab = make_w("tab");
+        for (key, attr) in [("align", "val"), ("leader", "leader")] {
+            if let Some(v) = stop.get(key).and_then(Value::as_str) {
+                set_w_attr(&mut tab, attr, v);
+            }
+        }
+        let at = stop.get("posTwips").and_then(Value::as_i64).unwrap_or(0);
+        set_w_attr(&mut tab, "pos", &at.to_string());
+        tabs.children.push(Node::Element(tab));
+    }
+    if !tabs.children.is_empty() {
+        p_pr.children.push(Node::Element(tabs));
+    }
 }
 
 /// `w:numPr` follows the block's `numbering` field. Absent numbering drops a stale `numPr`.

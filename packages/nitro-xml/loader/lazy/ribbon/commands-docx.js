@@ -11,12 +11,15 @@ import {
   FONT_SIZES,
   LINE_SPACINGS,
   NUMBER_GALLERY,
+  THEMES_MENU,
+  THEME_COLORS_MENU,
+  THEME_FONTS_MENU,
   colorSplit,
   fontBox,
   formatPainter,
   it,
   menu,
-  splitMenu,
+  splitBig,
 } from "./commands.js";
 
 /** A menu entry the Layout tab's menus tick when the caret's section has that value (`data-wsect`). */
@@ -229,6 +232,81 @@ const insert = (symbols) => [
   symbols,
 ];
 
+// ---- Design ----
+
+/** Word's built-in watermarks, diagonal as it draws them first. */
+const WATERMARKS = ["CONFIDENTIAL", "DO NOT COPY", "DRAFT", "SAMPLE", "ASAP", "URGENT"];
+const PAGE_BORDERS = [
+  ["single:0.5", "borderOutside", "Box, \u00bd pt"],
+  ["single:1.5", "borderOutside", "Box, 1\u00bd pt"],
+  ["single:3", "borderThick", "Box, 3 pt"],
+  ["double:0.75", "borderDouble", "Double Line"],
+  ["dashed:1", "borderDash", "Dashed"],
+  ["dotted:1", "borderDot", "Dotted"],
+  ["none", "borderNone", "None"],
+];
+
+const design = () => [
+  { g: "Themes", big: [{ ...menu("themes", "Themes", THEMES_MENU, "Themes: change the colors and fonts of the whole document together"), c: "design.theme", tid: "design.theme" }] },
+  {
+    g: "Document Formatting",
+    big: [
+      { ...menu("fontColor", "Colors", THEME_COLORS_MENU, "Colors: change the document's theme colors"), c: "design.colors", tid: "design.colors" },
+      { ...menu("font", "Fonts", THEME_FONTS_MENU, "Fonts: change the theme's heading and body fonts"), c: "design.fonts", tid: "design.fonts" },
+    ],
+  },
+  {
+    g: "Page Background",
+    big: [
+      {
+        ...menu("watermark", "Watermark", [
+          ...WATERMARKS.map((w) => it(`design.watermark=${w}`, "watermark", w, `Watermark: ${w} behind the text of every page`, { chk: "wmark", v: w })),
+          { ...it("design.watermark", "watermark", "Custom Watermark…", "Custom Watermark: your own words, color and direction"), dlg: "word:watermark", tid: "custom-watermark" },
+          it("design.watermark=none", "clear", "Remove Watermark", "Take the watermark away", { chk: "wmark", v: "none" }),
+        ], "Watermark: faint words behind the text of every page"),
+        c: "design.watermark",
+        tid: "design.watermark",
+      },
+      {
+        ...menu("borderOutside", "Page Borders", PAGE_BORDERS.map(([v, i, l]) => it(`design.page-borders=${v}`, i, l, `Page border: ${l}`, { chk: "wpgb", v })), "Page Borders: a line around every page"),
+        c: "design.page-borders",
+        tid: "design.page-borders",
+      },
+    ],
+    rows: [colorSplit("design.page-color", "fill", "Page Color", "page", { lbl: 1 })],
+  },
+];
+
+// ---- References ----
+
+const references = () => [
+  {
+    g: "Table of Contents",
+    big: [
+      {
+        ...menu("toc", "Table of Contents", [
+          it("references.toc", "toc", "Insert Table of Contents", "Table of Contents: the headings of the document and the pages they are on", { tid: "toc-insert" }),
+          it("references.toc=remove", "clear", "Remove Table of Contents", "Take the table of contents away"),
+        ], "Table of Contents: list the headings and their pages at the cursor"),
+        c: "references.toc",
+        tid: "references.toc",
+      },
+      it("references.toc=update", "refresh", "Update Table", "Update Table: read the headings and page numbers again"),
+    ],
+  },
+  {
+    g: "Footnotes",
+    big: [
+      it("references.footnote", "footnote", "Insert Footnote", "Footnote: a note at the foot of this page. At a footnote's number, change its text", { dlg: "word:footnote" }),
+      it("references.endnote", "endnote", "Insert Endnote", "Endnote: a note at the end of the document. At an endnote's number, change its text", { dlg: "word:endnote" }),
+    ],
+  },
+  {
+    g: "Captions",
+    big: [it("references.caption", "caption", "Insert Caption", "Caption: a numbered line under a picture or over a table", { dlg: "word:caption" })],
+  },
+];
+
 // ---- Layout ----
 
 const layout = () => [
@@ -340,12 +418,12 @@ const review = () => [
       { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
       { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
       it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
-      splitMenu("accept", "Accept", [
+      splitBig("accept", "Accept", [
         it("review.accept", "accept", "Accept This Change", "Accept the change at the cursor, or the next one"),
         it("review.accept-all", "acceptAll", "Accept All Changes", "Accept every change in the document"),
       ]),
       it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
-      splitMenu("reject", "Reject", [
+      splitBig("reject", "Reject", [
         it("review.reject", "reject", "Reject This Change", "Reject the change at the cursor, or the next one"),
         it("review.reject-all", "rejectAll", "Reject All Changes", "Reject every change in the document"),
       ]),
@@ -569,5 +647,5 @@ const pictureFormat = () => [
 ];
 
 /** The tabs before View, and the contextual ones after it. */
-export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Layout: layout(), Review: review() });
+export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Design: design(), Layout: layout(), References: references(), Review: review() });
 export const docxContextTabs = () => ({ "Table Design": tableDesign(), "Table Layout": tableLayout(), "Picture Format": pictureFormat() });

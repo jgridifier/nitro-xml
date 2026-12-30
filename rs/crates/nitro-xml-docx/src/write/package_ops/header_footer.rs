@@ -266,6 +266,32 @@ fn shown_part(
     }))
 }
 
+/// Every header part the document's pages show; with `make`, one for the first section when there is none.
+pub(super) fn shown_headers(
+    package: &mut PackageEdit<'_>,
+    make: bool,
+) -> Result<Vec<String>, String> {
+    let parts = |package: &mut PackageEdit<'_>| -> Result<Vec<String>, String> {
+        let mut found: Vec<String> = package
+            .relationships(DOCUMENT)?
+            .values()
+            .filter(|r| r.type_ == REL_HEADER)
+            .map(|r| match r.target.strip_prefix('/') {
+                Some(absolute) => absolute.to_owned(),
+                None => format!("word/{}", r.target),
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found.retain(|part| package.has(part));
+        Ok(found)
+    };
+    if make && shown_part(package, true, None)?.is_none() {
+        add_part(package, true)?;
+    }
+    parts(package)
+}
+
 /// A new, empty header or footer on the first section, which every later one without its own shows too.
 fn add_part(package: &mut PackageEdit<'_>, header: bool) -> Result<String, String> {
     let (stem, local, type_, ct, root) = if header {

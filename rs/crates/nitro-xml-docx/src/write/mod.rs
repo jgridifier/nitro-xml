@@ -221,9 +221,19 @@ pub fn save_docx_with_options(
     package_ops::apply_all(host, saved)
 }
 
-const GALLERY_STYLES: &[&str] = &["Title", "Heading1", "Heading2", "Heading3"];
+const GALLERY_STYLES: &[&str] = &[
+    "Title",
+    "Heading1",
+    "Heading2",
+    "Heading3",
+    "TOCHeading",
+    "TOC1",
+    "TOC2",
+    "TOC3",
+    "Caption",
+];
 
-/// Append Title / Heading definitions the package does not already contain.
+/// Append the definitions of [`GALLERY_STYLES`] in use the package does not already contain.
 fn ensure_gallery_styles(
     writer: &mut PackageWriter<'_>,
     original: &[u8],

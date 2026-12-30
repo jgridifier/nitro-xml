@@ -401,6 +401,7 @@ mod tests {
             endnote_num_fmt: None,
             even_and_odd_headers: host.even_and_odd_headers,
             auto_hyphenation: false,
+            page_background: None,
             comments: None,
             track_changes: None,
             track_formatting: None,

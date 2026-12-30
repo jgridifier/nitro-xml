@@ -17,6 +17,7 @@ pub mod insert;
 pub mod numbering;
 pub mod paste;
 pub mod range_format;
+pub mod references;
 pub mod restore_format;
 pub mod revisions;
 pub mod section;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Word's small ribbon dialogs: Link, Header, Footer, Custom Margins, More Paper Sizes and Page Number. Each is a list of
+// Word's small ribbon dialogs: Link, Header, Footer, Custom Margins, More Paper Sizes, Watermark, Footnote,
+// Endnote and Caption. Each is a list of
 // fields and a function that turns their values into one command id; the engine checks the values and its refusal is shown
 // in the dialog, which stays open.
 
@@ -40,7 +41,40 @@ const headerFooter = (part, title) => (ch) => {
   };
 };
 
+const note = (kind, name) => (ch) => {
+  const now = state(ch, "wnote");
+  const here = now.kind === kind;
+  return {
+    title: here ? `Edit ${name}` : `Insert ${name}`,
+    fields: [{ k: "text", l: `${name} text`, v: here ? now.text : "", type: "textarea", required: true }],
+    build: (v) => `references.${kind}=${v.text.trim()}`,
+  };
+};
+
 const DIALOGS = {
+  footnote: note("footnote", "Footnote"),
+  endnote: note("endnote", "Endnote"),
+  caption: () => ({
+    title: "Caption",
+    fields: [
+      { k: "label", l: "Label", v: "Figure", options: [["Figure", "Figure"], ["Table", "Table"], ["Equation", "Equation"]] },
+      { k: "text", l: "Text after the number", v: "" },
+    ],
+    build: (v) => "references.caption=" + JSON.stringify(v),
+  }),
+  watermark: (ch) => {
+    const now = ch?.querySelector("[data-wmark]")?.dataset.wmark;
+    return {
+      title: "Custom Watermark",
+      fields: [
+        { k: "text", l: "Text", v: now && now !== "none" ? now : "", required: true },
+        { k: "color", l: "Color", v: "silver", options: [["silver", "Silver"], ["gray", "Gray"], ["red", "Red"], ["blue", "Blue"], ["black", "Black"]] },
+        { k: "diagonal", l: "Diagonal", v: true, type: "checkbox" },
+        { k: "faint", l: "Semitransparent", v: true, type: "checkbox" },
+      ],
+      build: (v) => "design.watermark=" + JSON.stringify(v),
+    };
+  },
   link: (ch, el) => {
     const now = state(ch, "wlink");
     const picked = el._nxSel && el._nxSel.text;
@@ -97,10 +131,16 @@ export function openWordDialog(kind, root, apply, opener, ch, host) {
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", d.title);
   el.dataset.testid = `word-${kind}-dialog`;
+  /** What every kind of field carries. */
+  const named = (f) => `data-k="${f.k}" data-testid="word-${kind}-${f.k}"`;
   const field = (f) =>
-    f.type === "checkbox"
-      ? `<label class="cfd-chk"><input type="checkbox" data-k="${f.k}" data-testid="word-${kind}-${f.k}"${f.v ? " checked" : ""}> ${f.l}</label>`
-      : `<label>${f.l}<input type="${f.type || "text"}"${f.step ? ` step="${f.step}" min="${f.min}"` : ""} data-k="${f.k}" data-testid="word-${kind}-${f.k}" autocomplete="off" value="${esc(f.v ?? "")}"></label>`;
+    f.options
+      ? `<label>${f.l}<select ${named(f)}>${f.options.map(([v, l]) => `<option value="${v}"${v === f.v ? " selected" : ""}>${l}</option>`).join("")}</select></label>`
+      : f.type === "textarea"
+      ? `<label>${f.l}<textarea rows="3" ${named(f)}>${esc(f.v ?? "")}</textarea></label>`
+      : f.type === "checkbox"
+      ? `<label class="cfd-chk"><input type="checkbox" ${named(f)}${f.v ? " checked" : ""}> ${f.l}</label>`
+      : `<label>${f.l}<input type="${f.type || "text"}"${f.step ? ` step="${f.step}" min="${f.min}"` : ""} ${named(f)} autocomplete="off" value="${esc(f.v ?? "")}"></label>`;
   el.innerHTML = `<div class="cfd-b">
   <h2>${d.title}</h2>
   ${d.note ? `<p class="cfd-h">${d.note}</p>` : ""}

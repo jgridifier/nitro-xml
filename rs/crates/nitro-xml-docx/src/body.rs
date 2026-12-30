@@ -59,6 +59,8 @@ pub struct DocumentModel {
     pub endnote_num_fmt: Option<String>,
     pub even_and_odd_headers: bool,
     pub auto_hyphenation: bool,
+    /// The colour Word paints the pages in (Design > Page Color), as `#RRGGBB`.
+    pub page_background: Option<String>,
     pub comments: Option<Vec<Value>>,
     pub track_changes: Option<bool>,
     pub track_formatting: Option<bool>,
@@ -87,6 +89,7 @@ impl DocumentModel {
             && self.endnote_num_fmt == other.endnote_num_fmt
             && self.even_and_odd_headers == other.even_and_odd_headers
             && self.auto_hyphenation == other.auto_hyphenation
+            && self.page_background == other.page_background
             && self.comments == other.comments
             && self.track_changes == other.track_changes
             && self.track_formatting == other.track_formatting
@@ -447,6 +450,9 @@ pub fn read_package_with_opts(
         let scan = WordScan::of(&document.root);
         (warnings_from(&scan), scan.has("numPr"))
     };
+    let page_background = get_w(first_w(Some(&document.root), "background"), "color")
+        .filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|c| format!("#{}", c.to_ascii_uppercase()));
     let body = first_body_mut(&mut document.root).ok_or_else(|| OpcError::MissingPart {
         name: "w:body".into(),
     })?;
@@ -675,6 +681,7 @@ pub fn read_package_with_opts(
         endnote_num_fmt: parts.endnote_num_fmt,
         even_and_odd_headers: parts.even_and_odd_headers,
         auto_hyphenation: parts.auto_hyphenation,
+        page_background: page_background.filter(|_| parts.display_background),
         comments,
         track_changes,
         track_formatting,
@@ -1055,6 +1062,7 @@ struct DocumentPartsResult {
     endnote_num_fmt: Option<String>,
     even_and_odd_headers: bool,
     auto_hyphenation: bool,
+    display_background: bool,
     warnings: Vec<String>,
 }
 
@@ -1149,6 +1157,7 @@ fn parse_document_parts(
         endnote_num_fmt: settings.endnote_num_fmt,
         even_and_odd_headers: settings.even_and_odd_headers,
         auto_hyphenation: settings.auto_hyphenation,
+        display_background: settings.display_background,
         warnings,
     })
 }
@@ -1156,6 +1165,7 @@ fn parse_document_parts(
 struct DocSettings {
     even_and_odd_headers: bool,
     auto_hyphenation: bool,
+    display_background: bool,
     footnote_num_fmt: Option<String>,
     endnote_num_fmt: Option<String>,
 }
@@ -1165,6 +1175,7 @@ fn parse_doc_settings(xml: Option<&str>) -> DocSettings {
         return DocSettings {
             even_and_odd_headers: false,
             auto_hyphenation: false,
+            display_background: false,
             footnote_num_fmt: None,
             endnote_num_fmt: None,
         };
@@ -1175,6 +1186,8 @@ fn parse_doc_settings(xml: Option<&str>) -> DocSettings {
         even_and_odd_headers: on_off_element(first_w(Some(root), "evenAndOddHeaders"))
             == Some(true),
         auto_hyphenation: on_off_element(first_w(Some(root), "autoHyphenation")) == Some(true),
+        display_background: on_off_element(first_w(Some(root), "displayBackgroundShape"))
+            == Some(true),
         footnote_num_fmt: get_w(first_w(first_w(Some(root), "footnotePr"), "numFmt"), "val"),
         endnote_num_fmt: get_w(first_w(first_w(Some(root), "endnotePr"), "numFmt"), "val"),
     }

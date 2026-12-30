@@ -9,7 +9,7 @@ const pptxRibbon = readFileSync(
   fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/pptx_edit.rs", import.meta.url)),
   "utf8",
 );
-const docxRibbon = ["mod", "home", "insert", "layout", "table", "picture"]
+const docxRibbon = ["mod", "home", "insert", "layout", "table", "picture", "references", "design"]
   .map((name) => readFileSync(fileURLToPath(new URL(`../../../../rs/crates/nitro-xml-wasm/src/docx_ribbon/${name}.rs`, import.meta.url)), "utf8"))
   .concat(readFileSync(fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/docx_edit.rs", import.meta.url)), "utf8"))
   .join("\n");

@@ -120,6 +120,9 @@ fn parse_one_section(section: &Element, ends_at_block_id: &str) -> RawSection {
     ) {
         props.insert("verticalAlign".into(), json!(v_align.unwrap()));
     }
+    if let Some(borders) = parse_page_borders(first_w(Some(section), "pgBorders")) {
+        props.insert("pageBorders".into(), borders);
+    }
     if pg_num.is_some() {
         let start = parse_unsigned_integer(get_w(pg_num, "start").as_deref());
         let format = get_w(pg_num, "fmt");
@@ -139,6 +142,41 @@ fn parse_one_section(section: &Element, ends_at_block_id: &str) -> RawSection {
         header_refs: parse_header_footer_refs(section, "headerReference"),
         footer_refs: parse_header_footer_refs(section, "footerReference"),
     }
+}
+
+/// `w:pgBorders`: the lines around the page (a picture border, `w:art`, counts as a plain line of its width).
+fn parse_page_borders(borders: Option<&Element>) -> Option<Value> {
+    borders?;
+    let mut out = serde_json::Map::new();
+    for (attr, key) in [
+        ("display", "display"),
+        ("offsetFrom", "offsetFrom"),
+        ("zOrder", "zOrder"),
+    ] {
+        if let Some(v) = get_w(borders, attr) {
+            out.insert(key.into(), json!(v));
+        }
+    }
+    let mut any = false;
+    for side in ["top", "left", "bottom", "right"] {
+        let el = first_w(borders, side);
+        let Some(style) = get_w(el, "val").filter(|v| v != "nil" && v != "none") else {
+            continue;
+        };
+        any = true;
+        let number = |name: &str| parse_unsigned_integer(get_w(el, name).as_deref());
+        let color = get_w(el, "color").filter(|c| c != "auto");
+        out.insert(
+            side.into(),
+            json!({
+                "style": style,
+                "sizeEighthPoints": number("sz"),
+                "color": color.map(|c| format!("#{c}")),
+                "spacePoints": number("space"),
+            }),
+        );
+    }
+    any.then_some(Value::Object(out))
 }
 
 fn parse_columns(section: &Element) -> Value {

@@ -1130,7 +1130,7 @@ fn free_id(host: &DocxHost, table: &Value, seed: &str) -> String {
 }
 
 /// `count` blocks went in at `at`.
-fn shift_touched(host: &mut DocxHost, at: usize, count: usize) {
+pub(super) fn shift_touched(host: &mut DocxHost, at: usize, count: usize) {
     let mut touched: std::collections::BTreeSet<usize> = host
         .touched
         .iter()

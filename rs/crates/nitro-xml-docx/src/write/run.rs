@@ -33,6 +33,11 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
         }
     }
 
+    if let Some(field) = created_part(run) {
+        node.children.push(Node::Element(field));
+        return node;
+    }
+
     let text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
     if run.get("break").is_some() {
         let mut br = make_w("br");
@@ -71,6 +76,33 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
         node.children.push(Node::Element(make_w("t")));
     }
     node
+}
+
+/// What a run made in this session (`created`) holds instead of text: a field character, a field's code or a note reference.
+/// One that came with the file is copied back instead.
+fn created_part(run: &Value) -> Option<Element> {
+    if run.get("created").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(kind) = run.get("fieldChar").and_then(Value::as_str) {
+        let mut char = make_w("fldChar");
+        set_w_attr(&mut char, "fldCharType", kind);
+        return Some(char);
+    }
+    if let Some(code) = run.get("fieldCode").and_then(Value::as_str) {
+        let mut instr = make_w("instrText");
+        instr.attrs.push(Attr {
+            ns: Some(ns::XML.into()),
+            local: "space".to_owned(),
+            value: "preserve".to_owned(),
+        });
+        instr.children.push(Node::Text(encode_escapes(code)));
+        return Some(instr);
+    }
+    let note = run.get("noteReference")?;
+    let mut reference = make_w(&format!("{}Reference", note.get("kind")?.as_str()?));
+    set_w_attr(&mut reference, "id", note.get("id")?.as_str()?);
+    Some(reference)
 }
 
 fn preserved_drawing(old: Option<&Element>) -> Option<Element> {

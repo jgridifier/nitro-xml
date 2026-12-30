@@ -565,6 +565,17 @@ impl DocxHost {
         self.cell_path(index).map(|p| p.block)
     }
 
+    /// Change the document as part of the step that came before (page numbers known only once the pages are laid out): no undo
+    /// step of its own.
+    pub fn amend<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Result<R, EditError> {
+        self.local_edit = None;
+        let result = f(self);
+        self.settle();
+        // The next step's snapshot starts from this state.
+        self.capture(&[])?;
+        Ok(result)
+    }
+
     /// Say which top-level block the next step may change (`None` clears it), so its undo snapshot
     /// reads only that block. Only for steps that change nothing else.
     pub fn hint_local_edit(&mut self, block: Option<usize>) {

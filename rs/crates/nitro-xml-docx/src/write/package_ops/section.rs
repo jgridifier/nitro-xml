@@ -5,7 +5,8 @@
 //! section. Each other key is one property; a missing key leaves that property alone:
 //! `margins` `{top,right,bottom,left}` (twips), `size` `{w,h}` (twips, the paper upright), `orient`
 //! `"portrait"|"landscape"`, `columns` `{count,space?,separator?,widths?:[[w,space],...]}`, `titlePage` (a first page
-//! without the others' header and footer), `lineNumbers` `"continuous"|"newPage"|"newSection"|""`.
+//! without the others' header and footer), `borders` `{style,size,color}` (the same line on the four sides of the page, 24
+//! points in from its edge; `size` in eighths of a point; `{}` takes them away).
 
 use serde_json::Value;
 
@@ -171,12 +172,20 @@ fn change(sect: &mut Element, op: &Value) -> Result<(), String> {
             child(sect, "titlePg");
         }
     }
-    if let Some(restart) = op.get("lineNumbers").and_then(Value::as_str) {
-        remove_w_children(sect, "lnNumType");
-        if !restart.is_empty() {
-            let numbers = child(sect, "lnNumType");
-            set_w_attr(numbers, "countBy", "1");
-            set_w_attr(numbers, "restart", restart);
+    if let Some(b) = op.get("borders") {
+        remove_w_children(sect, "pgBorders");
+        if let Some(style) = b.get("style").and_then(Value::as_str) {
+            let borders = child(sect, "pgBorders");
+            set_w_attr(borders, "offsetFrom", "page");
+            for side in ["top", "left", "bottom", "right"] {
+                let mut line = make_w(side);
+                set_w_attr(&mut line, "val", style);
+                set_w_attr(&mut line, "sz", &int(b, "size").unwrap_or(4).to_string());
+                set_w_attr(&mut line, "space", "24");
+                let color = b.get("color").and_then(Value::as_str).unwrap_or("auto");
+                set_w_attr(&mut line, "color", color);
+                borders.children.push(Node::Element(line));
+            }
         }
     }
     if let Some(c) = op.get("columns") {

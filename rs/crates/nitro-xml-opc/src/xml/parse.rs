@@ -4,6 +4,7 @@
 // changes listed in PROVENANCE.md.
 //! Single-pass streaming parse over `quick-xml` `NsReader` into an owned tree.
 
+use crate::small_sort::SmallSort;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -371,7 +372,7 @@ fn collect_attrs<R: std::io::BufRead>(
         });
     }
     if sort_attributes {
-        attrs.sort_by(|a, b| {
+        attrs.small_sort_by(|a, b| {
             let ak = (a.ns.as_deref().unwrap_or(""), a.local.as_str());
             let bk = (b.ns.as_deref().unwrap_or(""), b.local.as_str());
             ak.cmp(&bk)

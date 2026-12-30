@@ -69,9 +69,8 @@ pub(crate) use input::{
     LayoutBorder, LayoutChart, LayoutDocumentInput, LayoutFloat, LayoutParagraphBorder,
 };
 pub(crate) use layout_ligatures::ligature_css;
-pub(crate) use page_fields::{
-    field_display_text, page_number_values, page_numbers, PageFieldContext,
-};
+pub use page_fields::page_numbers;
+pub(crate) use page_fields::{field_display_text, page_number_values, PageFieldContext};
 pub(crate) use result::{
     LayoutBlockBox, LayoutCellGeometry, LayoutColumnBox, LayoutFragment, LayoutLine, LayoutPageBox,
     LayoutParagraphBox, LayoutParagraphFrame, LayoutTableBox, LayoutTableRowBox,

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/xlsx/layout/axis-metrics.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
+
 #[derive(Debug, Clone)]
 pub struct AxisMetrics {
     default_size: i32,
@@ -39,7 +41,7 @@ impl AxisMetrics {
             .into_iter()
             .filter(|(index, size)| *index < count && *size != default_size)
             .collect();
-        sorted.sort_by_key(|(a, _)| *a);
+        sorted.small_sort_by_key(|(a, _)| *a);
         let mut indices = Vec::new();
         let mut sizes = Vec::new();
         let mut prefix = Vec::new();

@@ -773,8 +773,13 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+Alt+1"], "Heading 1", "home.style-heading-1"),
     cmd(&["Mod+Alt+2"], "Heading 2", "home.style-heading-2"),
     cmd(&["Mod+Alt+3"], "Heading 3", "home.style-heading-3"),
-    cmd(&["Mod+Shift+C"], "Copy Formatting", "home.format-copy"),
-    cmd(&["Mod+Shift+V"], "Paste Formatting", "home.format-paste"),
+    // Ctrl+Shift+V is the browser's paste without formatting, which is Word's Keep Text Only (lazy/input-proxy.js).
+    cmd(
+        &["Mod+Alt+C", "Mod+Shift+C"],
+        "Copy Formatting",
+        "home.format-copy",
+    ),
+    cmd(&["Mod+Alt+V"], "Paste Formatting", "home.format-paste"),
     cmd(
         &["Mod+Shift+>", "Mod+Shift+.", "Mod+]"],
         "Increase Font Size",
@@ -786,6 +791,8 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
         "home.shrink-font",
     ),
     cmd(&["Mod+ "], "Clear All Formatting", "home.clear-format"),
+    cmd(&["Mod+K"], "Link", "insert.link"),
+    cmd(&["Mod+Enter"], "Page Break", "insert.page-break"),
 ];
 
 /// PowerPoint shortcuts; each id is the ribbon command of the same name.
@@ -908,11 +915,7 @@ mod tests {
         );
         assert_eq!(command_for("xlsx", "L", "KeyL", true), Some("data.filter"));
         for format in ["docx", "pptx"] {
-            for (key, code, shift) in [
-                ("t", "KeyT", false),
-                ("k", "KeyK", false),
-                ("5", "Digit5", true),
-            ] {
+            for (key, code, shift) in [("t", "KeyT", false), ("5", "Digit5", true)] {
                 assert_eq!(
                     command_for(format, key, code, shift),
                     None,
@@ -1049,6 +1052,8 @@ mod tests {
             ("1", "Digit1", false, "home.line-spacing-single"),
             ("2", "Digit2", false, "home.line-spacing-double"),
             ("5", "Digit5", false, "home.line-spacing-1-5"),
+            ("k", "KeyK", false, "insert.link"),
+            ("Enter", "Enter", false, "insert.page-break"),
         ];
         for (key, code, shift, want) in table {
             assert_eq!(command_for("docx", key, code, shift), Some(want), "{key}");

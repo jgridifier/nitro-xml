@@ -130,8 +130,27 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
         scopes: Vec<EditScope>,
         mut f: impl FnMut(&mut H) -> Result<R, EditError>,
     ) -> Result<(R, ChangeSet), EditError> {
+        // `begin`, `commit` and `roll_back` hold everything that does not depend on the edit: this is compiled once
+        // for each edit in the engine, so it is kept to the call itself.
         let label = label.into();
         let nested = self.open.is_some();
+        self.begin(nested, &label, kind, scopes)?;
+        match f(&mut self.host) {
+            Ok(value) if nested => Ok((value, ChangeSet::new(kind, label))),
+            Ok(value) => Ok((value, self.commit()?)),
+            Err(err) if nested => Err(err),
+            Err(err) => Err(self.roll_back(err)),
+        }
+    }
+
+    #[inline(never)]
+    fn begin(
+        &mut self,
+        nested: bool,
+        label: &str,
+        kind: ChangeKind,
+        scopes: Vec<EditScope>,
+    ) -> Result<(), EditError> {
         if !nested {
             // Refused before anything runs: nothing to roll back.
             let before = self.host.capture(&scopes)?;
@@ -163,7 +182,7 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
                 )
             });
             self.open = Some(OpenStep {
-                label: label.clone(),
+                label: label.to_string(),
                 kind,
                 scopes,
                 before,
@@ -175,97 +194,92 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
         } else if let Some(step) = self.open.as_mut() {
             step.entries_len += 1;
         }
+        Ok(())
+    }
 
-        match f(&mut self.host) {
-            Ok(value) => {
-                if nested {
-                    let change = ChangeSet::new(kind, label);
-                    return Ok((value, change));
-                }
-                let step = self.open.take().expect("open step");
-                self.host.settle();
-                let after = match self.host.capture(&step.scopes) {
-                    Ok(after) => after,
-                    Err(capture_err) => {
-                        // The edit ran but cannot be undone: take it back rather than commit it.
-                        let restored = self.host.restore(&step.before);
-                        self.history.on_rollback(&step.label);
-                        let cause = match restored {
-                            Ok(()) => capture_err.to_string(),
-                            Err(e) => format!("{capture_err}; rollback failed: {e}"),
-                        };
-                        return Err(EditError::Rollback {
-                            label: step.label,
-                            cause,
-                            code: None,
-                        });
-                    }
-                };
-                let mut change = ChangeSet::new(step.kind, step.label.clone());
-                change.sheet = step.sheet;
-                change.ranges = step.ranges.clone();
-                for scope in &step.scopes {
-                    match scope {
-                        EditScope::Parts { parts, .. } => {
-                            for part in parts {
-                                if !change.parts.contains(part) {
-                                    change.parts.push(part.clone());
-                                }
-                            }
-                        }
-                        EditScope::Shift {
-                            sheet,
-                            axis,
-                            at,
-                            count,
-                        } => {
-                            change.shift = Some(crate::edit::change_set::ShiftChange {
-                                sheet: *sheet,
-                                axis: axis.clone(),
-                                at: *at,
-                                count: *count,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                if step.structural {
-                    change = change.structural();
-                }
-                // One host-wide entry per outer transaction (format codecs may split later).
-                let entries = vec![HistoryEntry {
-                    before: step.before,
-                    after,
-                }];
-                self.history.on_commit(HistoryStep {
-                    label: step.label,
-                    structural: step.structural,
-                    entries,
-                    change: change.clone(),
-                });
-                Ok((value, change))
-            }
-            Err(err) => {
-                if nested {
-                    return Err(err);
-                }
-                let step = self.open.take().expect("open step");
+    #[inline(never)]
+    fn commit(&mut self) -> Result<ChangeSet, EditError> {
+        let step = self.open.take().expect("open step");
+        self.host.settle();
+        let after = match self.host.capture(&step.scopes) {
+            Ok(after) => after,
+            Err(capture_err) => {
+                // The edit ran but cannot be undone: take it back rather than commit it.
                 let restored = self.host.restore(&step.before);
                 self.history.on_rollback(&step.label);
-                let code = match &err {
-                    EditError::Refused { code, .. } => Some(*code),
-                    _ => None,
-                };
                 let cause = match restored {
-                    Ok(()) => err.to_string(),
-                    Err(restore_err) => format!("{err}; rollback failed: {restore_err}"),
+                    Ok(()) => capture_err.to_string(),
+                    Err(e) => format!("{capture_err}; rollback failed: {e}"),
                 };
-                Err(EditError::Rollback {
+                return Err(EditError::Rollback {
                     label: step.label,
                     cause,
-                    code,
-                })
+                    code: None,
+                });
             }
+        };
+        let mut change = ChangeSet::new(step.kind, step.label.clone());
+        change.sheet = step.sheet;
+        change.ranges = step.ranges.clone();
+        for scope in &step.scopes {
+            match scope {
+                EditScope::Parts { parts, .. } => {
+                    for part in parts {
+                        if !change.parts.contains(part) {
+                            change.parts.push(part.clone());
+                        }
+                    }
+                }
+                EditScope::Shift {
+                    sheet,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    change.shift = Some(crate::edit::change_set::ShiftChange {
+                        sheet: *sheet,
+                        axis: axis.clone(),
+                        at: *at,
+                        count: *count,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if step.structural {
+            change = change.structural();
+        }
+        // One host-wide entry per outer transaction (format codecs may split later).
+        let entries = vec![HistoryEntry {
+            before: step.before,
+            after,
+        }];
+        self.history.on_commit(HistoryStep {
+            label: step.label,
+            structural: step.structural,
+            entries,
+            change: change.clone(),
+        });
+        Ok(change)
+    }
+
+    #[inline(never)]
+    fn roll_back(&mut self, err: EditError) -> EditError {
+        let step = self.open.take().expect("open step");
+        let restored = self.host.restore(&step.before);
+        self.history.on_rollback(&step.label);
+        let code = match &err {
+            EditError::Refused { code, .. } => Some(*code),
+            _ => None,
+        };
+        let cause = match restored {
+            Ok(()) => err.to_string(),
+            Err(restore_err) => format!("{err}; rollback failed: {restore_err}"),
+        };
+        EditError::Rollback {
+            label: step.label,
+            cause,
+            code,
         }
     }
 

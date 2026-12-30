@@ -8,6 +8,7 @@ use nitro_xml_opc::xml::{Document, Element};
 use crate::borders::{parse_shading_fill, parse_table_borders};
 use crate::run_properties::parse_run_properties;
 use crate::simple_types::parse_on_off;
+use crate::styles::parse_formatting;
 use crate::xml_util::{children_w, first_w, get_w, named_w, ElementExt};
 
 const REGIONS: [&str; 9] = [
@@ -50,6 +51,10 @@ fn conditional_formatting(block: &Element) -> Value {
     if run.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
         result.insert("run".into(), run);
     }
+    let paragraph = parse_formatting(first_w(Some(block), "pPr"));
+    if paragraph.as_object().is_some_and(|o| !o.is_empty()) {
+        result.insert("paragraph".into(), paragraph);
+    }
     Value::Object(result)
 }
 
@@ -79,6 +84,12 @@ pub fn parse_table_style_catalog(xml: &str) -> Value {
         }
         if let Some(fill) = parse_shading_fill(first_w(tbl_pr, "shd")) {
             style.insert("shadingFill".into(), json!(fill));
+        }
+        // A cell fill for the whole table stands beside the table's own properties; so do its text and paragraph looks.
+        if let Some(whole) = conditional_formatting(element).as_object() {
+            for (key, value) in whole.iter().filter(|(k, _)| *k != "borders") {
+                style.insert(key.clone(), value.clone());
+            }
         }
         let mut conditional = Map::new();
         for block in children_w(element, "tblStylePr") {

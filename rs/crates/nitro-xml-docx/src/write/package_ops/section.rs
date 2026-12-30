@@ -4,7 +4,9 @@
 //! `at` is the `paraId` of the paragraph that ends the section, `null` for the document's last section, `"*"` for every
 //! section. Each other key is one property; a missing key leaves that property alone:
 //! `margins` `{top,right,bottom,left}` (twips), `size` `{w,h}` (twips, the paper upright), `orient`
-//! `"portrait"|"landscape"`, `columns` `{count,space?,separator?,widths?:[[w,space],...]}`.
+//! `"portrait"|"landscape"`, `columns` `{count,space?,separator?,widths?:[[w,space],...]}`, `titlePage` (a first page
+//! without the others' header and footer), `borders` `{style,size,color}` (the same line on the four sides of the page, 24
+//! points in from its edge; `size` in eighths of a point; `{}` takes them away).
 
 use serde_json::Value;
 
@@ -79,7 +81,7 @@ pub(crate) fn for_each_section(
     Ok(())
 }
 
-fn body_mut(root: &mut Element) -> Option<&mut Element> {
+pub(crate) fn body_mut(root: &mut Element) -> Option<&mut Element> {
     root.children.iter_mut().find_map(|n| match n {
         Node::Element(e) if e.local == "body" && e.ns.as_deref() == Some(ns::W) => Some(e),
         _ => None,
@@ -161,6 +163,28 @@ fn change(sect: &mut Element, op: &Value) -> Result<(), String> {
         if !had {
             for (name, v) in [("header", "720"), ("footer", "720"), ("gutter", "0")] {
                 set_w_attr(margins, name, v);
+            }
+        }
+    }
+    if let Some(on) = op.get("titlePage").and_then(Value::as_bool) {
+        remove_w_children(sect, "titlePg");
+        if on {
+            child(sect, "titlePg");
+        }
+    }
+    if let Some(b) = op.get("borders") {
+        remove_w_children(sect, "pgBorders");
+        if let Some(style) = b.get("style").and_then(Value::as_str) {
+            let borders = child(sect, "pgBorders");
+            set_w_attr(borders, "offsetFrom", "page");
+            for side in ["top", "left", "bottom", "right"] {
+                let mut line = make_w(side);
+                set_w_attr(&mut line, "val", style);
+                set_w_attr(&mut line, "sz", &int(b, "size").unwrap_or(4).to_string());
+                set_w_attr(&mut line, "space", "24");
+                let color = b.get("color").and_then(Value::as_str).unwrap_or("auto");
+                set_w_attr(&mut line, "color", color);
+                borders.children.push(Node::Element(line));
             }
         }
     }

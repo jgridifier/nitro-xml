@@ -10,6 +10,7 @@
 //! where the two meet, or that cell would show only one of the two formats.
 
 use nitro_xml_opc::edit::EditError;
+use nitro_xml_opc::small_sort::SmallSort;
 
 use crate::address::{MAX_COL, MAX_ROW};
 use crate::model::{ActiveWorksheet, CellRange, DumpCell, DumpCellValue, RowInfo};
@@ -73,7 +74,7 @@ fn some(id: u32) -> Option<u32> {
 /// The sheet's columns as runs covering every column, with their style (0 when unstyled).
 fn column_runs(sheet: &ActiveWorksheet) -> Vec<(u32, u32, u32)> {
     let mut sorted: Vec<_> = sheet.columns.iter().collect();
-    sorted.sort_by_key(|c| c.min);
+    sorted.small_sort_by_key(|c| c.min);
     let mut runs = Vec::new();
     let mut next = 0u32;
     for c in sorted {

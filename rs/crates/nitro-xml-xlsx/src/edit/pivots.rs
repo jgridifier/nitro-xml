@@ -8,6 +8,7 @@
 //! The sheet's list of PivotTables is replaced whole by each command, and every list a sheet has had is kept in
 //! [`PivotLog`]. An undo snapshot names the one in force, so undo brings back what it was worked out from as well.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -412,7 +413,7 @@ fn place_groups(cache: &PivotCache, asked: &[String], report: &mut PivotReport) 
             .filter(|g| g.base == base && g.field != base && !report.on_axis(g.field))
             .map(|g| (g.unit, g.field))
             .collect();
-        larger.sort_unstable_by(|a, b| b.cmp(a));
+        larger.small_sort_by(|a, b| b.cmp(a));
         for axis in [&mut report.rows, &mut report.cols] {
             if let Some(at) = axis.iter().position(|f| *f == base) {
                 axis.splice(at..at, larger.iter().map(|l| l.1));

@@ -3725,7 +3725,13 @@ mod tests {
     fn catches_docx_picture_missing_after_reopen_or_undo() {
         // Catches: insert.picture leaving the saved document without an inline image, or undo keeping it.
         let mut h = open_editable(DOCX, "pages.docx");
-        h.shell_action("cmd", "insert.picture").expect("picture");
+        let data = nitro_xml_pptx::edit::picture::encode_base64(
+            nitro_xml_pptx::edit::picture::INSERTED_PNG,
+        );
+        h.apply_edit(&format!(
+            r#"{{"command":"insert.picture","data":"{data}"}}"#
+        ))
+        .expect("picture");
         let saved = h.save_document().expect("save");
         assert_ne!(saved, DOCX);
         let again = open_editable(&saved, "pages.docx");

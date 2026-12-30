@@ -383,9 +383,10 @@ async function prepareDocxViewer(c) {
 	if (!existsSync(file)) throw new Error(`missing fixture ${c.fixture}`);
 	prepareDocxViewerBundle();
 	// The TS reference drops runs Word shows inside inline content controls and smart tags
-	// (#1390); it gets an unwrapped copy, served from /out/payloads/office-visible/.
+	// (#1390) and the paragraph spacing a table style gives; it gets a copy with the runs unwrapped and the
+	// spacing spelled out, served from /out/payloads/office-visible/.
 	const { officeVisibleDocx } = await import('../oracle/office-visible.ts');
-	const ref = officeVisibleDocx(file);
+	const ref = officeVisibleDocx(file, true);
 	if (ref !== file) {
 		const dir = join(OUT, 'office-visible');
 		mkdirSync(dir, { recursive: true });

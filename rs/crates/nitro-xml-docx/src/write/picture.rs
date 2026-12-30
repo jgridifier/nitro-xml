@@ -1,186 +1,307 @@
 // SPDX-License-Identifier: MIT
-//! Inline pictures: `w:drawing` on the run, plus `word/media` and the document relationship.
+//! Inline pictures: the `w:drawing` of a run. [`super::refs`] adds the media part and the relationship.
 
 use indexmap::IndexMap;
 use serde_json::Value;
 
 use nitro_xml_opc::drawingml::pixels_to_emu;
-use nitro_xml_opc::opc::rel_types::IMAGE;
-use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship};
-use nitro_xml_opc::write::PackageWriter;
+use nitro_xml_opc::opc::{RelMode, Relationship};
 use nitro_xml_opc::xml::{ns, Attr, Element, Node};
 
-use crate::edit::host::DocxHost;
-
-const CT_PNG: &str = "image/png";
-const CT_RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
-const DOCUMENT_PART: &str = "word/document.xml";
+const SVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 const PICTURE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 
-struct PictureJob {
-    token: String,
-    part_name: String,
-    bytes: Vec<u8>,
-}
-
-/// `w:drawing` / `wp:inline` for a run image that carries PNG bytes and an embed token.
-/// Parser-loaded images have neither, so this returns `None` and the caller keeps the old drawing.
+/// `w:drawing` for a picture put in this session (`inserted`). A picture that came with the file has no
+/// such mark, so this returns `None` and the caller keeps the old drawing.
 pub fn inline_drawing(image: &Value) -> Option<Element> {
-    let token = image
-        .get("embedToken")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())?;
-    png_bytes(image)?;
-    let cx = pixels_to_emu(px_of(image, "widthPx") as f64);
-    let cy = pixels_to_emu(px_of(image, "heightPx") as f64);
-    let doc_id = token
-        .strip_prefix("nitroPic")
-        .and_then(|n| n.parse::<i64>().ok())
-        .unwrap_or(1);
-    Some(drawing_tree(token, doc_id, cx, cy))
+    if image.get("inserted").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let text = |key: &str| {
+        image
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let emu = |key: &str| {
+        let px = image.get(key).and_then(Value::as_f64).unwrap_or(64.0);
+        pixels_to_emu(px.max(1.0))
+    };
+    let id = image.get("docPrId").and_then(Value::as_i64).unwrap_or(1);
+    let mut drawing = drawing_tree(
+        text("partName")?,
+        text("svgPartName"),
+        text("altText"),
+        id,
+        emu("widthPx"),
+        emu("heightPx"),
+    );
+    place(&mut drawing, image);
+    Some(drawing)
 }
 
-/// Replace embed tokens in `document_xml` and add the media parts plus the image relationship.
-pub fn write_inline_pictures(
-    writer: &mut PackageWriter<'_>,
-    original: &[u8],
-    host: &DocxHost,
-    document_xml: &mut String,
-) -> Result<(), String> {
-    let jobs = jobs_from_host(host);
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
-    let existing = pkg.rels(DOCUMENT_PART).map_err(|e| e.to_string())?.clone();
-    let mut next = 1u32;
-    for id in existing.keys() {
-        if let Some(n) = id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()) {
-            next = next.max(n + 1);
-        }
-    }
-    let mut map: IndexMap<String, Relationship> = existing;
-    for job in &jobs {
-        let needle = format!("r:embed=\"{}\"", job.token);
-        if !document_xml.contains(&needle) {
-            return Err(format!(
-                "picture token {} missing from document.xml",
-                job.token
-            ));
-        }
-        let rel_id = format!("rId{next}");
-        next += 1;
-        let repl = format!("r:embed=\"{rel_id}\"");
-        *document_xml = document_xml.replace(&needle, &repl);
-        let file = job
-            .part_name
-            .rsplit('/')
-            .next()
-            .unwrap_or(job.part_name.as_str());
-        map.insert(
-            rel_id.clone(),
-            Relationship {
-                id: rel_id,
-                type_: IMAGE.to_owned(),
-                target: format!("media/{file}"),
-                mode: RelMode::Internal,
-            },
-        );
-        writer.add(
-            job.part_name.as_str(),
-            nitro_xml_opc::write::PartWrite::bytes(job.bytes.clone()).with_content_type(CT_PNG),
-        );
-    }
-    let rels_part = relationships_part_for(DOCUMENT_PART);
-    if pkg.has(&rels_part) {
-        writer.replace(&rels_part, rels_xml(&map).into_bytes());
-    } else {
-        writer.add_text(&rels_part, rels_xml(&map), Some(CT_RELS));
-    }
-    Ok(())
+/// Whether `now` is the picture `was` with other settings (size, wrapping, description, another file), rather than another
+/// picture that stands where it stood: an edit keeps the relationship id the file gave it.
+pub fn is_edit_of(was: &Value, now: &Value) -> bool {
+    let id = |v: &Value| Some(v.get("image")?.get("relId")?.as_str()?.to_owned());
+    id(was).is_some_and(|w| !w.is_empty() && id(now) == Some(w))
 }
 
-fn jobs_from_host(host: &DocxHost) -> Vec<PictureJob> {
-    let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut jobs = Vec::new();
-    for block in &host.blocks {
-        let Some(runs) = block.get("runs").and_then(|r| r.as_array()) else {
-            continue;
-        };
-        for run in runs {
-            let Some(image) = run.get("image") else {
-                continue;
-            };
-            let Some(token) = image
-                .get("embedToken")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let Some(bytes) = png_bytes(image) else {
-                continue;
-            };
-            let preferred = image.get("partName").and_then(|v| v.as_str());
-            let part_name = alloc_part(&mut used, preferred);
-            jobs.push(PictureJob {
-                token: token.to_owned(),
-                part_name,
-                bytes,
+/// The run `el` of a picture that came with the file, with what the session changed about it.
+pub fn edit_picture_run(el: &mut Element, was: &Value, now: &Value) {
+    let (Some(was), Some(now)) = (was.get("image"), now.get("image")) else {
+        return;
+    };
+    let Some(drawing) = child_mut(el, ns::W, "drawing") else {
+        return;
+    };
+    let changed = |key: &str| was.get(key) != now.get(key);
+    let emu = |key: &str| now.get(key).and_then(Value::as_f64).map(pixels_to_emu);
+    if changed("widthPx") || changed("heightPx") {
+        if let (Some(cx), Some(cy)) = (emu("widthPx"), emu("heightPx")) {
+            each_mut(drawing, &mut |e| {
+                let is = |uri: &str, local: &str| e.ns.as_deref() == Some(uri) && e.local == local;
+                let shape = is(ns::A, "ext") && e.attrs.iter().any(|a| a.local == "cx");
+                if is(ns::WP, "extent") || shape {
+                    put(e, "cx", &cx.to_string());
+                    put(e, "cy", &cy.to_string());
+                }
             });
         }
     }
-    jobs
+    if changed("altText") {
+        let alt = now.get("altText").and_then(Value::as_str).unwrap_or("");
+        each_mut(drawing, &mut |e| {
+            if e.ns.as_deref() == Some(ns::WP) && e.local == "docPr" {
+                put(e, "descr", alt);
+            }
+        });
+    }
+    if changed("partName") {
+        let part = now.get("partName").and_then(Value::as_str).unwrap_or("");
+        let svg = now.get("svgPartName").and_then(Value::as_str);
+        each_mut(drawing, &mut |e| {
+            if e.ns.as_deref() == Some(ns::A) && e.local == "blip" {
+                e.attrs.retain(|a| a.local != "embed" && a.local != "link");
+                e.attrs.push(embed(part));
+                // The old file's vector copy and colour changes go with it.
+                e.children.clear();
+                e.children.extend(svg.map(svg_extension));
+            }
+            // A crop was for the old file.
+            e.children
+                .retain(|c| !matches!(c, Node::Element(c) if c.local == "srcRect"));
+        });
+    }
+    if changed("anchored") || changed("placement") {
+        place(drawing, now);
+    }
 }
 
-fn alloc_part(used: &mut std::collections::BTreeSet<String>, preferred: Option<&str>) -> String {
-    if let Some(name) = preferred {
-        if !name.is_empty() && used.insert(name.to_owned()) {
-            return name.to_owned();
+/// `wp:inline` or `wp:anchor`, and where and how an anchored picture sits, as `image` says.
+fn place(drawing: &mut Element, image: &Value) {
+    let anchored = image.get("anchored").and_then(Value::as_bool) == Some(true);
+    let Some(frame) = drawing.children.iter_mut().find_map(|n| match n {
+        Node::Element(e) if e.ns.as_deref() == Some(ns::WP) => Some(e),
+        _ => None,
+    }) else {
+        return;
+    };
+    if !anchored && frame.local == "inline" {
+        return;
+    }
+    let mut keep: Vec<(String, Element)> = Vec::new();
+    for child in &frame.children {
+        if let Node::Element(e) = child {
+            keep.push((e.local.clone(), e.clone()));
         }
     }
-    let mut n = 1u32;
-    loop {
-        let name = format!("word/media/nitro-edit-{n}.png");
-        if used.insert(name.clone()) {
-            return name;
+    let mut out = el(ns::WP, if anchored { "anchor" } else { "inline" });
+    let mut children: Vec<Element> = Vec::new();
+    let tail = |children: &mut Vec<Element>, names: &[&str]| {
+        for name in names {
+            children.extend(
+                keep.iter()
+                    .filter(|(n, _)| n == name)
+                    .map(|(_, e)| e.clone()),
+            );
         }
-        n += 1;
-    }
-}
-
-fn png_bytes(image: &Value) -> Option<Vec<u8>> {
-    let arr = image.get("png")?.as_array()?;
-    let mut out = Vec::with_capacity(arr.len());
-    for v in arr {
-        let n = v.as_u64()?;
-        if n > 255 {
-            return None;
+    };
+    if !anchored {
+        for side in ["distT", "distB", "distL", "distR"] {
+            set_bare(&mut out, side, "0");
         }
-        out.push(n as u8);
-    }
-    if out.is_empty() {
-        None
+        tail(
+            &mut children,
+            &[
+                "extent",
+                "effectExtent",
+                "docPr",
+                "cNvGraphicFramePr",
+                "graphic",
+            ],
+        );
     } else {
-        Some(out)
+        let at = image.get("placement");
+        let text = |key: &str| at.and_then(|p| p.get(key)?.as_str());
+        let px = |key: &str| at.and_then(|p| p.get(key)?.as_f64()).unwrap_or(0.0);
+        let behind = at.and_then(|p| p.get("behindText")?.as_bool()) == Some(true);
+        // Word's own distances to the text beside a picture.
+        for (key, value) in [
+            ("distT", "0"),
+            ("distB", "0"),
+            ("distL", "114300"),
+            ("distR", "114300"),
+            ("simplePos", "0"),
+            ("relativeHeight", "251658240"),
+            ("behindDoc", if behind { "1" } else { "0" }),
+            ("locked", "0"),
+            ("layoutInCell", "1"),
+            ("allowOverlap", "1"),
+        ] {
+            let was = frame.attrs.iter().find(|a| a.local == key);
+            let own = was.map(|a| a.value.clone()).filter(|_| key != "behindDoc");
+            set_bare(&mut out, key, own.as_deref().unwrap_or(value));
+        }
+        let mut simple = el(ns::WP, "simplePos");
+        set_bare(&mut simple, "x", "0");
+        set_bare(&mut simple, "y", "0");
+        children.push(simple);
+        let mut h = el(ns::WP, "positionH");
+        set_bare(
+            &mut h,
+            "relativeFrom",
+            text("relativeFrom").unwrap_or("column"),
+        );
+        h.children.push(Node::Element(match text("align") {
+            Some(side) => with_text(ns::WP, "align", side),
+            None => with_text(
+                ns::WP,
+                "posOffset",
+                &pixels_to_emu(px("offsetXPx")).to_string(),
+            ),
+        }));
+        children.push(h);
+        let mut v = el(ns::WP, "positionV");
+        set_bare(
+            &mut v,
+            "relativeFrom",
+            text("relativeFromV").unwrap_or("paragraph"),
+        );
+        v.children.push(Node::Element(with_text(
+            ns::WP,
+            "posOffset",
+            &pixels_to_emu(px("offsetYPx")).to_string(),
+        )));
+        children.push(v);
+        tail(&mut children, &["extent", "effectExtent"]);
+        children.push(wrap_element(text("wrap").unwrap_or("square")));
+        tail(
+            &mut children,
+            &[
+                "docPr",
+                "cNvGraphicFramePr",
+                "graphic",
+                "sizeRelH",
+                "sizeRelV",
+            ],
+        );
+    }
+    out.children = children.into_iter().map(Node::Element).collect();
+    *frame = out;
+}
+
+fn wrap_element(kind: &str) -> Element {
+    let (local, sides) = match kind {
+        "tight" => ("wrapTight", true),
+        "through" => ("wrapThrough", true),
+        "topAndBottom" => ("wrapTopAndBottom", false),
+        "none" => ("wrapNone", false),
+        _ => ("wrapSquare", true),
+    };
+    let mut wrap = el(ns::WP, local);
+    if sides {
+        set_bare(&mut wrap, "wrapText", "bothSides");
+    }
+    if matches!(kind, "tight" | "through") {
+        // The outline the text follows: the picture's own rectangle.
+        let mut polygon = el(ns::WP, "wrapPolygon");
+        set_bare(&mut polygon, "edited", "0");
+        for (i, (x, y)) in [(0, 0), (0, 21600), (21600, 21600), (21600, 0), (0, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut point = el(ns::WP, if i == 0 { "start" } else { "lineTo" });
+            set_bare(&mut point, "x", &x.to_string());
+            set_bare(&mut point, "y", &y.to_string());
+            polygon.children.push(Node::Element(point));
+        }
+        wrap.children.push(Node::Element(polygon));
+    }
+    wrap
+}
+
+fn with_text(uri: &str, local: &str, text: &str) -> Element {
+    let mut e = el(uri, local);
+    e.children.push(Node::Text(text.to_owned()));
+    e
+}
+
+fn child_mut<'e>(parent: &'e mut Element, uri: &str, local: &str) -> Option<&'e mut Element> {
+    parent.children.iter_mut().find_map(|n| match n {
+        Node::Element(e) if e.ns.as_deref() == Some(uri) && e.local == local => Some(e),
+        _ => None,
+    })
+}
+
+fn each_mut(e: &mut Element, f: &mut dyn FnMut(&mut Element)) {
+    f(e);
+    for child in &mut e.children {
+        if let Node::Element(c) = child {
+            each_mut(c, f);
+        }
     }
 }
 
-fn px_of(image: &Value, key: &str) -> i64 {
-    image
-        .get(key)
-        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|n| n.round() as i64)))
-        .filter(|n| *n > 0)
-        .unwrap_or(64)
+/// Set an attribute without a namespace; an empty value takes it away.
+fn put(e: &mut Element, local: &str, value: &str) {
+    e.attrs.retain(|a| a.local != local || a.ns.is_some());
+    if !value.is_empty() {
+        set_bare(e, local, value);
+    }
 }
 
-fn drawing_tree(token: &str, doc_id: i64, cx: i64, cy: i64) -> Element {
-    let mut blip = el(ns::A, "blip");
-    blip.attrs.push(Attr {
+/// `a:extLst` with the vector picture beside its PNG copy, as Word keeps one.
+fn svg_extension(svg: &str) -> Node {
+    let mut svg_blip = el(SVG_NS, "svgBlip");
+    svg_blip.attrs.push(embed(svg));
+    let mut ext = el(ns::A, "ext");
+    set_bare(&mut ext, "uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}");
+    ext.children.push(Node::Element(svg_blip));
+    let mut list = el(ns::A, "extLst");
+    list.children.push(Node::Element(ext));
+    Node::Element(list)
+}
+
+fn embed(part: &str) -> Attr {
+    Attr {
         ns: Some(ns::R.into()),
         local: "embed".to_owned(),
-        value: token.to_owned(),
-    });
+        value: format!("{}{part}", super::refs::MEDIA),
+    }
+}
+
+fn drawing_tree(
+    part: &str,
+    svg: Option<&str>,
+    alt: Option<&str>,
+    doc_id: i64,
+    cx: i64,
+    cy: i64,
+) -> Element {
+    let mut blip = el(ns::A, "blip");
+    blip.attrs.push(embed(part));
+    blip.children.extend(svg.map(svg_extension));
     let mut stretch = el(ns::A, "stretch");
     stretch.children.push(Node::Element(el(ns::A, "fillRect")));
     let mut blip_fill = el(ns::PIC, "blipFill");
@@ -227,6 +348,9 @@ fn drawing_tree(token: &str, doc_id: i64, cx: i64, cy: i64) -> Element {
     let mut doc_pr = el(ns::WP, "docPr");
     set_bare(&mut doc_pr, "id", &doc_id.to_string());
     set_bare(&mut doc_pr, "name", &format!("Picture {doc_id}"));
+    if let Some(alt) = alt {
+        set_bare(&mut doc_pr, "descr", alt);
+    }
     let mut inline = el(ns::WP, "inline");
     inline.children.push(Node::Element(extent));
     inline.children.push(Node::Element(doc_pr));
@@ -237,7 +361,7 @@ fn drawing_tree(token: &str, doc_id: i64, cx: i64, cy: i64) -> Element {
     drawing
 }
 
-fn el(uri: &str, local: &str) -> Element {
+pub(super) fn el(uri: &str, local: &str) -> Element {
     Element {
         ns: Some(uri.into()),
         local: local.to_owned(),

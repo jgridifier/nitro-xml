@@ -3,6 +3,7 @@
 // and src/ui/src/pptx/render/text-body-layout.ts; changes in PROVENANCE.md.
 
 use nitro_xml_opc::drawingml::{emu_to_pixels, parse_drawing_text_body, DrawingTextBody};
+use nitro_xml_opc::small_sort::SmallSort;
 use nitro_xml_opc::xml::{ns, Element};
 
 use crate::inheritance::{attr, child_local, children_local, parse_optional_bool_attr};
@@ -1451,7 +1452,7 @@ pub fn compute_body_tab_size_px(paragraphs: &[TextPaintParagraph]) -> Option<f64
                 .map(|t| t.position_px)
                 .filter(|p| *p > 0.0)
                 .collect();
-            positions.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            positions.small_sort_by(|a, b| a.partial_cmp(b).unwrap());
             if positions.len() >= 2 {
                 let total = positions.windows(2).map(|w| w[1] - w[0]).sum::<f64>();
                 let avg = total / (positions.len() - 1) as f64;
@@ -1622,7 +1623,7 @@ fn parse_tab_stops(p_pr: &Element) -> Vec<TextPaintTabStop> {
             out.push(TextPaintTabStop { position_px, align });
         }
     }
-    out.sort_by(|a, b| {
+    out.small_sort_by(|a, b| {
         a.position_px
             .partial_cmp(&b.position_px)
             .unwrap_or(std::cmp::Ordering::Equal)

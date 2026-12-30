@@ -14,6 +14,7 @@ use nitro_xml_opc::chart::{
     ChartSpace, ChartSpaceSeries,
 };
 use nitro_xml_opc::drawingml::{DrawingColor, DrawingFill};
+use nitro_xml_opc::small_sort::SmallSort;
 
 use super::bar_cluster_geometry::clustered_bar_geometry;
 use super::chart_scale::{format_axis_value, nice_scale, AxisScale, NiceScaleOptions};
@@ -1513,7 +1514,7 @@ fn marks(
         _ => 1,
     };
     let mut groups: Vec<&Group> = plot.groups.iter().collect();
-    groups.sort_by_key(order);
+    groups.small_sort_by_key(order);
     for g in groups {
         let place = places[usize::from(g.secondary)];
         let count = model.categories.len();
@@ -1544,7 +1545,7 @@ fn marks(
             .filter(|i| place.category(*i).is_some())
             .collect();
         if let Some(slots) = place.slots {
-            along.sort_by_key(|i| slots[*i]);
+            along.small_sort_by_key(|i| slots[*i]);
         }
         let geometry = clustered_bar_geometry(
             place.band,

@@ -8,7 +8,6 @@ use nitro_xml_opc::edit::{
 };
 use serde_json::{json, Value};
 
-use crate::edit::drawing::append_inline_picture;
 use crate::edit::format::{
     adjust_left_indent, adjust_right_indent, cycle_line_spacing, effective_character_spacing_twips,
     effective_run_font_pt, effective_text_scale_percent, set_character_spacing, set_line_spacing,
@@ -124,7 +123,6 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("style-apply", "Apply Style", None, true),
     word_cmd!("insert.page-break", "Page Break", None, true),
     word_cmd!("insert.table", "Table", None, true),
-    word_cmd!("insert.picture", "Picture", None, true),
     word_cmd!("font-size", "Font Size", None, true),
     word_cmd!("grow-font", "Grow Font", None, true),
     word_cmd!("shrink-font", "Shrink Font", None, true),
@@ -959,19 +957,6 @@ impl DocxCommandSurface {
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |h| insert_page_break(h, at),
-                )?;
-                schedule_relayout(print_edit);
-                Ok(())
-            }
-            "insert.picture" => {
-                session.run(
-                    String::from("insert.picture"),
-                    ChangeKind::Structure,
-                    vec![EditScope::Workbook],
-                    |h| {
-                        append_inline_picture(h, caret_block)?;
-                        Ok(())
-                    },
                 )?;
                 schedule_relayout(print_edit);
                 Ok(())

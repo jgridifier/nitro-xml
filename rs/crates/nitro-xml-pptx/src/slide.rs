@@ -4,6 +4,7 @@
 // PptxGraphicFrameParser.ts, PptxHandlerRuntimeBackgroundParsing.ts and
 // src/core/pptx/core/utils/vml-ole-preview.ts; changes in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -2486,7 +2487,7 @@ pub fn issue24_dump_parts(
     for (seq, kind) in other_kind_seq {
         slots.push((*seq, Slot::Other(kind.as_str())));
     }
-    slots.sort_by_key(|(seq, _)| *seq);
+    slots.small_sort_by_key(|(seq, _)| *seq);
     let mut dumped = Vec::new();
     let mut kinds = Vec::new();
     for (_, slot) in slots {

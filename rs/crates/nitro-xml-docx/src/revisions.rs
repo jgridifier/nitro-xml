@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/parse-revisions.ts; changes listed in
 // PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Value};
 
 use nitro_xml_opc::xml::{ns, Element};
@@ -263,7 +264,7 @@ fn push_run(run: Value, active: &[String], runs: &mut Vec<Value>) {
                 }
             }
         }
-        ids.sort();
+        ids.small_sort();
         ids.dedup();
         if let Some(obj) = run.as_object_mut() {
             obj.insert("commentIds".into(), json!(ids));

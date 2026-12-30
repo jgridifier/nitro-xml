@@ -2,11 +2,13 @@
 // Declarative toolbar layout per format (PowerPoint Home order). Item fields:
 //   i icon · l label · t tooltip · o shellAction op · a op arg · c ribbon command id (xlsx cmd)
 //   p toggle (aria-pressed) · x op sent instead of `o` while pressed · r readout key · u no ribbon control to mirror
+//   pick kind of colour menu the button opens (colors.js) instead of running `c`
 //   v view-only shell control, hidden once the editor emits home.copy
 // Bold/Italic/Underline/Strikethrough carry `p` and mirror the Rust ribbon control's aria-pressed (live selection state).
 // Items with `c` are shown only while the Rust ribbon has that command (editable session);
 // mirrored ones also follow that control's enabled state. Do not list an id the editor does not emit.
 const cmd = (c, i, l, t, p, u) => ({ c, i, l, t: t || l, p, u });
+const pick = (kind, it) => ({ ...it, pick: kind });
 const copy = { id: "Clipboard", items: [{ i: "copy", l: "Copy", t: "Copy (Ctrl+C)", o: "copy" }] };
 // `v` is the view-only shell Copy. Cut/Copy/Paste commands hide until the editor emits them,
 // so a read-only document still has one Copy for the keyboard path (Find / Next stay reachable).
@@ -56,7 +58,7 @@ const font = {
     cmd("home.font-size", "fontSize", "Font size", "Set the font size"),
     cmd("home.grow-font", "grow", "Grow font", "Increase the font size"),
     cmd("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
-    cmd("home.font-color", "color", "Font color", "Set the font color"),
+    pick("font", cmd("home.font-color", "color", "Font color", "Set the font color")),
     cmd("home.indent", "indent", "Increase indent"),
     cmd("home.outdent", "outdent", "Decrease indent"),
     cmd("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing"),
@@ -90,44 +92,19 @@ export const MANIFEST = {
     groups: [
       file,
       editorClip,
+      // Groups fold into the More menu from the end, so what people reach for most comes first and the long tail last.
       {
         id: "Font",
         items: [
-          ...font.items,
-          cmd("home.highlight", "highlight", "Highlight", "Text highlight"),
-          cmd("home.shading", "shade", "Shade", "Shade the selected paragraphs yellow, or take the shading away"),
-          cmd("home.border-bottom", "borderBottom", "Bottom border", "Toggle the paragraph bottom border"),
-          cmd("home.border-top", "borderTop", "Top border", "Toggle the paragraph top border"),
-          cmd("home.border-left", "borderLeft", "Left border", "Toggle the paragraph left border"),
-          cmd("home.border-right", "borderRight", "Right border", "Toggle the paragraph right border"),
-          cmd("home.border-double", "borderDouble", "Double border", "Toggle a double paragraph bottom border"),
-          cmd("home.border-dash", "borderDash", "Dashed border", "Toggle a dashed paragraph bottom border"),
-          cmd("home.border-dot", "borderDot", "Dotted border", "Toggle a dotted paragraph bottom border"),
-          cmd("home.landscape", "landscape", "Landscape", "Toggle landscape page orientation"),
-          cmd("home.narrow-margins", "narrowMargins", "Narrow margins", "Narrow the page margins to half an inch"),
-          cmd("home.moderate-margins", "moderateMargins", "Moderate margins", "Set the side margins to three quarters of an inch"),
-          cmd("home.wide-margins", "wideMargins", "Wide margins", "Widen the side margins to two inches"),
-          cmd("home.page-a4", "pageA4", "A4", "Switch the page size to A4"),
-          cmd("home.page-legal", "pageLegal", "Legal", "Switch the page size to US Legal"),
-          cmd("home.page-break-before", "pageBreakBefore", "Page break before", "Start this paragraph on a new page"),
-          cmd("home.space-before", "spaceBefore", "Space before", "Add or remove 12 pt space before the paragraph"),
-          cmd("home.space-after", "spaceAfter", "Space after", "Add or remove 12 pt space after the paragraph"),
-          cmd("home.hanging-indent", "hanging", "Hanging", "Hanging indent, half an inch"),
-          cmd("home.first-line", "firstLine", "First line", "First line indent, half an inch"),
-          cmd("home.indent-right", "indentRight", "Increase right", "Increase the right indent by half an inch"),
-          cmd("home.outdent-right", "outdentRight", "Decrease right", "Decrease the right indent by half an inch"),
-          cmd("home.double-underline", "doubleUnderline", "Double underline", "Double underline"),
-          cmd("home.caps", "caps", "All caps", "All caps"),
-          cmd("home.small-caps", "smallCaps", "Small caps", "Small caps"),
-          cmd("home.double-strike", "doubleStrike", "Double strikethrough", "Double strikethrough"),
-          cmd("home.hidden", "hidden", "Hidden", "Hidden text"),
-          cmd("home.expand-spacing", "expandSpacing", "Expand", "Expand character spacing"),
-          cmd("home.condense-spacing", "condenseSpacing", "Condense", "Condense character spacing"),
-          cmd("home.scale-up", "scaleUp", "Scale up", "Increase character scale"),
-          cmd("home.scale-down", "scaleDown", "Scale down", "Decrease character scale"),
+          cmd("home.bold", "bold", "Bold", "Bold (Ctrl+B)"),
+          cmd("home.italic", "italic", "Italic", "Italic (Ctrl+I)"),
+          cmd("home.underline", "underline", "Underline", "Underline (Ctrl+U)"),
+          pick("font", cmd("home.font-color", "color", "Font color", "Set the font color")),
+          pick("highlight", cmd("home.highlight", "highlight", "Highlight", "Text highlight")),
+          cmd("home.grow-font", "grow", "Grow font", "Increase the font size"),
+          cmd("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
         ],
       },
-      align,
       {
         id: "Styles",
         items: [
@@ -140,14 +117,36 @@ export const MANIFEST = {
       },
       {
         id: "Lists",
-        items: [cmd("home.bullets", "bullet", "Bullets"), cmd("home.numbering", "numbering", "Numbering")],
+        items: [
+          cmd("home.bullets", "bullet", "Bullets"),
+          cmd("home.numbering", "numbering", "Numbering"),
+          cmd("home.outdent", "outdent", "Decrease indent"),
+          cmd("home.indent", "indent", "Increase indent"),
+        ],
       },
       {
-        id: "Tables",
+        id: "Alignment",
         items: [
-          cmd("insert.page-break", "pageBreak", "Page break", "Insert a page break"),
+          cmd("home.align-left", "left", "Align left"),
+          cmd("home.align-center", "center", "Center"),
+          cmd("home.align-right", "right", "Align right"),
+          cmd("home.align-justify", "justify", "Justify"),
+          cmd("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing"),
+        ],
+      },
+      nav("Pages", "page"),
+      { id: "Editing", items: [find] },
+      {
+        id: "Insert",
+        items: [
           cmd("insert.picture", "picture", "Picture", "Insert a picture"),
           cmd("insert.table", "table", "Table", "Insert a table"),
+          cmd("insert.page-break", "pageBreak", "Page break", "Insert a page break"),
+        ],
+      },
+      {
+        id: "Table",
+        items: [
           cmd("table.insert-row", "rowAdd", "Insert row"),
           cmd("table.delete-row", "rowDel", "Delete row"),
           cmd("table.insert-column", "colAdd", "Insert column"),
@@ -156,8 +155,61 @@ export const MANIFEST = {
           cmd("table.delete", "tableDel", "Delete table"),
         ],
       },
-      nav("Pages", "page"),
-      { id: "Editing", items: [find] },
+      {
+        id: "More font",
+        items: [
+          cmd("home.font-name", "font", "Font", "Set the font name"),
+          cmd("home.font-size", "fontSize", "Font size", "Set the font size"),
+          cmd("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)"),
+          cmd("home.subscript", "subscript", "Subscript"),
+          cmd("home.superscript", "superscript", "Superscript"),
+          cmd("home.double-underline", "doubleUnderline", "Double underline", "Double underline"),
+          cmd("home.double-strike", "doubleStrike", "Double strikethrough", "Double strikethrough"),
+          cmd("home.caps", "caps", "All caps", "All caps"),
+          cmd("home.small-caps", "smallCaps", "Small caps", "Small caps"),
+          cmd("home.hidden", "hidden", "Hidden", "Hidden text"),
+          cmd("home.expand-spacing", "expandSpacing", "Expand", "Expand character spacing"),
+          cmd("home.condense-spacing", "condenseSpacing", "Condense", "Condense character spacing"),
+          cmd("home.scale-up", "scaleUp", "Scale up", "Increase character scale"),
+          cmd("home.scale-down", "scaleDown", "Scale down", "Decrease character scale"),
+        ],
+      },
+      {
+        id: "Paragraph",
+        items: [
+          pick("shading", cmd("home.shading", "shade", "Shade", "Paragraph shading")),
+          cmd("home.space-before", "spaceBefore", "Space before", "Add or remove 12 pt space before the paragraph"),
+          cmd("home.space-after", "spaceAfter", "Space after", "Add or remove 12 pt space after the paragraph"),
+          cmd("home.first-line", "firstLine", "First line", "First line indent, half an inch"),
+          cmd("home.hanging-indent", "hanging", "Hanging", "Hanging indent, half an inch"),
+          cmd("home.indent-right", "indentRight", "Increase right", "Increase the right indent by half an inch"),
+          cmd("home.outdent-right", "outdentRight", "Decrease right", "Decrease the right indent by half an inch"),
+          cmd("home.page-break-before", "pageBreakBefore", "Page break before", "Start this paragraph on a new page"),
+        ],
+      },
+      {
+        id: "Borders",
+        items: [
+          cmd("home.border-bottom", "borderBottom", "Bottom border", "Toggle the paragraph bottom border"),
+          cmd("home.border-top", "borderTop", "Top border", "Toggle the paragraph top border"),
+          cmd("home.border-left", "borderLeft", "Left border", "Toggle the paragraph left border"),
+          cmd("home.border-right", "borderRight", "Right border", "Toggle the paragraph right border"),
+          cmd("home.border-double", "borderDouble", "Double border", "Toggle a double paragraph bottom border"),
+          cmd("home.border-dash", "borderDash", "Dashed border", "Toggle a dashed paragraph bottom border"),
+          cmd("home.border-dot", "borderDot", "Dotted border", "Toggle a dotted paragraph bottom border"),
+        ],
+      },
+      {
+        id: "Page setup",
+        items: [
+          cmd("home.landscape", "landscape", "Landscape", "Toggle landscape page orientation"),
+          cmd("home.narrow-margins", "narrowMargins", "Narrow margins", "Narrow the page margins to half an inch"),
+          cmd("home.moderate-margins", "moderateMargins", "Moderate margins", "Set the side margins to three quarters of an inch"),
+          cmd("home.wide-margins", "wideMargins", "Wide margins", "Widen the side margins to two inches"),
+          cmd("home.page-a4", "pageA4", "A4", "Switch the page size to A4"),
+          cmd("home.page-legal", "pageLegal", "Legal", "Switch the page size to US Legal"),
+        ],
+      },
       view,
     ],
   },
@@ -178,8 +230,8 @@ export const MANIFEST = {
       {
         id: "Drawing",
         items: [
-          cmd("home.shape-fill", "fill", "Fill", "Shape fill"),
-          cmd("home.shape-outline", "outline", "Outline", "Shape outline"),
+          pick("fill", cmd("home.shape-fill", "fill", "Fill", "Shape fill")),
+          pick("outline", cmd("home.shape-outline", "outline", "Outline", "Shape outline")),
           cmd("home.shape-dash", "borderDash", "Dashed outline", "Dashed shape outline"),
         ],
       },

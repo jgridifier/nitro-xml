@@ -79,9 +79,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .cfd h2{margin:0;font-size:15px}
 .cfd label{display:grid;gap:4px}
 .cfd [hidden]{display:none}
-.cfd select,.cfd input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:6px 8px;font:inherit}
+.cfd select,.cfd textarea,.cfd input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:6px 8px;font:inherit}
 .cfd .cfd-chk{display:flex;align-items:center;gap:6px}
 .cfd-h{margin:0;color:var(--mut);font-size:var(--nx-text-xs,11px)}
+.cfd-t{display:flex;flex-wrap:wrap;gap:6px}
+.cfd-t button{padding:3px 8px;border:1px solid var(--bd);border-radius:var(--r);background:transparent;color:inherit;font-size:var(--t-sm);cursor:pointer}
 .cfd-a{display:flex;justify-content:flex-end;gap:8px}
 .cfd-a button{padding:6px 16px;border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));color:inherit;font:inherit;cursor:pointer}
 .cfd-a button:hover:not(:disabled){background:var(--hov)}
@@ -110,7 +112,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm button.sg svg .a{stroke:var(--acc)}
 .dm button:disabled{opacity:.42;cursor:default}
 .dm button.hasm::after{content:"\\25B8" / "";margin-left:auto;padding-left:calc(var(--sp) * 2)}
-.dm button[aria-checked=true]::before{content:"\\2713";content:"\\2713" / "";display:inline-block;width:1.2em;margin-left:-1.2em}
+/* The tick stands in the row's own margin, so a ticked entry stays in line with the others. */
+.dm button[aria-checked=true]{position:relative}
+.dm button[aria-checked=true]::before{content:"\\2713";content:"\\2713" / "";position:absolute;left:calc(var(--sp) * 0.4)}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
 .fm button{all:unset;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:2px calc(var(--sp) * 1.5);width:100%;padding:calc(var(--sp) * 1.125) calc(var(--sp) * 2);font-size:var(--t-md);cursor:pointer}
@@ -137,7 +141,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.gal{min-width:64px;padding:0 var(--sp);border-color:var(--bd);background:var(--bg);justify-content:flex-start}
 .rb.gal span{overflow:hidden;text-overflow:ellipsis}
 /* Word's Styles gallery: two rows show, the rest scrolls (the caret's style is kept in view), and the arrow lists them all. */
-.rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2{max-height:58px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2{display:block;height:56px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;scroll-snap-type:y mandatory}
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1{height:28px;scroll-snap-align:start}
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{height:26px;padding:0 calc(var(--sp) * 0.625);line-height:1.2}
 .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .r1>.rb{flex:1 0 76px;max-width:104px}
 .rb.lg[data-testid="ribbon-command-styles-more"]{order:1;min-width:16px;width:16px;height:56px;padding:0;justify-content:center;border-color:var(--bd)}
 .rb.g-title span{font-size:15px;font-weight:300}

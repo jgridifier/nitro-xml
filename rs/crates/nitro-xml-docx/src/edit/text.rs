@@ -294,7 +294,7 @@ fn runs_mut(block: &mut Value) -> Result<&mut Vec<Value>, EditError> {
 /// holds the character before the caret so run formatting is kept (Word behaviour).
 /// Refuse an edit to a redlined (or tracked) paragraph the writer could not save, before
 /// anything changes.
-fn ensure_rewritable(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
+pub(super) fn ensure_rewritable(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
     let redlined = host
         .block_at(block_index)
         .and_then(|b| b.get("runs"))
@@ -471,7 +471,7 @@ pub(crate) fn insert_atom_run(
 
 /// A run that holds something other than text (a picture, a break, a field character, a note
 /// reference, an equation): text never goes inside it.
-pub(super) fn is_atom_run(run: &Value) -> bool {
+pub(crate) fn is_atom_run(run: &Value) -> bool {
     [
         "image",
         "break",

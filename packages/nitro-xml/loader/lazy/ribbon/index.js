@@ -318,9 +318,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     (o.format === "pptx" || o.format === "xlsx" || o.format === "docx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
       : null;
-  // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale.
+  // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale; docx Layout > Paragraph.
   const sizeBoxes =
-    (o.format === "pptx" || o.format === "xlsx") && edit && full
+    edit && full
       ? attachSizeBoxes({ root, act, ch: () => o.el._ch, table: () => tableState(), refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
@@ -334,8 +334,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
   const tablePick =
-    o.format === "pptx" && edit && full
-      ? attachTablePicker({ root, el: o.el, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
+    o.format !== "xlsx" && edit && full
+      ? attachTablePicker({ root, el: o.el, insert: o.format === "docx" ? (r, c) => act("cmd", `insert.table=${r}x${c}`) : undefined, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   const pickers =
     edit && full
@@ -345,9 +345,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     o.format === "pptx" && edit && full
       ? attachLayoutGallery({ root, el: o.el, act, ch: () => o.el._ch, testId, svg, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
-  // xlsx Format as Table: the style gallery (a grid of thumbnails drawn from the engine's style definitions).
+  // xlsx Format as Table and Word's Table Styles: the style gallery (a grid of thumbnails drawn from the engine's style definitions).
   const tables =
-    o.format === "xlsx" && edit && full
+    o.format !== "pptx" && edit && full
       ? attachTableGallery({ root, el: o.el, act, testId, svg, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // xlsx Home > Conditional Formatting: a menu of submenus and preview galleries (cf-menu.js), a chunk fetched on the first press.
@@ -603,6 +603,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   if (o.format === "docx" && edit && full) {
     onEl("nitro-table-context", (e) => setContext("table", !!e.detail.inTable));
+    onEl("nitro-picture-context", (e) => (setContext("picture", e.detail.picked), sync()));
   }
   if (o.format === "docx" && edit) {
     onEl("nitro-parse-complete", showRedlines);
@@ -717,6 +718,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.kd) on = spark?.kind === it.kd;
         if (it.pvf) on = !!pivot && pivotPaneOn;
+        // A button that stands for one value (Word's nine cell alignments) is down while the engine reports it.
+        if (it.p && it.chk) on = ch()?.querySelector(`[data-${it.chk}]`)?.dataset[it.chk] === it.v;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
         // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
         if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
@@ -1019,6 +1022,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (!(m && m.pick)) group(null); // a colour menu still hangs from its button, which may be in an open group
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
+      if (m && m.dlg?.startsWith("word:")) return void wordDialog(m.dlg);
       if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), docFocus, ch(), m.v), fail);
       if (m && (m.dlg === "themecolors" || m.dlg === "themefonts"))
         return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), docFocus, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
@@ -1027,11 +1031,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, m.dlg, ch()), fail);
       if (m && m.sel) return void toggleSelectionPane();
       if (m && m.ap) return void toggleAnimationPane();
-      return void (m && act("cmd", m.c).catch(fail));
+      return void (m && act("cmd", m.c).catch(refused(m)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
+      if (it.dlg?.startsWith("word:")) return void (group(null), wordDialog(it.dlg));
       if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
       if (it.dlg === "smartart") return void (group(null), import("./smartart-dialog.js").then((d) => d.openSmartArtDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
       if (it.dlg === "equation") return void (group(null), import("./equation-dialog.js").then((d) => d.openEquationDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
@@ -1048,7 +1053,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.uh) return void (group(null), uhPress(t, it));
-      if (it.tbl && tables) return void (group(null), tables.press(t, it));
+      if (it.tbl && tables && (it.gallery || o.format === "xlsx")) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t, !!it.chg));
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: null, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
@@ -1071,7 +1076,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail), back(e));
-      if (it.c) return void (group(null), act("cmd", it.c).catch(fail), back(e));
+      if (it.c) return void (group(null), act("cmd", it.c).catch(refused(it)), back(e));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
     if (t.closest(".pane, .sheets")) {
@@ -1122,6 +1127,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const left = !at || at === document.body || (at !== o.el && !at.getClientRects().length) || (at.localName === "button" && at.closest(".rib, .tb, .foot") && !at.closest("[role=menu], .rg[data-open]"));
     if (left) docFocus.focus();
   });
+  /** What a press the engine refused does: the error event, and in Word a message box with the reason (it did nothing one could see). */
+  const refused = (it) => (e) => {
+    fail(e);
+    if (o.format === "docx") import("./word-dialogs.js").then((d) => d.showRefusal(root, it.l, e, docFocus)).catch(fail);
+  };
+  /** One of Word's small dialogs (`word:<kind>`, word-dialogs.js). */
+  const wordDialog = (dlg) => import("./word-dialogs.js").then((d) => d.openWordDialog(dlg.slice(5), root, (id) => act("cmd", id), docFocus, ch(), o.el)).catch(fail);
   const menuEl = $(".fm");
   function menu(open) {
     if (!menuEl) return;
@@ -1403,7 +1415,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       }
       await comments.refresh();
     } catch (e) {
-      fail(e);
+      refused({ l: "Comments" })(e);
     }
   }
   root.addEventListener("nitro-comments-pane", () => sync());

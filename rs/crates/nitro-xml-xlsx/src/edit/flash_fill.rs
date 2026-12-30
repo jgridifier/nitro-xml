@@ -8,6 +8,7 @@
 //! start at each letter of the first example are priced, fixed letters and odd places being dear, and the cheapest lists
 //! are tried on the other examples in turn.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashMap;
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError, EditScope};
@@ -317,7 +318,7 @@ fn steps(example: &Example, others: &[Example], sample: &[Vec<String>], from: us
     }
     let mut out: Vec<Step> = found.into_values().collect();
     // A fixed order, so that the same sheet always fills the same way.
-    out.sort_by(|a, b| {
+    out.small_sort_by(|a, b| {
         a.cost
             .total_cmp(&b.cost)
             .then_with(|| format!("{:?}", a.piece).cmp(&format!("{:?}", b.piece)))
@@ -352,7 +353,7 @@ fn learn(examples: &[Example], sample: &[Vec<String>]) -> Option<Vec<Piece>> {
                 list.push((step.cost + tail + 0.5, s, rank));
             }
         }
-        list.sort_by(|a, b| {
+        list.small_sort_by(|a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
         });
@@ -404,7 +405,7 @@ fn plan(host: &XlsxHost, sheet_index: u32, args: &Value) -> Result<Plan, EditErr
     let mut inputs: Vec<u32> = (region.start.col..=region.end.col)
         .filter(|c| *c != at.col)
         .collect();
-    inputs.sort_by_key(|c| (c.abs_diff(at.col), *c));
+    inputs.small_sort_by_key(|c| (c.abs_diff(at.col), *c));
     inputs.truncate(MAX_INPUTS);
     inputs.sort_unstable();
     let text = |row: u32, col: u32| shown(&host.workbook, sheet, &index, row, col);

@@ -14,6 +14,7 @@
 //! list and never on the grid, so a sheet with a million blank cells costs one pass over its rows, not a million
 //! cells.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::address::{MAX_COL, MAX_ROW};
@@ -295,7 +296,7 @@ fn rects_of_cells(mut cells: Vec<(u32, u32)>) -> Result<Vec<CellRange>, SpecialE
 /// Sort row-major by top-left, drop duplicates and rectangles inside another.
 fn tidy(mut rects: Vec<CellRange>) -> Vec<CellRange> {
     let key = |r: &CellRange| (r.start.row, r.start.col, r.end.row, r.end.col);
-    rects.sort_by_key(key);
+    rects.small_sort_by_key(key);
     rects.dedup();
     let inside = |a: &CellRange, b: &CellRange| {
         a != b
@@ -666,7 +667,7 @@ fn conditional_formats(
             .filter(|(_, ranges)| ranges.iter().any(|r| contains(r, at)))
             .flat_map(|(k, _)| k.iter())
             .collect();
-        keys.sort();
+        keys.small_sort();
         keys.dedup();
         keys
     };
@@ -837,7 +838,7 @@ fn merge_rects(mut rects: Vec<CellRange>) -> Vec<CellRange> {
                     (r.start.row, r.end.row, r.start.col, r.end.col)
                 }
             };
-            rects.sort_by_key(key);
+            rects.small_sort_by_key(key);
             let mut out: Vec<CellRange> = Vec::with_capacity(rects.len());
             for r in rects {
                 if let Some(last) = out.last_mut() {

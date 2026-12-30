@@ -18,6 +18,7 @@
 //! picture bullet, a namespace prefix that means something else in the stored copy) is refused
 //! at planning time, so the paragraph that needs it stays as stored and the report says why.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -185,7 +186,7 @@ impl Work {
         if !self.touched() {
             return None;
         }
-        self.edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        self.edits.small_sort_by_key(|e| std::cmp::Reverse(e.0));
         for (a, b, text) in std::mem::take(&mut self.edits) {
             self.xml.replace_range(a..b, &text);
         }
@@ -557,7 +558,7 @@ pub(crate) fn merge_comments(
 
     // Existing comments: edits, resolved state and deletions made here.
     let mut base_ids: Vec<&String> = canon.base.keys().collect();
-    base_ids.sort_by_key(|id| (id.parse::<u64>().unwrap_or(u64::MAX), (*id).clone()));
+    base_ids.small_sort_by_key(|id| (id.parse::<u64>().unwrap_or(u64::MAX), (*id).clone()));
     for id in base_ids {
         let bc = &canon.base[id];
         let (mc, tc) = (canon.mine.get(id), canon.theirs.get(id));
@@ -1023,7 +1024,7 @@ impl ListPlanner {
         w.edits.push((abs_at, abs_at, abstracts));
         // Stable order when both land at one spot: edits apply from the end, so put the nums
         // (pushed first) after the abstracts.
-        w.edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        w.edits.small_sort_by_key(|e| std::cmp::Reverse(e.0));
         if let Some(p) = w.finish_ordered() {
             out.parts.push(p);
         }

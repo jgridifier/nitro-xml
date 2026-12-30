@@ -284,7 +284,11 @@ async function editDemo(page, base, demo, shotDir) {
 
 	const mid = stateOf(demo.format, await packageBytes(page, demo.format));
 	if (demo.structure === 'slide') await clickButton(page, ['New Slide', 'New slide'], 'Insert');
-	else await clickButton(page, ['Insert a table', 'Table'], 'Insert');
+	else {
+		await clickButton(page, ['Insert a table', 'Table'], 'Insert');
+		// The full ribbon opens Word's grid of sizes; the embedded toolbar puts a table in at once.
+		if (demo.mode === 'full') await page.getByTestId('table-picker-cell-2x2').click();
+	}
 	const structured = await waitState(
 		page,
 		demo.format,

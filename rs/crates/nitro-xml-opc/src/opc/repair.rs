@@ -10,6 +10,7 @@
 //! `defaulted` or `truncated`). Nothing is dropped silently. Zip-level safety limits are not
 //! repairs: a hostile file is still refused with its named error.
 
+use crate::small_sort::SmallSort;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -569,7 +570,7 @@ pub fn repair_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, RepairError> {
     // Pass 3: rewrite the owners (and their .rels), and apply the enum rules everywhere else.
     let none: HashSet<String> = HashSet::new();
     let mut keys: Vec<String> = texts.keys().cloned().collect();
-    keys.sort();
+    keys.small_sort();
     for key in keys {
         if removed.contains(&key) {
             continue;

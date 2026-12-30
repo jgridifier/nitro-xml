@@ -13,6 +13,7 @@ export const TAB_TIPS = {
   Home: "H",
   Insert: "N",
   "Page Layout": "P",
+  References: "S",
   Layout: "P",
   Formulas: "M",
   Data: "A",
@@ -238,8 +239,16 @@ export const CONTROL_TIPS = {
       "home.align-justify": "AJ",
       "home.replace": "R",
     },
-    Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B" },
-    Layout: { "layout.margins": "M", "layout.orientation": "O", "layout.size": "SZ", "layout.columns": "J" },
+    Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B", "insert.blank-page": "NP", link: "I", "insert.header": "H", "insert.footer": "O", "insert.page-number": "NU", "insert.date": "D" },
+    Design: { "design.theme": "TH", "design.colors": "TC", "design.fonts": "TF", "design.watermark": "PW", "design.page-color-options": "PC", "design.page-borders": "PB" },
+    References: { "references.toc": "T", "references.toc=update": "U", "references.footnote": "F", "references.endnote": "E", "references.caption": "P" },
+    Layout: { "layout.margins": "M", "layout.orientation": "O", "layout.size": "SZ", "layout.columns": "J", "insert.break": "B" },
+    "Picture Format": { "picture.change": "E", "format.alt-text": "AT", "picture.wrap": "TW", "picture.position": "PO", "picture.delete": "D", "format.height": "H", "format.width": "W" },
+    "Table Design": { "tabledesign.styles": "S", "tabledesign.shading-options": "H", "tabledesign.borders": "B" },
+    "Table Layout": {
+      "tablelayout.row-above": "A", "tablelayout.row-below": "E", "tablelayout.col-left": "L", "tablelayout.col-right": "R", "tablelayout.merge": "M", "tablelayout.split": "P",
+      "tablelayout.split-table": "Q", "tablelayout.autofit": "F", "tablelayout.margins": "N", "tablelayout.sort": "SO", "tablelayout.repeat-header": "J", "tablelayout.to-text": "V",
+    },
   },
 };
 

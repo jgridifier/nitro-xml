@@ -3,9 +3,28 @@
 
 ## Unreleased
 
+- Word: undoing a paste puts the cursor back where it went in and scrolls there; it stayed a page away, with the cursor in the first paragraph.
+- Word: a ribbon button that cannot do what it says (Update Table with no table of contents, Accept with no change) tells why in a message box; it did nothing visible.
+- The engine is about 1 MB smaller before compression: sorts and undo steps share one compiled copy instead of one per use.
+- Word: copy and paste keep fonts, colors, links, styles and lists, inside a document and from web pages, mail and Word; it was always plain text. Copied text also goes to other programs with its look. Home > Paste works (it did nothing), with Keep Source Formatting and Keep Text Only (Ctrl+Shift+V) under it, and it pastes pictures. Cells copied in Excel, Google Sheets or a web page come in as a table.
+- Word: the embedded toolbar keeps bold, italic, underline, color, styles, lists and alignment on the bar and shows which are on; they were all in the More menu at any width. The More menu has two columns, headings and scrolls. Font color, Highlight and Shading (and Fill and Outline in PowerPoint) open the color menu there too; they applied one fixed color.
+- Word: Home > Styles shows whole rows, and a ticked menu entry lines up with the others.
+- Word: a References tab. Table of Contents lists the headings with dots and page numbers, and Update Table reads them again; footnotes and endnotes are typed in a dialog, which also changes the one at the cursor; captions number themselves. All are real Word fields.
+- Word: a Design tab: themes, theme colors and fonts, watermarks, page color and page borders. Page color and page borders that came with a file now show too.
+- Word: Accept and Reject are one split button each, like PowerPoint's.
+- Word: pictures can be picked, resized with handles, dragged and deleted, with a Picture Format tab: change picture, alt text, text wrapping, alignment and size. Works on pictures that came with the file.
+- Word: a Table Design tab, and a Table Layout tab with the rest of Word's commands. Design has the style options, a gallery of 40 table styles in the document's colors, cell shading and borders. Layout merges and splits cells, splits the table, sets row heights and column widths, distributes and autofits them, aligns text nine ways, sets cell margins and the table's position, sorts, repeats header rows and turns a table into text. All of it works on the selected cells.
+- Word: rows and columns can be added and deleted in tables with merged cells. The merged cell grows or shrinks; it used to be refused.
+- Word: a table style's text now shows as Word shows it (bold and white headers, no space after paragraphs), and its bands start below the header row.
+- Word: Insert > Pictures puts in the file you pick (PNG, JPEG, GIF, BMP or SVG), at its own size or fitted to the column; it used to insert a placeholder dot. An image can also be pasted.
+- Word: Insert > Table has the rows and columns grid. The table fills the text column, has lines, and takes the cursor.
+- Word: links. Insert > Link or Ctrl+K links the selected text, changes the link at the cursor or types a new one; Remove Link takes it away.
+- Word: headers, footers and page numbers. Insert > Header and Footer edit the text at the left, center and right, with page number, page count and date; Page Number puts the number at the top or bottom of the page.
+- Word: Insert has Blank Page, Comment and Date & Time. A page break goes where the cursor is, and Ctrl+Enter makes one.
+- Word: Layout has Breaks (page, column and four kinds of section break), Custom Margins, More Paper Sizes, and boxes for indents and for the space before and after a paragraph.
 - Word: every Home button works on the selected text and keeps it selected. Effects, borders, shading, spacing, indents and lists used to change the caret's paragraph and drop the selection. With nothing selected, a character button takes the word at the caret or waits for the text you type next, as in Word.
 - Word: Font Color, Text Highlight Color and Shading have palettes with the document's theme colors. A theme color is saved as one, so it follows the theme.
-- Word: Home has Format Painter, Clear All Formatting, Change Case, seven kinds of underline, bullet and number styles, a line spacing menu with a Paragraph dialog, No / All / Outside / Inside Borders, and a menu of every quick style. Ctrl+Alt+1, 2 and 3 set headings, Ctrl+Shift+C and Ctrl+Shift+V copy a format, Ctrl+Space clears it, Ctrl+Shift+> and Ctrl+Shift+< size the text.
+- Word: Home has Format Painter, Clear All Formatting, Change Case, seven kinds of underline, bullet and number styles, a line spacing menu with a Paragraph dialog, No / All / Outside / Inside Borders, and a menu of every quick style. Ctrl+Alt+1, 2 and 3 set headings, Ctrl+Alt+C and Ctrl+Alt+V copy a format, Ctrl+Space clears it, Ctrl+Shift+> and Ctrl+Shift+< size the text.
 - Word: the ribbon shows the font, size, color, style, alignment and list of the text at the caret inside table cells too, and what a style gives counts (a bold heading lights Bold).
 - Word: Layout has menus for margins, orientation, paper size and columns that show what the page has now. They change the caret's section only.
 - Word: borders added from the ribbon are half a point wide, as in Word; they were 1.5 points.

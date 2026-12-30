@@ -4,6 +4,7 @@
 use crate::model::{Border, BorderEdge, Fill, Font, ThemePalette};
 use crate::view::colors::resolve_color;
 use crate::view::types::{BordersView, EdgeView, FillView, FontView};
+use nitro_xml_opc::small_sort::SmallSort;
 
 const BLACK: &str = "#000000";
 const WHITE: &str = "#FFFFFF";
@@ -113,7 +114,7 @@ pub fn fill_view(
             stops,
         } => {
             let mut stops_sorted = stops.clone();
-            stops_sorted.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap());
+            stops_sorted.small_sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap());
             let stops_css: Vec<String> = stops_sorted
                 .iter()
                 .map(|s| {

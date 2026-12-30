@@ -14,8 +14,8 @@ use std::hash::{DefaultHasher, Hasher};
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::view_refresh::{
-    block_comment_ids, links_of, marks_of, picture_runs, plain_block_flags, saved_comment_ids,
-    table_has_context, table_part_refs, view_paragraph_comment_context,
+    block_comment_ids, links_of, marks_of, picture_runs, plain_block_flags, same_pictures,
+    saved_comment_ids, table_has_context, table_part_refs, view_paragraph_comment_context,
     view_paragraph_is_context_free, SourceBlocks,
 };
 use nitro_xml_docx::Relayout;
@@ -441,7 +441,7 @@ impl DocxState {
                 if !plain[i]
                     || !context_free
                     || !same_but_look(old, new)
-                    || picture_runs(old) != picture_runs(new)
+                    || !same_pictures(&picture_runs(old), &picture_runs(new))
                     || !links_of(new).iter().all(|l| links_of(old).contains(l))
                 {
                     return Ok(false);
@@ -449,7 +449,8 @@ impl DocxState {
                 let Some(view_id) = old.get("id").and_then(|v| v.as_str()) else {
                     return Ok(false);
                 };
-                match source.view_paragraph(host, new, view_id, numbering_part_exists)? {
+                let pictures = picture_runs(old);
+                match source.view_paragraph(host, new, view_id, numbering_part_exists, &pictures)? {
                     Some(block) if marks_of(&block) == marks_of(old) => patches.push((i, block)),
                     _ => return Ok(false),
                 }
@@ -566,11 +567,10 @@ impl DocxState {
                     .is_some_and(|name| styles.is_some_and(|s| s.get(name).is_some())))
                 && (numbering.is_none() || old.iter().any(|o| o.get("numbering") == numbering))
         };
-        let pictures = |blocks: &[Value]| -> Vec<Value> {
-            blocks.iter().flat_map(picture_runs).cloned().collect()
-        };
+        let shown: Vec<&Value> = old.iter().flat_map(picture_runs).collect();
+        let pictures: Vec<&Value> = new.iter().flat_map(picture_runs).collect();
         if !new.iter().all(known)
-            || pictures(old) != pictures(new)
+            || !same_pictures(&shown, &pictures)
             || !new
                 .iter()
                 .flat_map(links_of)
@@ -579,9 +579,12 @@ impl DocxState {
             return Ok(false);
         }
         let mut blocks = Vec::with_capacity(inserted);
+        let mut next_picture = 0;
         for (k, block) in new.iter().enumerate() {
             let id = format!("p{}", at + k);
-            match source.view_paragraph(host, block, &id, numbering_part_exists)? {
+            let own = next_picture..next_picture + picture_runs(block).len();
+            next_picture = own.end;
+            match source.view_paragraph(host, block, &id, numbering_part_exists, &shown[own])? {
                 Some(view) => blocks.push(view),
                 None => return Ok(false),
             }
@@ -639,7 +642,7 @@ const MAX_SPLICE: usize = 200;
 const MAX_CONTEXT_STEPS: usize = 16;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::transport::StringTable;
     use nitro_xml_render::MeasureBatch;
@@ -664,7 +667,7 @@ mod tests {
 
     /// Lay the view out the way `process_frame` does, answering every probe with a deterministic
     /// width, until the whole document is laid out.
-    fn settle(state: &mut DocxState) {
+    pub(crate) fn settle(state: &mut DocxState) {
         settle_with(state, &mut MeasureBatch::new(), &mut StringTable::new());
     }
 
@@ -781,6 +784,13 @@ mod tests {
         "home.highlight=00FF00",
         "home.change-case=toggle",
         "home.clear-format",
+        r#"insert.link={"href":"https://example.com","text":"here"}"#,
+        r#"insert.link={"remove":true}"#,
+        "insert.text=May 4",
+        "insert.page-break",
+        "insert.break=nextPage",
+        "insert.table=2x2",
+        "insert.page-number=bottom:center",
         "review.track-on",
         "review.track-off",
         "edit.undo",
@@ -788,6 +798,15 @@ mod tests {
         "tablelayout.row-below",
         "tablelayout.col-right",
         "tablelayout.delete-row",
+        "tablelayout.merge",
+        "tablelayout.split=2x2",
+        "tablelayout.align=middle-right",
+        "tablelayout.sort=desc",
+        "tablelayout.to-text",
+        "tabledesign.style=GridTable4-Accent2",
+        "tabledesign.banded-rows",
+        "tabledesign.shading=scheme:accent1",
+        "tabledesign.borders=outside",
         "review.view-final",
         "review.view-all",
     ];

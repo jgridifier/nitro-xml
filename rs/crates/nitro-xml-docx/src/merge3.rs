@@ -28,6 +28,7 @@
 //! the stored copy has it and is listed under `unmerged`, as are other changes outside the body
 //! (settings, changed list definitions) and paragraphs moved here. Nothing is dropped silently.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -135,7 +136,7 @@ pub fn merge3(
         .filter(|(id, c)| m.nums.get(*id).is_some_and(|mc| mc != *c))
         .map(|(id, _)| id)
         .collect();
-    redefined.sort();
+    redefined.small_sort();
     for id in redefined {
         report.unmerged(json!({ "what": "numbering", "numId": id }));
     }
@@ -328,7 +329,7 @@ fn other_part_changes(
             names.push(n.to_owned());
         }
     }
-    names.sort();
+    names.small_sort();
     let mut out = Vec::new();
     for name in names {
         let skip = name == DOCUMENT
@@ -493,7 +494,7 @@ fn canon_into(el: &Element, out: &mut String) {
     out.push_str(&el.local);
     let mut attrs: Vec<&nitro_xml_opc::xml::Attr> =
         el.attrs.iter().filter(|a| !ignored_attr(a)).collect();
-    attrs.sort_by(|x, y| (x.ns.as_deref(), &x.local).cmp(&(y.ns.as_deref(), &y.local)));
+    attrs.small_sort_by(|x, y| (x.ns.as_deref(), &x.local).cmp(&(y.ns.as_deref(), &y.local)));
     for a in attrs {
         out.push(' ');
         if let Some(ns) = &a.ns {
@@ -651,7 +652,7 @@ fn unique_pairs(bi: &[usize], oj: &[usize], bc: &[String], oc: &[String]) -> Vec
         .filter(|e| e.0 == 1 && e.2 == 1)
         .map(|e| (e.1, e.3))
         .collect();
-    pairs.sort_by_key(|p| p.1);
+    pairs.small_sort_by_key(|p| p.1);
     lis(&pairs).into_iter().map(|k| pairs[k]).collect()
 }
 

@@ -73,14 +73,14 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+R | home.fill-right | Fill Right |
 | docx, pptx | Mod+F | home.find | Find |
 | xlsx | Mod+F | home.find | Find |
-| docx | Mod+Shift+C | home.format-copy | Copy Formatting |
+| docx | Mod+Alt+C, Mod+Shift+C | home.format-copy | Copy Formatting |
 | pptx | Mod+Shift+C | home.format-copy | Copy Formatting |
 | xlsx | Mod+Shift+C | home.format-copy | Copy Formatting |
 | xlsx | Mod+Shift+$, Mod+Shift+code:Digit4 | home.format-currency | Currency format |
 | xlsx | Mod+Shift+#, Mod+Shift+code:Digit3 | home.format-date | Date format |
 | xlsx | Mod+Shift+~, Mod+Shift+code:Backquote | home.format-general | General number format |
 | xlsx | Mod+Shift+!, Mod+Shift+code:Digit1 | home.format-number | Number format |
-| docx | Mod+Shift+V | home.format-paste | Paste Formatting |
+| docx | Mod+Alt+V | home.format-paste | Paste Formatting |
 | pptx | Mod+Shift+V | home.format-paste | Paste Formatting |
 | xlsx | Mod+Shift+V | home.format-paste | Paste Formatting |
 | xlsx | Mod+Shift+%, Mod+Shift+code:Digit5 | home.format-percent | Percentage format |
@@ -111,7 +111,9 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+U, Mod+4 | home.underline | Underline |
 | pptx | Mod+Shift+G | home.ungroup | Ungroup |
 | xlsx | Alt+F1 | insert.chart-column | Insert an embedded chart |
+| docx | Mod+K | insert.link | Link |
 | xlsx | Mod+K | insert.link | Insert link |
+| docx | Mod+Enter | insert.page-break | Page Break |
 | pptx | Mod+M | insert.slide | New Slide |
 | xlsx | Mod+T, Mod+L | insert.table | Create a table |
 | pptx | Mod+Alt+M | review.comment-new | New Comment |

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/layout/wrap.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashMap;
 
 use super::paragraph_layout::LineBoxInsets;
@@ -51,7 +52,7 @@ pub fn same_exclusions(
 ) -> bool {
     fn key(map: &HashMap<usize, Vec<Exclusion>>) -> String {
         let mut entries: Vec<_> = map.iter().collect();
-        entries.sort_by_key(|(k, _)| *k);
+        entries.small_sort_by_key(|(k, _)| *k);
         serde_json::to_string(
             &entries
                 .iter()

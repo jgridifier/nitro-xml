@@ -16,6 +16,7 @@ mod prepass;
 mod show_setup_xml;
 pub(crate) mod slide_xml;
 mod smartart_xml;
+use nitro_xml_opc::small_sort::SmallSort;
 pub use prepass::prepared_package;
 pub use slide_xml::link_rel_id;
 mod structure;
@@ -420,7 +421,7 @@ pub(crate) fn next_layout_override(
             Some((num, file.to_owned()))
         })
         .collect();
-    layouts.sort_by_key(|(n, _)| *n);
+    layouts.small_sort_by_key(|(n, _)| *n);
     layouts.dedup_by(|a, b| a.1 == b.1);
     if layouts.len() < 2 {
         return Ok(None);

@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/paragraph-styles.ts and
 // character-styles.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Map, Value};
 
 use nitro_xml_opc::xml::{parse_xml_str, Document, Element};
@@ -519,7 +520,7 @@ pub fn quick_paragraph_styles(
             Value::Object(row),
         ));
     }
-    rows.sort_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
+    rows.small_sort_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
     rows.into_iter().map(|r| r.4).collect()
 }
 
@@ -666,6 +667,22 @@ pub fn resolve_paragraph_formatting(paragraph: &ParagraphProps, catalog: &Value)
         }
     }
     Value::Object(result)
+}
+
+/// What the paragraph's style (the default one without a name) and its ancestors say, without the document defaults.
+pub fn own_style_formatting(style: Option<&str>, catalog: Option<&Value>) -> Map<String, Value> {
+    let styles = catalog
+        .and_then(|c| c.get("styles"))
+        .and_then(|s| s.as_object());
+    let default = styles.and_then(|m| {
+        m.values()
+            .find(|s| s.get("isDefault") == Some(&json!(true)))
+            .and_then(|s| s.get("id"))
+            .and_then(|v| v.as_str())
+    });
+    let mut out = Map::new();
+    apply_style(style.or(default), styles, &mut out);
+    out
 }
 
 fn apply_style(

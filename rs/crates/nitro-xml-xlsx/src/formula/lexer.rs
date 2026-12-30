@@ -3,6 +3,7 @@
 // changes listed in PROVENANCE.md.
 //! Formula lexer. Offsets are UTF-16 code units, matching JavaScript string indexes.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::sync::LazyLock;
 
 use crate::address::{column_index, MAX_COL, MAX_ROW};
@@ -24,7 +25,7 @@ const ERROR_CODES: &[&str] = &[
 
 static ERRORS_BY_LENGTH: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     let mut codes = ERROR_CODES.to_vec();
-    codes.sort_by_key(|code| std::cmp::Reverse(code.len()));
+    codes.small_sort_by_key(|code| std::cmp::Reverse(code.len()));
     codes
 });
 

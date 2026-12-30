@@ -13,6 +13,7 @@ pub mod drawingml;
 pub mod edit;
 pub mod fonts;
 pub mod opc;
+pub mod small_sort;
 pub mod write;
 pub mod xml;
 pub mod zip;

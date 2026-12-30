@@ -46,7 +46,8 @@ case no longer exists. Remove the entry once the reference is fixed.
 Word shows the runs inside inline content controls, smart tags and inline custom XML; the
 upstream reference drops them. Every docx oracle (styles/body, shell, layout, and this visual
 gate's TS side) gets a copy with those wrappers unwrapped (`parity/oracle/office_visible_docx.py`),
-so the rest of each comparison stays exact. Rust reads the original file and its output is the
+so the rest of each comparison stays exact. For the layout gate and this one the copy also spells out the paragraph
+spacing a table style gives (Word applies it, the reference does not; poi-Bug54849.docx, Table Grid). Rust reads the original file and its output is the
 same on both copies. Today this touches poi-Bug54849.docx, poi-drawing.docx,
 poi-form_footnotes.docx and poi-60316.dotx; the docx gate notes list them on every run.
 

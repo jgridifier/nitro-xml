@@ -99,6 +99,7 @@ pub fn shell_op_edits(op: &str) -> bool {
                 | "comments"
                 | "quick-styles"
                 | "docx-word-at"
+                | "docx-copy"
                 | "docx-relayout-stats"
                 | "headings"
                 | "gridlines"
@@ -310,6 +311,7 @@ mod tests {
             "zoom-in",
             "find-query",
             "host-range",
+            "docx-copy",
             "ui",
         ] {
             assert!(!shell_op_edits(op), "{op} only changes the view");

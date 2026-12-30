@@ -6,6 +6,7 @@
 //! inside one undo step.
 
 use crate::render::rotate_about;
+use nitro_xml_opc::small_sort::SmallSort;
 
 /// What an Align / Distribute command does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +113,7 @@ pub fn plan(
             let total: f64 = boxes.iter().map(|(_, b)| span(b).1 - span(b).0).sum();
             let gap = (end - start - total) / (boxes.len() - 1) as f64;
             let mut order: Vec<&Bounds> = boxes.iter().collect();
-            order.sort_by(|a, b| span(&a.1).0.total_cmp(&span(&b.1).0));
+            order.small_sort_by(|a, b| span(&a.1).0.total_cmp(&span(&b.1).0));
             let mut cursor = start;
             for (id, b) in order {
                 let (s, e) = span(b);

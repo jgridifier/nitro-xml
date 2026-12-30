@@ -23,6 +23,8 @@ describe("PowerPoint Picture Format", () => {
     assert.deepEqual([...shape].filter((c) => c.startsWith("picture.")), []);
     assert.ok(shape.has("format.alt-text") && shape.has("format.width"));
     assert.equal(CONTEXT_TABS["Picture Format"], "picture");
-    for (const f of ["docx", "xlsx"]) assert.equal(tabsFor(f, "Page", true)["Picture Format"], undefined);
+    assert.equal(tabsFor("xlsx", "Sheet", true)["Picture Format"], undefined);
+    // Word has its own, without the tools its engine lacks.
+    assert.ok(!commands(tabsFor("docx", "Page", true)["Picture Format"]).has("picture.crop"));
   });
 });

@@ -6,11 +6,15 @@
 //! controls show for the caret (`*_state`, hidden `data-*` spans the shell reads after every chrome refresh, so they
 //! have to be cheap: no layout, no whole-document walk).
 
+mod design;
 mod home;
 mod insert;
 mod layout;
 mod picture;
+mod references;
 mod table;
+
+pub(crate) use picture::Picked;
 
 use crate::docx::DocxState;
 use crate::office_edit::OfficeEffect;
@@ -27,6 +31,8 @@ pub(crate) fn items() -> impl Iterator<Item = Item> {
         .chain(layout::ITEMS)
         .chain(table::ITEMS)
         .chain(picture::ITEMS)
+        .chain(references::ITEMS)
+        .chain(design::ITEMS)
         .copied()
 }
 
@@ -42,6 +48,8 @@ impl DocxState {
             .or_else(|| self.layout_command(name, arg))
             .or_else(|| self.table_command(name, arg))
             .or_else(|| self.picture_command(name, arg))
+            .or_else(|| self.references_command(name, arg))
+            .or_else(|| self.design_command(name, arg))
     }
 
     /// The hidden state spans of every tab.
@@ -52,6 +60,8 @@ impl DocxState {
             self.layout_state(),
             self.table_state(),
             self.picture_state(),
+            self.references_state(),
+            self.design_state(),
         ]
         .concat()
     }
@@ -91,6 +101,7 @@ const ENGINE_ITEMS: &[Item] = &[
     ("home.cut", "Cut"),
     ("home.copy", "Copy"),
     ("home.paste", "Paste"),
+    ("home.paste-text", "Keep Text Only"),
     ("home.bold", "Bold"),
     ("home.italic", "Italic"),
     ("home.underline", "Underline"),

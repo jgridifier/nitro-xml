@@ -5,6 +5,7 @@
 
 use crate::address::{format_address, format_range};
 use crate::model::{ActiveWorksheet, CellAddress, CellRange, SheetView};
+use nitro_xml_opc::small_sort::SmallSort;
 
 use super::xml_out::{attr_bool, attr_f64, attr_str, attr_u32, el};
 
@@ -309,7 +310,7 @@ pub fn sheet_format_xml(sheet: &ActiveWorksheet, source: Option<&str>) -> String
 
 pub fn cols_xml(sheet: &ActiveWorksheet, xf_of: &[u32]) -> String {
     let mut sorted = sheet.columns.clone();
-    sorted.sort_by_key(|col| col.min);
+    sorted.small_sort_by_key(|col| col.min);
     let mut previous = -1i64;
     let mut out = String::new();
     for column in sorted {

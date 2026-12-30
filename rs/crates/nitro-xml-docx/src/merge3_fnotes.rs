@@ -13,6 +13,7 @@
 //! holding a picture or a link (a relationship) is not copied: the paragraph that needs it stays
 //! as stored and the report says why.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -207,7 +208,7 @@ pub(crate) fn merge_note_part(
     };
     // Notes both copies started from.
     let mut ids: Vec<&String> = inp.bc.keys().collect();
-    ids.sort();
+    ids.small_sort();
     for id in ids {
         let base = &inp.bc[id];
         let mine = inp.mc.get(id);

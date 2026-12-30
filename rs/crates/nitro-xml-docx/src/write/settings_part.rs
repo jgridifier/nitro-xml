@@ -213,6 +213,7 @@ pub fn write_track_setting(
             wants.push(RelWant {
                 type_: SETTINGS.to_owned(),
                 target: "settings.xml".to_owned(),
+                ..RelWant::default()
             });
         }
         None => {}

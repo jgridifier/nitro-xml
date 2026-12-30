@@ -6,6 +6,7 @@
 
 //! Shape command runners: geometry, text, z-order, group, fill and line (#84).
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::any::Any;
 use std::collections::HashSet;
 
@@ -1230,8 +1231,8 @@ pub fn reorder_many(
     let n = elements.len();
     let mut order: Vec<usize> = (0..n).collect();
     match op {
-        ZOrder::BringToFront => order.sort_by_key(|&i| picked(i)),
-        ZOrder::SendToBack => order.sort_by_key(|&i| !picked(i)),
+        ZOrder::BringToFront => order.small_sort_by_key(|&i| picked(i)),
+        ZOrder::SendToBack => order.small_sort_by_key(|&i| !picked(i)),
         ZOrder::BringForward => {
             for i in (0..n.saturating_sub(1)).rev() {
                 if picked(order[i]) && !picked(order[i + 1]) {

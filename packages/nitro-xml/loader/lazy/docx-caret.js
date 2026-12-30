@@ -13,7 +13,7 @@
 import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
 import { copyOrCut } from "./clipboard-copy.js";
-import { isFrameBox } from "./frame-scope.js";
+import { frameOf, isFrameBox } from "./frame-scope.js";
 import { keyTurns } from "./key-turns.js";
 
 const STYLE =
@@ -24,7 +24,9 @@ const STYLE =
 
 const CARET_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
 /** The Home tab acts on the selected text or its paragraphs; the clipboard has its own path. */
-const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste$|find$|replace$)|bold$|italic$|underline$|strike$)/.test(id);
+const isHomeCmd = (id) => /^(home\.(?!cut$|copy$|paste(?:-text)?$|find$|replace$)|bold$|italic$|underline$|strike$|insert\.link=|tabledesign\.|tablelayout\.)/.test(id);
+/** One that can take the selected paragraphs away or move them: the engine places the caret, and the selection goes. */
+const isTableShape = (id) => /^tablelayout\.(merge|split|split-table|to-text|sort|delete-\w+|(row|col)-\w+)(=|$)/.test(id);
 
 export function attach(el) {
   if (el._nxc) return;
@@ -486,7 +488,7 @@ export function attach(el) {
     if (el.readonly || listeners.signal.aborted) { bar.style.display = "none"; return; }
     // The caret shows only while the document has focus (#1071): loading or embedding draws none until the user
     // clicks in or tabs to it, and a re-layout while focus is elsewhere does not bring it back. focusin re-places it.
-    if (!focusInside()) { bar.style.display = "none"; return; }
+    if (!focusInside() || el._nxPicked) { bar.style.display = "none"; return; }
     // Hide caret bar during non-collapsed selection (#561 highlight clarity).
     if (anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown)) {
       bar.style.display = "none";
@@ -647,10 +649,19 @@ export function attach(el) {
 
   const editable = () => el.readonly === false && el.document;
 
+  // Pictures: picking, resizing and moving them (docx-picture.js, its own chunk).
+  let pictures = null;
+  void import("./docx-picture.js").then((m) => {
+    if (listeners.signal.aborted) return;
+    pictures = m.attachPictures(el, { v, dom, blocksOf, hideCaret: () => (bar.style.display = "none"), signal: listeners.signal });
+  }).catch((e) => el._emitError && el._emitError(e));
+
   listen(v,
     "pointerdown",
     (e) => {
       if (e.button !== 0 || !editable()) return;
+      if (e.composedPath().some((n) => n.classList?.contains("nxpic"))) return;
+      if (pictures && pictures.press(e)) return;
       wrapDoc();
       preReplaceState = null;
       const now = performance.now();
@@ -779,6 +790,17 @@ export function attach(el) {
   // it clears the selection (text replayed by the input proxy arrives as a burst of calls, and must not replace it again),
   // or a caret move that itself waits for the keys before it (below).
   const turns = keyTurns();
+  /** Run `work` (a paste) in its turn: after what the keys before it wait for, and with the keys after it waiting. */
+  el._nxInTurn = async (work) => {
+    const turn = turns.next();
+    const release = turns.hold(turn);
+    try {
+      for (let wait; (wait = turns.ahead(turn)); ) await wait;
+      return await work();
+    } finally {
+      release();
+    }
+  };
   // Keys sent and not yet answered. Home, End, Up and Down read the painted lines, so they wait for the paint of the keys
   // before them: Home right after Enter went to the line the caret had just left, and the next letter with it (#1044).
   let keysOut = 0;
@@ -1050,10 +1072,11 @@ export function attach(el) {
     if (appendOnly(records)) return;
     if (anchor) rehold();
     updateSel(); place(true); drawHighlights();
+    if (el._nxPicked) pictures.painted();
   });
   mo.observe(dom, { childList: true, subtree: true });
   listen(dom, "scroll", () => { place(true); drawHighlights(); }, { passive: true });
-  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); }) : null;
+  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); pictures?.place(); }) : null;
   resize?.observe(v);
 
   let focusGen = 0;
@@ -1110,17 +1133,27 @@ export function attach(el) {
     if (isCopy || isCut) {
       const text = selText();
       if (text) {
+        // The same text with its look, asked for before Cut takes it away: a paste here uses it as it is, other programs get HTML.
+        const copy = { text, d: el._d, rich: editable() ? origAction("docx-copy", selArg()).then((r) => (r && r.rich) || null) : Promise.resolve(null) };
+        el._nxWordCopy = copy;
+        const html = copy.rich.then(async (rich) => rich && (await import("./docx-clip.js")).toHtml(rich)).catch((e) => el._emitError(e));
         await copyOrCut(el, text, isCut && (async () => {
           const sa = selArg();
           const dr = sa && (await origAction("docx-sel-delete", sa));
           anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
           drawHighlights();
           if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
-        }));
+        }), html);
         return { c: text };
       }
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Ctrl+K names no address: the Link dialog opens over the ribbon and sends `insert.link=<address>`.
+    const frame = op === "cmd" && arg === "insert.link" && editable() && frameOf(el);
+    if (frame) {
+      void import("./ribbon/word-dialogs.js").then((d) => d.openWordDialog("link", frame, (id) => el.shellAction("cmd", id), { focus: () => (el._v || el).focus({ preventScroll: true }) }, el._ch, el), (e) => el._emitError(e));
+      return {};
+    }
     // A Home command goes to the selected characters, or to every paragraph the selection touches, and the selection
     // stays (#523, #928).
     if (op === "cmd" && editable() && isHomeCmd(arg)) {
@@ -1130,6 +1163,12 @@ export function attach(el) {
         // A list's number is painted before the text: the ends are held by what follows them.
         for (const p of ends) p.after = shownIndex(p.bid).total - p.shown;
         const fr = await origAction("docx-sel-format", `${arg}|${sa}`);
+        if (fr && fr.k && isTableShape(arg)) {
+          clearSel();
+          const c = await origAction("docx-caret", "");
+          setFromK(c && c.k, false, c && c.runs);
+          return fr;
+        }
         if (fr && fr.k) { rehold(); drawHighlights(); return fr; }
       }
     }
@@ -1137,6 +1176,8 @@ export function attach(el) {
     if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
       const c = await origAction("docx-caret", "");
+      // Undo and Redo show what they changed, and an insert what went in, wherever the page was scrolled to.
+      if (/^edit\.(undo|redo)|^insert\.(?!header|footer|page-number)/.test(arg)) reveal = true;
       setFromK(c && c.k, false, c && c.runs);
     }
     return r;
@@ -1178,7 +1219,7 @@ export function attach(el) {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
     el._detachSpell && el._detachSpell();
     st.remove(); bar.remove(); hl.remove(); el.shellAction = originalAction; el._nxc = 0;
-    el._nxSelectRange = null; el._nxAfterPaste = null;
+    el._nxSelectRange = null; el._nxAfterPaste = null; el._nxInTurn = null; el._nxWordCopy = null;
     el._nxSel = null;
   };
 }

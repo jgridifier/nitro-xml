@@ -202,7 +202,7 @@ Jared has not answered every open question in the plan, so these are the plan's 
 
 ## Command and shortcut reference
 
-Every ribbon and `execCommand` command id per app, with its label and whether it is allowed in read-only mode: **[docs/COMMANDS.md](docs/COMMANDS.md)**. Every keyboard shortcut and the command it runs: **[docs/SHORTCUTS.md](docs/SHORTCUTS.md)**. Both are generated from the code by `scripts/docs/gen_commands.mjs`, and `node --test scripts/docs/gen_commands.test.mjs` fails when they drift.
+Every ribbon and `execCommand` command id per app, with its label and whether it is allowed in read-only mode: **[docs/COMMANDS.md](docs/COMMANDS.md)**. Word's ribbon commands with their arguments: **[docs/word-commands.md](docs/word-commands.md)**. Every keyboard shortcut and the command it runs: **[docs/SHORTCUTS.md](docs/SHORTCUTS.md)**. Both are generated from the code by `scripts/docs/gen_commands.mjs`, and `node --test scripts/docs/gen_commands.test.mjs` fails when they drift.
 
 ## How to contribute
 

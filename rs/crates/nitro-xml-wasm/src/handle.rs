@@ -18,6 +18,7 @@ use crate::shell::{
 use crate::transport::StringTable;
 use crate::xlsx::{is_xlsx_extension, search_options_from_json, XlsxState};
 use crate::xlsx_edit::{editor_key_json, EditorKeyEffect};
+use nitro_xml::opc::small_sort::SmallSort;
 use serde_json::Value;
 
 #[inline(never)]
@@ -1538,6 +1539,10 @@ impl Handle {
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
         }
         if op == "host-table-styles" {
+            // Word's Table Styles gallery: the built-in styles as sample tables in the document's theme.
+            if let Some(d) = self.docx.as_ref() {
+                return Ok(d.table_styles_json().to_string());
+            }
             // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
             let Some(x) = self.xlsx.as_ref() else {
                 return Err(JsValue::from(OoxmlError::with_code(
@@ -1659,6 +1664,7 @@ impl Handle {
                 | ""
                 | "zoom-fit-width"
                 | "zoom-fit-page"
+                | "docx-copy"
                 | "docx-paste"
                 | "pptx-paste"
                 | "xlsx-edit-paste"
@@ -1737,6 +1743,9 @@ impl Handle {
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
+        if op == "docx-picture" {
+            return self.docx_picture(arg);
+        }
         if op == "docx-word-at" {
             return crate::word_nav::word_at_json(arg)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
@@ -1783,6 +1792,9 @@ impl Handle {
         }
         if op == "docx-paste" {
             return self.docx_paste_op(arg);
+        }
+        if op == "docx-copy" {
+            return self.docx_copy_op(arg);
         }
         if op == "pptx-paste" {
             return self.pptx_paste_op(arg);
@@ -2747,6 +2759,15 @@ fn plain_pivot_message(e: String) -> String {
     pivot_refusal(&e).map_or(e, |(_, message)| message)
 }
 
+/// `bid1:shown1:total1:bid2:shown2:total2`: the two ends of a Word selection. Block ids hold no colon.
+#[allow(clippy::type_complexity)]
+fn docx_sel(arg: &str) -> Option<((&str, usize, usize), (&str, usize, usize))> {
+    let p: Vec<&str> = arg.splitn(6, ':').collect();
+    let n = |i: usize| p.get(i)?.parse::<usize>().ok();
+    let (s1, t1, s2, t2) = (n(1)?, n(2)?, n(4)?, n(5)?);
+    Some(((p[0], s1, t1), (p[3], s2, t2)))
+}
+
 /// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
 /// code, anything else is `edit_failed`.
 fn docx_edit_error(e: String) -> JsValue {
@@ -3300,6 +3321,7 @@ impl Handle {
         let before = it.next().and_then(|v| v.parse::<usize>().ok());
         let moved = if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
             docx.set_caret_from_view(bid, before, total);
+            docx.pick_picture("");
             true
         } else {
             false
@@ -3313,6 +3335,30 @@ impl Handle {
             if let Some(map) = out.as_object_mut() {
                 Self::insert_chrome_delta(map, delta);
             }
+        }
+        Ok(out.to_string())
+    }
+
+    /// Pick the picture under the pointer (`DocxState::pick_picture`), or with `?` say whether one still is picked; the
+    /// ribbon's Picture Format follows.
+    fn docx_picture(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.docx.is_none() || self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bytes = std::sync::Arc::clone(&self.bytes);
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        if arg != "?" {
+            docx.pick_picture(arg);
+        }
+        let mut out = docx.picked_json();
+        self.refresh_office_ribbon();
+        let delta = self.chrome_delta_from_ui();
+        if let Some(map) = out.as_object_mut() {
+            Self::insert_chrome_delta(map, delta);
         }
         Ok(out.to_string())
     }
@@ -3909,8 +3955,23 @@ impl Handle {
         }
     }
 
-    /// Paste plain text over the selection (or at the caret) as one undo step and one repaint.
-    /// arg: JSON `{"text": "...", "sel": "bid1:shown1:total1:bid2:shown2:total2" | null}`.
+    /// The selected text with its look (`docx-copy`), as `docx-paste` takes it back in `rich`; `{}` when there is none.
+    /// arg: `bid1:shown1:total1:bid2:shown2:total2`. Changes nothing.
+    fn docx_copy_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("bad_argument", m));
+        let (a, b) = docx_sel(arg).ok_or_else(|| bad("bid:shown:total:bid:shown:total"))?;
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let rich = docx.copy_rich(a, b);
+        Ok(serde_json::json!({ "rich": rich }).to_string())
+    }
+
+    /// Paste text over the selection (or at the caret) as one undo step and one repaint.
+    /// arg: JSON `{"text": "...", "sel": "bid1:shown1:total1:bid2:shown2:total2" | null, "rich": {...} | null}`;
+    /// `rich` is what `docx-copy` gave, or the same read from another program's HTML, and brings its own text.
     /// A vertical tab pastes as a line break and a form feed as a page break; other control
     /// characters are removed and counted in the reply's `removedControlChars`.
     fn docx_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
@@ -3925,23 +3986,18 @@ impl Handle {
             .ok_or_else(|| bad("text must be a string"))?;
         let sel = match v.get("sel").and_then(|s| s.as_str()) {
             None => None,
-            Some(s) => {
-                let p: Vec<&str> = s.splitn(6, ':').collect();
-                let n = |i: usize| p.get(i).and_then(|x| x.parse::<usize>().ok());
-                match (p.len() == 6, n(1), n(2), n(4), n(5)) {
-                    (true, Some(s1), Some(t1), Some(s2), Some(t2)) => {
-                        Some(((p[0], s1, t1), (p[3], s2, t2)))
-                    }
-                    _ => return Err(bad("sel must be bid:shown:total:bid:shown:total")),
-                }
-            }
+            Some(s) => Some(
+                docx_sel(s).ok_or_else(|| bad("sel must be bid:shown:total:bid:shown:total"))?,
+            ),
         };
         let Some(docx) = self.docx.as_mut() else {
             return Ok("{}".into());
         };
         docx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let (k, removed) = docx.paste_text(sel, text).map_err(docx_edit_error)?;
+        let (k, removed) = docx
+            .paste_text(sel, text, v.get("rich"))
+            .map_err(docx_edit_error)?;
         self.refresh_office_view()?;
         self.sync_office_tabs();
         process_frame(self);
@@ -4618,7 +4674,7 @@ impl Handle {
             obj.remove("paintMs");
             for key in ["warnings", "fontSubstitutions", "unsupported"] {
                 if let Some(arr) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
-                    arr.sort_by(|a, b| {
+                    arr.small_sort_by(|a, b| {
                         let message = |v: &serde_json::Value| {
                             v.get("message")
                                 .and_then(|x| x.as_str())

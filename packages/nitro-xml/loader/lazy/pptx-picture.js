@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// PowerPoint pictures from outside the deck: Insert > Picture (a file picker), Ctrl+V of an image and a
+// Pictures from outside the deck (PowerPoint, and Word at the caret): Insert > Picture (a file picker), Ctrl+V of an image and a
 // dropped image file. Each one sends the file's bytes to the engine as ONE undoable `insert.picture` edit; the
 // engine reads the kind and natural size from the file header, fits the picture on the slide and selects it.
 // An SVG (a file, or an icon from Insert > Icons) goes in with a PNG copy drawn here, the way PowerPoint saves one.
@@ -59,7 +59,7 @@ async function svgPng(svg, w, h) {
  * @param {{at?: {x:number,y:number}, width?: number, height?: number}=} o box size in slide pixels (one side keeps the SVG's proportions) and centre
  */
 export async function insertSvg(el, svg, o = {}) {
-  const spec = { command: "insert.picture", data: base64(new TextEncoder().encode(svg)) };
+  const spec = { command: o.command || "insert.picture", data: base64(new TextEncoder().encode(svg)) };
   if (o.at) Object.assign(spec, { x: o.at.x, y: o.at.y });
   if (o.width) spec.width = o.width;
   if (o.height) spec.height = o.height;
@@ -73,6 +73,13 @@ export async function insertSvg(el, svg, o = {}) {
 }
 
 async function send(el, spec) {
+  // Word: at the caret, as any ribbon command.
+  if (el.localName === "nitro-docx") {
+    const { command, x, y, ...file } = spec;
+    const r = await el.shellAction("cmd", `${command}=${JSON.stringify(file)}`);
+    if (r && r.pe) throw Object.assign(new Error(r.pe.message), { name: "NitroError", code: r.pe.code });
+    return;
+  }
   if (!stageOf(el)) throw Object.assign(new Error("no slide to insert a picture on"), { name: "NitroError", code: "no_slide" });
   el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
   const patch = await el._d.applyEdit(JSON.stringify(spec));
@@ -137,6 +144,13 @@ export async function insertMediaFile(el, file, at) {
  * `command` `format.picture-fill` (Shape Fill > Picture, #1285) it fills the selected shapes instead.
  */
 export async function changeImageFile(el, file, command = "picture.change") {
+  // Word: the picked picture, by the ribbon's command; an SVG goes with its PNG copy.
+  if (el.localName === "nitro-docx") {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const head = new TextDecoder().decode(bytes.subarray(0, 512)).trimStart();
+    if (file.type === "image/svg+xml" || /^(<\?xml|<!|<svg)/.test(head)) return insertSvg(el, new TextDecoder().decode(bytes), { command });
+    return send(el, { command, data: base64(bytes) });
+  }
   const spec = { command, data: base64(new Uint8Array(await file.arrayBuffer())) };
   el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
   const patch = await el._d.applyEdit(JSON.stringify(spec));

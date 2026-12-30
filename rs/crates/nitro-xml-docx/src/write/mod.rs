@@ -11,10 +11,12 @@ pub(crate) mod numbering_part;
 pub mod package_ops;
 mod paragraph;
 pub(crate) mod picture;
+pub(crate) mod refs;
 pub mod revisions;
 mod run;
 mod settings_part;
 mod table;
+mod table_props;
 mod xml_escape;
 
 use nitro_xml_opc::write::PackageWriter;
@@ -27,7 +29,6 @@ use nitro_xml_opc::xml::parse_xml_str;
 use self::apply::apply_model;
 use self::document_xml::{build_document_xml, build_document_xml_from};
 use self::numbering_part::write_numbering;
-use self::picture::write_inline_pictures;
 use self::xml_escape::XML_HEADER;
 
 #[cfg(test)]
@@ -194,13 +195,17 @@ pub fn save_docx_with_options(
         build_document_xml_from(&doc.root, &host.source_document_xml)
     );
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
-    write_inline_pictures(&mut writer, original, host, &mut xml)?;
+    let mut wants = refs::resolve(&mut writer, original, host, &mut xml)?;
     writer.add_text("word/document.xml", xml, Some(CT_DOCUMENT));
-    let mut wants = Vec::new();
     let mut pkg = None;
     if comment_parts::changed(host, &plan) {
         let mut p = Package::open(original).map_err(|e| e.to_string())?;
-        wants = comment_parts::write_parts(&mut writer, &mut p, host, &plan)?;
+        wants.extend(comment_parts::write_parts(
+            &mut writer,
+            &mut p,
+            host,
+            &plan,
+        )?);
         pkg = Some(p);
     }
     settings_part::write_track_setting(&mut writer, original, host, &mut wants)?;
@@ -216,9 +221,19 @@ pub fn save_docx_with_options(
     package_ops::apply_all(host, saved)
 }
 
-const GALLERY_STYLES: &[&str] = &["Title", "Heading1", "Heading2", "Heading3"];
+const GALLERY_STYLES: &[&str] = &[
+    "Title",
+    "Heading1",
+    "Heading2",
+    "Heading3",
+    "TOCHeading",
+    "TOC1",
+    "TOC2",
+    "TOC3",
+    "Caption",
+];
 
-/// Append Title / Heading definitions the package does not already contain.
+/// Append the definitions of [`GALLERY_STYLES`] in use the package does not already contain.
 fn ensure_gallery_styles(
     writer: &mut PackageWriter<'_>,
     original: &[u8],
@@ -521,11 +536,18 @@ mod tests {
     #[test]
     fn catches_inline_picture_missing_from_document_and_media() {
         // Catches: insert picture saving without w:drawing or word/media, so reopen has no image.
-        use crate::edit::drawing::{append_inline_picture, INSERTED_PNG};
+        use crate::edit::drawing::{insert_picture, NewPicture};
         use nitro_xml_opc::opc::Package;
         let bytes = include_bytes!("../../../../../fixtures/generated/docx/pages_10.docx");
         let mut host = DocxHost::open(bytes.as_slice()).expect("open");
-        append_inline_picture(&mut host, 0).expect("picture");
+        const PNG: &[u8] = include_bytes!("../../../../../fixtures/agent-generated/sample.png");
+        insert_picture(
+            &mut host,
+            0,
+            0,
+            NewPicture::new(PNG.to_vec(), "png", 64.0, 48.0),
+        )
+        .expect("picture");
         let saved = save_docx(&host, bytes.as_slice()).expect("save");
         assert_ne!(saved.as_slice(), bytes.as_slice());
         let again = DocxHost::open(&saved).expect("reopen");
@@ -547,7 +569,7 @@ mod tests {
         );
         let mut pkg = Package::open(&saved).expect("pkg");
         let png = pkg.read(part).expect("read").expect("png bytes");
-        assert_eq!(png, INSERTED_PNG);
+        assert_eq!(png, PNG);
     }
 
     #[test]

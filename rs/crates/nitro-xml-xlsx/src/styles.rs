@@ -3,6 +3,7 @@
 // src/core/xlsx/styles.ts; changes listed in PROVENANCE.md.
 //! Styles part: fonts/fills/borders, xf map, named styles, dxfs, palette.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashMap;
 
 use nitro_xml_opc::xml::{parse_xml_str, Element};
@@ -45,7 +46,7 @@ fn sort_keys(value: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(sort_keys).collect()),
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
+            keys.small_sort();
             let mut out = Map::new();
             for key in keys {
                 let entry = &map[key];

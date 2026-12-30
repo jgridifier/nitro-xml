@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/write-run.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::Value;
 
 use nitro_xml_opc::xml::{ns, Attr, Element, Node};
@@ -31,6 +32,11 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
             node.children.push(Node::Element(drawing));
             return node;
         }
+    }
+
+    if let Some(field) = created_part(run) {
+        node.children.push(Node::Element(field));
+        return node;
     }
 
     let text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
@@ -71,6 +77,33 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
         node.children.push(Node::Element(make_w("t")));
     }
     node
+}
+
+/// What a run made in this session (`created`) holds instead of text: a field character, a field's code or a note reference.
+/// One that came with the file is copied back instead.
+fn created_part(run: &Value) -> Option<Element> {
+    if run.get("created").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(kind) = run.get("fieldChar").and_then(Value::as_str) {
+        let mut char = make_w("fldChar");
+        set_w_attr(&mut char, "fldCharType", kind);
+        return Some(char);
+    }
+    if let Some(code) = run.get("fieldCode").and_then(Value::as_str) {
+        let mut instr = make_w("instrText");
+        instr.attrs.push(Attr {
+            ns: Some(ns::XML.into()),
+            local: "space".to_owned(),
+            value: "preserve".to_owned(),
+        });
+        instr.children.push(Node::Text(encode_escapes(code)));
+        return Some(instr);
+    }
+    let note = run.get("noteReference")?;
+    let mut reference = make_w(&format!("{}Reference", note.get("kind")?.as_str()?));
+    set_w_attr(&mut reference, "id", note.get("id")?.as_str()?);
+    Some(reference)
 }
 
 fn preserved_drawing(old: Option<&Element>) -> Option<Element> {
@@ -360,7 +393,7 @@ fn order_rpr_children(props: &mut Element) {
         "rtl",
         "lang",
     ];
-    props.children.sort_by_key(|child| match child {
+    props.children.small_sort_by_key(|child| match child {
         Node::Element(e) => ORDER
             .iter()
             .position(|name| *name == e.local)

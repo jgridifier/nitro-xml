@@ -11,12 +11,15 @@ import {
   FONT_SIZES,
   LINE_SPACINGS,
   NUMBER_GALLERY,
+  THEMES_MENU,
+  THEME_COLORS_MENU,
+  THEME_FONTS_MENU,
   colorSplit,
   fontBox,
   formatPainter,
   it,
   menu,
-  splitMenu,
+  splitBig,
 } from "./commands.js";
 
 /** A menu entry the Layout tab's menus tick when the caret's section has that value (`data-wsect`). */
@@ -26,11 +29,17 @@ const page = (command, key, value, icon, label, tip) => it(`layout.${command}=${
 
 const clipboard = () => ({
   g: "Clipboard",
-  big: [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")],
+  big: [
+    it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
+    splitBig("paste", "Paste", [
+      it("home.paste", "paste", "Keep Source Formatting", "Paste with its formatting (Ctrl+V)"),
+      it("home.paste-text", "clear", "Keep Text Only", "Paste the text alone (Ctrl+Shift+V)"),
+    ]),
+  ],
   rows: [
     [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)", { lbl: 1 })],
     [it("home.copy", "copy", "Copy", "Copy (Ctrl+C)", { lbl: 1 })],
-    [{ ...formatPainter, lbl: 1 }],
+    [{ ...formatPainter, t: formatPainter.t.replace("Ctrl+Shift+C copies, Ctrl+Shift+V", "Ctrl+Alt+C copies, Ctrl+Alt+V"), lbl: 1 }],
   ],
 });
 
@@ -148,20 +157,160 @@ const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLAC
 
 // ---- Insert ----
 
+const pageNumbers = (place, l) => ({
+  l,
+  t: l,
+  i: "slideNumber",
+  tid: `page-number-${place}`,
+  m: [
+    ["left", "plain", "Left"],
+    ["center", "plain", "Center"],
+    ["right", "plain", "Right"],
+    ["center", "of", "Page X of Y, center"],
+    ["right", "of", "Page X of Y, right"],
+  ].map(([align, look, name]) => it(`insert.page-number=${place}:${align}:${look}`, "slideNumber", name, `${l}: ${name}`)),
+});
+
+/** Today in the ways Word's Date and Time dialog lists first, in the reader's language. */
+const dates = () => {
+  const now = new Date();
+  const as = (o) => now.toLocaleDateString(undefined, o);
+  const all = [
+    as({ year: "numeric", month: "long", day: "numeric" }),
+    as({ weekday: "long", year: "numeric", month: "long", day: "numeric" }),
+    as({ year: "numeric", month: "numeric", day: "numeric" }),
+    as({ year: "numeric", month: "short", day: "numeric" }),
+    now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+  ];
+  return [...new Set(all)].map((text, i) => it(`insert.text=${text}`, "dateTime", text, `Insert ${text}`, { tid: `date-${i}` }));
+};
+
 const insert = (symbols) => [
   {
     g: "Pages",
-    big: [it("insert.page-break", "pageBreak", "Page Break", "Page Break (Ctrl+Enter): continue on the next page")],
+    big: [
+      it("insert.blank-page", "blankPage", "Blank Page", "Blank Page: add an empty page at the cursor"),
+      it("insert.page-break", "pageBreak", "Page Break", "Page Break (Ctrl+Enter): continue on the next page"),
+    ],
   },
   {
     g: "Tables",
-    big: [it("insert.table", "table", "Table", "Insert a table")],
+    // `tbl`: the rows x columns grid (table-picker.js).
+    big: [it("insert.table", "table", "Table", "Insert a table", { tbl: 1, m: [] })],
   },
   {
     g: "Pictures",
-    big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
+    big: [it("insert.picture", "picture", "Pictures", "Insert a picture from a file")],
+  },
+  {
+    g: "Links",
+    big: [
+      menu("link", "Link", [
+        it("insert.link", "link", "Insert Link…", "Link: the selected text opens a web page or an email (Ctrl+K)", { dlg: "word:link", tid: "insert.link-dialog" }),
+        it('insert.link={"remove":true}', "link", "Remove Link", "Remove Link: the text at the cursor stops linking", { tid: "insert.link-remove" }),
+      ], "Link (Ctrl+K): link text to a web page or an email address"),
+    ],
+  },
+  {
+    g: "Comments",
+    big: [{ i: "commentNew", l: "Comment", t: "Comment (Ctrl+Alt+M): add a comment on the selection", cm: "new" }],
+  },
+  {
+    g: "Header & Footer",
+    big: [
+      it("insert.header", "headerDoc", "Header", "Header: text at the top of every page", { dlg: "word:header" }),
+      it("insert.footer", "footerDoc", "Footer", "Footer: text at the bottom of every page", { dlg: "word:footer" }),
+      {
+        ...menu("slideNumber", "Page Number", [
+          pageNumbers("top", "Top of Page"),
+          pageNumbers("bottom", "Bottom of Page"),
+          it("insert.page-number=remove", "slideNumber", "Remove Page Numbers", "Take the page numbers away"),
+        ], "Page Number: number the pages"),
+        c: "insert.page-number",
+        tid: "insert.page-number",
+      },
+    ],
+  },
+  {
+    g: "Text",
+    big: [{ ...menu("dateTime", "Date & Time", dates(), "Date and Time: put today's date in the text"), c: "insert.text", tid: "insert.date" }],
   },
   symbols,
+];
+
+// ---- Design ----
+
+/** Word's built-in watermarks, diagonal as it draws them first. */
+const WATERMARKS = ["CONFIDENTIAL", "DO NOT COPY", "DRAFT", "SAMPLE", "ASAP", "URGENT"];
+const PAGE_BORDERS = [
+  ["single:0.5", "borderOutside", "Box, \u00bd pt"],
+  ["single:1.5", "borderOutside", "Box, 1\u00bd pt"],
+  ["single:3", "borderThick", "Box, 3 pt"],
+  ["double:0.75", "borderDouble", "Double Line"],
+  ["dashed:1", "borderDash", "Dashed"],
+  ["dotted:1", "borderDot", "Dotted"],
+  ["none", "borderNone", "None"],
+];
+
+const design = () => [
+  { g: "Themes", big: [{ ...menu("themes", "Themes", THEMES_MENU, "Themes: change the colors and fonts of the whole document together"), c: "design.theme", tid: "design.theme" }] },
+  {
+    g: "Document Formatting",
+    big: [
+      { ...menu("fontColor", "Colors", THEME_COLORS_MENU, "Colors: change the document's theme colors"), c: "design.colors", tid: "design.colors" },
+      { ...menu("font", "Fonts", THEME_FONTS_MENU, "Fonts: change the theme's heading and body fonts"), c: "design.fonts", tid: "design.fonts" },
+    ],
+  },
+  {
+    g: "Page Background",
+    big: [
+      {
+        ...menu("watermark", "Watermark", [
+          ...WATERMARKS.map((w) => it(`design.watermark=${w}`, "watermark", w, `Watermark: ${w} behind the text of every page`, { chk: "wmark", v: w })),
+          { ...it("design.watermark", "watermark", "Custom Watermark…", "Custom Watermark: your own words, color and direction"), dlg: "word:watermark", tid: "custom-watermark" },
+          it("design.watermark=none", "clear", "Remove Watermark", "Take the watermark away", { chk: "wmark", v: "none" }),
+        ], "Watermark: faint words behind the text of every page"),
+        c: "design.watermark",
+        tid: "design.watermark",
+      },
+      {
+        ...menu("borderOutside", "Page Borders", PAGE_BORDERS.map(([v, i, l]) => it(`design.page-borders=${v}`, i, l, `Page border: ${l}`, { chk: "wpgb", v })), "Page Borders: a line around every page"),
+        c: "design.page-borders",
+        tid: "design.page-borders",
+      },
+    ],
+    rows: [colorSplit("design.page-color", "fill", "Page Color", "page", { lbl: 1 })],
+  },
+];
+
+// ---- References ----
+
+const references = () => [
+  {
+    g: "Table of Contents",
+    big: [
+      {
+        ...menu("toc", "Table of Contents", [
+          it("references.toc", "toc", "Insert Table of Contents", "Table of Contents: the headings of the document and the pages they are on", { tid: "toc-insert" }),
+          it("references.toc=remove", "clear", "Remove Table of Contents", "Take the table of contents away"),
+        ], "Table of Contents: list the headings and their pages at the cursor"),
+        c: "references.toc",
+        tid: "references.toc",
+      },
+      it("references.toc=update", "refresh", "Update Table", "Update Table: read the headings and page numbers again"),
+    ],
+  },
+  {
+    g: "Footnotes",
+    big: [
+      it("references.footnote", "footnote", "Insert Footnote", "Footnote: a note at the foot of this page. At a footnote's number, change its text", { dlg: "word:footnote" }),
+      it("references.endnote", "endnote", "Insert Endnote", "Endnote: a note at the end of the document. At an endnote's number, change its text", { dlg: "word:endnote" }),
+    ],
+  },
+  {
+    g: "Captions",
+    big: [it("references.caption", "caption", "Insert Caption", "Caption: a numbered line under a picture or over a table", { dlg: "word:caption" })],
+  },
 ];
 
 // ---- Layout ----
@@ -176,6 +325,7 @@ const layout = () => [
           page("margins", "margins", "narrow", "narrowMargins", "Narrow", "Narrow: half an inch on every side"),
           page("margins", "margins", "moderate", "moderateMargins", "Moderate", "Moderate: 1 in top and bottom, 0.75 in left and right"),
           page("margins", "margins", "wide", "wideMargins", "Wide", "Wide: 1 in top and bottom, 2 in left and right"),
+          { ...it("layout.margins", "moderateMargins", "Custom Margins…", "Custom Margins: type the size of each side"), dlg: "word:margins", tid: "custom-margins" },
         ], "Margins: the white space around the text"),
         c: "layout.margins",
         tid: "layout.margins",
@@ -199,6 +349,7 @@ const layout = () => [
           page("size", "size", "a5", "pageA4", "A5", "A5: 14.8 x 21 cm"),
           page("size", "size", "b4", "pageA4", "B4 (JIS)", "B4 (JIS): 25.7 x 36.4 cm"),
           page("size", "size", "b5", "pageA4", "B5 (JIS)", "B5 (JIS): 18.2 x 25.7 cm"),
+          { ...it("layout.size", "pageA4", "More Paper Sizes…", "More Paper Sizes: type a width and a height"), dlg: "word:paper", tid: "custom-paper" },
         ], "Size: the paper the document is laid out for"),
         c: "layout.size",
         tid: "layout.size",
@@ -214,11 +365,33 @@ const layout = () => [
         c: "layout.columns",
         tid: "layout.columns",
       },
+      {
+        ...menu("pageBreak", "Breaks", [
+          it("insert.break=page", "pageBreak", "Page", "Page break: the text after it starts on the next page"),
+          it("insert.break=column", "columns", "Column", "Column break: the text after it starts in the next column"),
+          it("insert.break=nextPage", "pageBreak", "Section: Next Page", "Section break: a new section on the next page, with its own page setup"),
+          it("insert.break=continuous", "pageBreakBefore", "Section: Continuous", "Section break: a new section on the same page"),
+          it("insert.break=evenPage", "pageBreak", "Section: Even Page", "Section break: a new section on the next even page"),
+          it("insert.break=oddPage", "pageBreak", "Section: Odd Page", "Section break: a new section on the next odd page"),
+          it("home.page-break-before", "pageBreakBefore", "Page Break Before", "Page Break Before: always start this paragraph on a new page"),
+        ], "Breaks: start a new page, column or section"),
+        c: "insert.break",
+        tid: "insert.break",
+      },
     ],
   },
   {
-    g: "Breaks",
-    big: [it("home.page-break-before", "pageBreakBefore", "Page break before", "Start this paragraph on a new page")],
+    g: "Paragraph",
+    rows: [
+      [
+        it("home.paragraph", "indent", "Indent Left", "Indent Left: how far the paragraph starts from the left margin", { sz: "indl", tid: "indent-left" }),
+        it("home.paragraph", "spaceBefore", "Before", "Spacing Before: space above the paragraph", { sz: "spb", tid: "space-before" }),
+      ],
+      [
+        it("home.paragraph", "indentRight", "Indent Right", "Indent Right: how far the paragraph ends from the right margin", { sz: "indr", tid: "indent-right" }),
+        it("home.paragraph", "spaceAfter", "After", "Spacing After: space below the paragraph", { sz: "spa", tid: "space-after" }),
+      ],
+    ],
   },
 ];
 
@@ -251,12 +424,12 @@ const review = () => [
       { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
       { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
       it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
-      splitMenu("accept", "Accept", [
+      splitBig("accept", "Accept", [
         it("review.accept", "accept", "Accept This Change", "Accept the change at the cursor, or the next one"),
         it("review.accept-all", "acceptAll", "Accept All Changes", "Accept every change in the document"),
       ]),
       it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
-      splitMenu("reject", "Reject", [
+      splitBig("reject", "Reject", [
         it("review.reject", "reject", "Reject This Change", "Reject the change at the cursor, or the next one"),
         it("review.reject-all", "rejectAll", "Reject All Changes", "Reject every change in the document"),
       ]),
@@ -268,27 +441,217 @@ const review = () => [
 
 // ---- Table Design and Table Layout (while the caret is in a table) ----
 
-/** Rows and columns at the caret's cell. Ids are engine `tablelayout.*` commands. */
+/** A Table Style Options box; the engine reports whether it is on (`data-pt..`). */
+const styleOption = (name, l, tip, pck) => it(`tabledesign.${name}`, "accept", l, tip, { cb: 1, pck });
+
+/** Word's Table Styles by family, in the gallery's order; the engine draws each in the document's colours. */
+const TABLE_STYLES = [
+  ["Plain Tables", [["TableGrid", "Table Grid"], ["TableGridLight", "Table Grid Light"], ["PlainTable1", "Plain Table 1"], ["PlainTable2", "Plain Table 2"], ["PlainTable4", "Plain Table 4"]]],
+  ...[
+    ["Grid Tables", "GridTable1Light", "Grid Table 1 Light"],
+    ["Grid Tables", "GridTable4", "Grid Table 4"],
+    ["Grid Tables", "GridTable5Dark", "Grid Table 5 Dark"],
+    ["List Tables", "ListTable3", "List Table 3"],
+    ["List Tables", "ListTable4", "List Table 4"],
+  ].map(([family, id, l]) => [family, [[id, l], ...[1, 2, 3, 4, 5, 6].map((n) => [`${id}-Accent${n}`, `${l} - Accent ${n}`])]]),
+];
+const tableStyles = () => [
+  ...TABLE_STYLES.flatMap(([fam, all]) => all.map(([id, l]) => it(`tabledesign.style=${id}`, "table", l, l, { fam }))),
+  it("tabledesign.style=none", "clear", "Clear Table Style", "Clear: a plain table without lines or colours"),
+];
+
+const cellBorders = () => [
+  ...[...BORDERS, ["insideH", "borderInside", "Inside Horizontal Border"], ["insideV", "borderInside", "Inside Vertical Border"]].map(([v, i, l]) =>
+    it(`tabledesign.borders=${v}`, i, l, `${l} on the selected cells`),
+  ),
+  it("tabledesign.borders=outside:single:1.5", "borderOutside", "Thick Outside Borders", "A 1.5 pt line around the selected cells"),
+  it("tabledesign.borders=all:double", "borderDouble", "Double Borders", "Double lines on every side of the selected cells"),
+  it("tabledesign.borders=all:dashed", "borderDash", "Dashed Borders", "Dashed lines on every side of the selected cells"),
+  it("tabledesign.borders=all:dotted", "borderDot", "Dotted Borders", "Dotted lines on every side of the selected cells"),
+];
+
+const tableDesign = () => [
+  {
+    g: "Table Style Options",
+    rows: [
+      [
+        styleOption("header-row", "Header Row", "Format the first row of the table specially", "pthr"),
+        styleOption("total-row", "Total Row", "Format the last row of the table specially", "pttr"),
+        styleOption("banded-rows", "Banded Rows", "Shade even and odd rows differently", "ptbr"),
+      ],
+      [
+        styleOption("first-column", "First Column", "Format the first column of the table specially", "ptfc"),
+        styleOption("last-column", "Last Column", "Format the last column of the table specially", "ptlc"),
+        styleOption("banded-columns", "Banded Columns", "Shade even and odd columns differently", "ptbc"),
+      ],
+    ],
+  },
+  {
+    g: "Table Styles",
+    big: [
+      {
+        i: "table",
+        l: "Table Styles",
+        t: "Table Styles: pick a look for the table",
+        c: "tabledesign.style",
+        tid: "tabledesign.styles",
+        tbl: 1,
+        gallery: { title: "Table Style", label: "Table Styles", families: ["Plain Tables", "Grid Tables", "List Tables"] },
+        m: tableStyles(),
+      },
+    ],
+    rows: [
+      colorSplit("tabledesign.shading", "fill", "Shading", "cell", { lbl: 1 }),
+      [{ ...menu("borderAll", "Borders", cellBorders(), "Borders on the selected cells"), c: "tabledesign.borders", tid: "tabledesign.borders", lbl: 1 }],
+    ],
+  },
+];
+
+const alignCell = (v, h) => {
+  const l = `Align ${v === "middle" ? "Center" : v[0].toUpperCase() + v.slice(1)} ${h[0].toUpperCase() + h.slice(1)}`.replace("Center Center", "Center");
+  const icon = `cell${v[0].toUpperCase()}${v.slice(1)}${h[0].toUpperCase()}${h.slice(1)}`;
+  return it(`tablelayout.align=${v}-${h}`, icon, l, `${l}: where the text sits in the cell`, { p: 1, chk: "ptal", v: `${v}-${h}` });
+};
+const inCell = (v, l, tip) => it(`tablelayout.cell-margins=${v}`, v === "0,0.08,0,0.08" ? "moderateMargins" : "narrowMargins", l, `Cell margins: ${tip}`, { chk: "ptcm", v });
+const place = (v, l) => it(`tablelayout.position=${v}`, v, l, `The table sits at the ${v} of the text column`, { chk: "ptpos", v });
+
+/** Commands on the selected cells, or the caret's. Ids are engine `tablelayout.*` commands. */
 const tableLayout = () => [
   {
     g: "Rows & Columns",
     big: [
-      it("tablelayout.row-above", "rowAdd", "Insert Above", "Insert a row above the caret's row"),
-      it("tablelayout.row-below", "rowAdd", "Insert Below", "Insert a row below the caret's row"),
-      it("tablelayout.col-left", "colAdd", "Insert Left", "Insert a column to the left of the caret's column"),
-      it("tablelayout.col-right", "colAdd", "Insert Right", "Insert a column to the right of the caret's column"),
+      it("tablelayout.row-above", "rowAdd", "Insert Above", "Insert as many rows as are selected above them"),
+      it("tablelayout.row-below", "rowAdd", "Insert Below", "Insert as many rows as are selected below them"),
+      it("tablelayout.col-left", "colAdd", "Insert Left", "Insert as many columns as are selected to their left"),
+      it("tablelayout.col-right", "colAdd", "Insert Right", "Insert as many columns as are selected to their right"),
     ],
   },
   {
     g: "Delete",
+    rows: [
+      [it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the selected rows", { lbl: 1 })],
+      [it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the selected columns", { lbl: 1 })],
+      [it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table", { lbl: 1 })],
+    ],
+  },
+  {
+    g: "Merge",
+    rows: [
+      [it("tablelayout.merge", "mergeCenter", "Merge Cells", "Merge Cells: make the selected cells one cell", { lbl: 1 })],
+      [it("tablelayout.split", "splitCells", "Split Cells", "Split Cells: cut the cell into more columns or rows", { spl: 1, lbl: 1 })],
+      [it("tablelayout.split-table", "distributeV", "Split Table", "Split Table: the row at the cursor starts a second table", { lbl: 1 })],
+    ],
+  },
+  {
+    g: "Cell Size",
     big: [
-      it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the caret's row"),
-      it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the caret's column"),
-      it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table"),
+      {
+        ...menu("sizeWidth", "AutoFit", [
+          it("tablelayout.autofit=contents", "sizeWidth", "AutoFit Contents", "Columns as wide as their text"),
+          it("tablelayout.autofit=window", "distributeH", "AutoFit Window", "The table as wide as the text column"),
+        ], "AutoFit: let the text or the page set the column widths"),
+        c: "tablelayout.autofit",
+        tid: "tablelayout.autofit",
+      },
+    ],
+    rows: [
+      [
+        it("tablelayout.height", "sizeHeight", "Height", "Table Row Height: the least height of the selected rows", { sz: "cellh" }),
+        it("tablelayout.distribute-rows", "distributeV", "Distribute Rows", "Make the selected rows (all rows with only one selected) the same height"),
+      ],
+      [
+        it("tablelayout.width", "sizeWidth", "Width", "Table Column Width: the width of the selected columns", { sz: "cellw" }),
+        it("tablelayout.distribute-columns", "distributeH", "Distribute Columns", "Make the selected columns (all columns with only one selected) the same width"),
+      ],
+    ],
+  },
+  {
+    g: "Alignment",
+    big: [
+      {
+        ...menu("moderateMargins", "Cell Margins", [
+          inCell("0,0.08,0,0.08", "Normal", '0.08" left and right'),
+          inCell("0,0,0,0", "None", "none"),
+          inCell("0.05,0.05,0.05,0.05", "Narrow", '0.05" on every side'),
+          inCell("0.1,0.15,0.1,0.15", "Wide", '0.15" left and right, 0.1" above and below'),
+        ], "Cell Margins: the space between a cell's border and its text"),
+        c: "tablelayout.cell-margins",
+        tid: "tablelayout.margins",
+      },
+      {
+        ...menu("center", "Position", [place("left", "Left"), place("center", "Center"), place("right", "Right")], "Position: where the table sits between the margins"),
+        c: "tablelayout.position",
+        tid: "tablelayout.position",
+      },
+    ],
+    rows: ["top", "middle", "bottom"].map((v) => ["left", "center", "right"].map((h) => alignCell(v, h))),
+  },
+  {
+    g: "Data",
+    big: [
+      {
+        ...menu("sortAsc", "Sort", [
+          it("tablelayout.sort=asc", "sortAsc", "Sort Ascending", "Sort the rows by the cursor's column, smallest or A first"),
+          it("tablelayout.sort=desc", "sortAsc", "Sort Descending", "Sort the rows by the cursor's column, largest or Z first"),
+        ], "Sort: put the rows in order of the cursor's column"),
+        c: "tablelayout.sort",
+        tid: "tablelayout.sort",
+      },
+    ],
+    rows: [
+      [it("tablelayout.repeat-header", "rowAdd", "Repeat Header Rows", "Repeat Header Rows: show the rows down to the cursor again at the top of every page", { p: 1, chk: "pthead", v: "1", lbl: 1 })],
+      [it("tablelayout.to-text", "text", "Convert to Text", "Convert to Text: one paragraph a row, with tabs between its cells", { lbl: 1 })],
+    ],
+  },
+];
+
+// ---- Picture Format (while a picture is picked) ----
+
+const wrapText = (v, i, l, tip) => it(`picture.wrap=${v}`, i, l, `${l}: ${tip}`, { chk: "wpwrap", v });
+const pictureFormat = () => [
+  {
+    g: "Adjust",
+    big: [
+      it("picture.change", "picture", "Change Picture", "Change Picture: put another image file in its place, at the same width"),
+      { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the picture"), dlg: "alt" },
+    ],
+  },
+  {
+    g: "Arrange",
+    big: [
+      {
+        ...menu("wrap", "Wrap Text", [
+          wrapText("inline", "text", "In Line with Text", "it moves with the text, as a letter does"),
+          wrapText("square", "wrap", "Square", "text flows around its box"),
+          wrapText("tight", "wrap", "Tight", "text flows close to it"),
+          wrapText("top-bottom", "pageBreakBefore", "Top and Bottom", "text stops above it and goes on below"),
+          wrapText("behind", "back", "Behind Text", "text runs over it"),
+          wrapText("front", "forward", "In Front of Text", "it covers the text"),
+        ], "Wrap Text: how the text flows around the picture"),
+        c: "picture.wrap",
+        tid: "picture.wrap",
+      },
+      {
+        ...menu("center", "Align", [
+          ["left", "Left"],
+          ["center", "Center"],
+          ["right", "Right"],
+        ].map(([v, l]) => it(`picture.position=${v}`, v, l, `The picture sits at the ${v} of the text`, { chk: "wpside", v })), "Align: where the picture sits between the margins"),
+        c: "picture.position",
+        tid: "picture.position",
+      },
+      it("picture.delete", "trash", "Delete", "Delete the picture (Delete)"),
+    ],
+  },
+  {
+    g: "Size",
+    rows: [
+      [it("format.height", "sizeHeight", "Height", "Picture Height: the width follows", { sz: "height" })],
+      [it("format.width", "sizeWidth", "Width", "Picture Width: the height follows", { sz: "width" })],
     ],
   },
 ];
 
 /** The tabs before View, and the contextual ones after it. */
-export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Layout: layout(), Review: review() });
-export const docxContextTabs = () => ({ "Table Layout": tableLayout() });
+export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Design: design(), Layout: layout(), References: references(), Review: review() });
+export const docxContextTabs = () => ({ "Table Design": tableDesign(), "Table Layout": tableLayout(), "Picture Format": pictureFormat() });

@@ -6,6 +6,7 @@
 //! tables in place. The reader numbers blocks in this order, and every writer path that maps
 //! model blocks onto XML uses the same walk, so a wrapper stays where it is on save.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use nitro_xml_opc::xml::{ns, Element, Node};
 
 fn is_w(e: &Element, local: &str) -> bool {
@@ -275,7 +276,7 @@ pub fn replace_blocks_keeping_wrappers(
     }
     // Highest position first; at the same position, remove the old block before inserting
     // (the insert of "after slot k-1" lands where slot k was).
-    ops.sort_by(|a, b| {
+    ops.small_sort_by(|a, b| {
         b.0.cmp(&a.0).then_with(|| match (&a.1, &b.1) {
             (Op::Remove(_), Op::Insert(..)) => std::cmp::Ordering::Less,
             (Op::Insert(..), Op::Remove(_)) => std::cmp::Ordering::Greater,

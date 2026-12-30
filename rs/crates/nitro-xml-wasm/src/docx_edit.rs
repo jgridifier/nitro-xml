@@ -28,7 +28,7 @@ pub struct Typing {
 
 /// An edit error as text. A refusal keeps its leading `code: ` (`table_merge_ambiguous: ...`) so
 /// the wasm layer can hand the code to the loader instead of a generic `edit_failed`.
-fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
+pub(crate) fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
     match e {
         nitro_xml::opc::edit::EditError::Rollback {
             cause,
@@ -118,9 +118,6 @@ impl DocxState {
         if let Some(r) = self.ribbon_command(id) {
             return r;
         }
-        if let Some(op) = id.strip_prefix("tablelayout.") {
-            return self.table_layout_command(op);
-        }
         if let Some(arg) = id.strip_prefix("insert.equation=") {
             return self.equation_command("insertEquation", arg);
         }
@@ -138,7 +135,57 @@ impl DocxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        if matches!(id, "edit.undo" | "edit.redo") {
+            return self.step_history(id);
+        }
         edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
+        Ok(OfficeEffect::Applied)
+    }
+
+    /// Undo or redo. A caret whose paragraph the step takes away (the last line of a paste) goes to where the step
+    /// began, as in Word: the nearest paragraph above that stays, right behind the text both versions share.
+    fn step_history(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let id_of = |b: &Value| b.get("id").and_then(Value::as_str).map(str::to_owned);
+        let caret = edit.print.caret.clone();
+        let above: Vec<(String, String)> = edit
+            .session
+            .host
+            .blocks
+            .iter()
+            .take(caret.block_index.saturating_add(1))
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("paragraph"))
+            .filter_map(|b| Some((id_of(b)?, paragraph_text(b))))
+            .collect();
+        edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
+        if above.last().is_none_or(|(id, _)| *id != caret.block_id) {
+            return Ok(OfficeEffect::Applied); // in a table cell, or not placed yet
+        }
+        let blocks = &edit.session.host.blocks;
+        let kept: std::collections::HashMap<&str, usize> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| Some((b.get("id")?.as_str()?, i)))
+            .collect();
+        if kept.contains_key(caret.block_id.as_str()) {
+            return Ok(OfficeEffect::Applied);
+        }
+        let place = above.iter().rev().find_map(|(id, was)| {
+            let at = *kept.get(id.as_str())?;
+            let shared = was
+                .chars()
+                .zip(paragraph_text(&blocks[at]).chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum::<usize>();
+            Some((at, shared))
+        });
+        if let Some((at, shared)) = place {
+            edit.set_caret_block(at, shared);
+        }
         Ok(OfficeEffect::Applied)
     }
 
@@ -176,101 +223,8 @@ impl DocxState {
         })
     }
 
-    /// The Table Layout tab: insert / delete a row, column or the whole table at the caret's cell.
-    /// Each is one command, so one undo step; the caret stays in the cell it was in (Word), or
-    /// moves to the nearest surviving cell after a delete.
-    fn table_layout_command(&mut self, op: &str) -> Result<OfficeEffect, String> {
-        let (bi, _, _) = self
-            .caret_paragraph()
-            .ok_or_else(|| "table_cell_not_found: no caret".to_string())?;
-        let path = self
-            .edit
-            .as_ref()
-            .and_then(|e| e.session.host.cell_path(bi))
-            .ok_or_else(|| "table_cell_not_found: the caret is not in a table".to_string())?;
-        let (command, extra, after): (&str, serde_json::Value, Option<CellPath>) = match op {
-            // The caret goes into the new row or column (the same column or row it was in), as Word
-            // selects what it inserted: typing straight after Insert fills it in.
-            "row-above" => (
-                "tableInsertRow",
-                serde_json::json!({ "below": false }),
-                Some(path),
-            ),
-            "row-below" => (
-                "tableInsertRow",
-                serde_json::json!({ "below": true }),
-                Some(CellPath {
-                    row: path.row + 1,
-                    ..path
-                }),
-            ),
-            "col-left" => (
-                "tableInsertColumn",
-                serde_json::json!({ "right": false }),
-                Some(path),
-            ),
-            "col-right" => (
-                "tableInsertColumn",
-                serde_json::json!({ "right": true }),
-                Some(CellPath {
-                    col: path.col + 1,
-                    ..path
-                }),
-            ),
-            "delete-row" => ("tableDeleteRow", serde_json::json!({}), None),
-            "delete-column" => ("tableDeleteColumn", serde_json::json!({}), None),
-            "delete-table" => ("tableDelete", serde_json::json!({}), None),
-            other => return Err(format!("unknown table command tablelayout.{other}")),
-        };
-        let mut spec = serde_json::json!({
-            "command": command,
-            "blockIndex": path.block,
-            "row": path.row,
-            "col": path.col,
-        });
-        if let (Some(o), Some(e)) = (spec.as_object_mut(), extra.as_object()) {
-            o.extend(e.clone());
-        }
-        let effect = self.apply_edit_spec(&spec.to_string())?;
-        let target = match (op, after) {
-            (_, Some(p)) => self.cell_ends(p).map(|(first, _)| (first, 0)),
-            ("delete-row", None) => self.nearest_cell(path, true),
-            ("delete-column", None) => self.nearest_cell(path, false),
-            _ => self.beside_table(path.block),
-        };
-        if let Some((i, off)) = target {
-            self.set_caret(i, off);
-        }
-        Ok(effect)
-    }
-
-    /// Start of the cell where the caret was after a row (`by_row`) or column delete: the same
-    /// position, else the one before it.
-    fn nearest_cell(&self, was: CellPath, by_row: bool) -> Option<(usize, usize)> {
-        let rows = self
-            .edit
-            .as_ref()?
-            .session
-            .host
-            .blocks
-            .get(was.block)?
-            .get("rows")?
-            .as_array()?;
-        let row = was.row.min(rows.len().checked_sub(1)?);
-        let width = rows.get(row)?.as_array()?.len();
-        let col = was.col.min(width.checked_sub(1)?);
-        let _ = by_row;
-        let (first, _) = self.cell_ends(CellPath {
-            block: was.block,
-            row,
-            col,
-            para: 0,
-        })?;
-        Some((first, 0))
-    }
-
     /// The paragraph where a deleted table was (the one after it, else before it).
-    fn beside_table(&self, block: usize) -> Option<(usize, usize)> {
+    pub(crate) fn beside_table(&self, block: usize) -> Option<(usize, usize)> {
         let n = self.edit.as_ref()?.session.host.blocks.len();
         (block < n && self.is_paragraph(block))
             .then_some((block, 0))
@@ -339,6 +293,9 @@ impl DocxState {
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        if let Some(done) = self.insert_spec(spec) {
+            return done;
+        }
         self.apply_edit_spec(spec)
     }
 
@@ -1202,17 +1159,31 @@ impl DocxState {
         self.caret_json()
     }
 
-    /// Paste plain text at the caret, or over the selection `start..end` (view positions), as ONE
+    /// The text of the selection `a..b` (view positions) with its look, for the clipboard: `docx-copy`. `None` when
+    /// it has no text or crosses a table cell edge.
+    pub fn copy_rich(&self, a: ViewPos, b: ViewPos) -> Option<serde_json::Value> {
+        let (a, b) = (
+            self.view_to_block(a.0, a.1, a.2)?,
+            self.view_to_block(b.0, b.1, b.2)?,
+        );
+        let host = &self.edit.as_ref()?.session.host;
+        nitro_xml_docx::edit::clip::capture(host, a, b)
+    }
+
+    /// Paste text at the caret, or over the selection `start..end` (view positions), as ONE
     /// `pasteText` command: line breaks become paragraph breaks, one undo step. The caller runs
     /// `refresh_view` once afterwards. Returns the caret JSON after the pasted text.
     pub fn paste_text(
         &mut self,
         sel: Option<(ViewPos, ViewPos)>,
         text: &str,
+        rich: Option<&serde_json::Value>,
     ) -> Result<(Option<serde_json::Value>, usize), String> {
         self.stamp_track_date();
         self.typing = None;
-        let pasted = nitro_xml_docx::edit::paste::paste_lines(text).map_err(edit_err)?;
+        // The look comes with its own text (`docx-copy`, or another program's HTML).
+        let own = rich.and_then(nitro_xml_docx::edit::clip::RichText::parse);
+        let rich = rich.filter(|_| own.is_some());
         let (from, to) = match sel {
             Some((a, b)) => {
                 let a = self.view_to_block(a.0, a.1, a.2).ok_or_else(|| {
@@ -1229,8 +1200,15 @@ impl DocxState {
                 ((bi, off), None)
             }
         };
+        let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
+        let own = own.map(|r| r.fit(host, from));
+        let pasted = match &own {
+            Some(own) => own.text(),
+            None => nitro_xml_docx::edit::paste::paste_lines(text),
+        }
+        .map_err(edit_err)?;
         let mut args = serde_json::json!({
-            "blockIndex": from.0, "offset": from.1, "text": text,
+            "blockIndex": from.0, "offset": from.1, "text": text, "rich": rich, "width": self.column_width(),
         });
         if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
             obj.insert("endBlockIndex".into(), to.0.into());
@@ -1245,7 +1223,10 @@ impl DocxState {
         };
         let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
         let land_cell = host.cell_path(land.0);
-        let from_end = host.blocks.len().saturating_sub(land.0 + 1);
+        let from_end = host
+            .blocks
+            .len()
+            .saturating_sub(to.map_or(land.0, |t| t.0) + 1);
         let tail = self.paragraph_len(land.0).saturating_sub(land.1);
         let edit = self.edit.as_mut().ok_or("no edit session")?;
         edit.dispatch_command("pasteText", &args)
@@ -1259,7 +1240,10 @@ impl DocxState {
                     ..p
                 })
                 .ok_or("the table cell lost a paragraph")?,
-            None if tracked_range => host.blocks.len().saturating_sub(from_end + 1),
+            // The tables of the paste stand before it, and add blocks too.
+            None if tracked_range || own.is_some_and(|o| !o.tables.is_empty()) => {
+                host.blocks.len().saturating_sub(from_end + 1)
+            }
             None => land.0 + n,
         };
         let last = pasted.tail_len();
@@ -1329,6 +1313,8 @@ impl DocxState {
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
+        next.picked = self.picked.take();
+        next.toc_pending = self.toc_pending;
         next.review_author = author;
         next.zoom = zoom;
         let n = next.page_count();
@@ -1375,7 +1361,7 @@ fn canonical_command(id: &str) -> &str {
     match id {
         "home.cut" => "cut",
         "home.copy" => "copy",
-        "home.paste" => "paste",
+        "home.paste" | "home.paste-text" => "paste",
         "home.bold" => "bold",
         "home.italic" => "italic",
         "home.underline" => "underline",
@@ -1526,6 +1512,25 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn undoing_a_paste_puts_the_caret_back_where_it_went_in() {
+        // Catches: undoing a paste of several lines leaving the caret in the document's first paragraph, a page away.
+        let mut state = doc_state();
+        let texts = para_texts(&state);
+        let at = (1..texts.len())
+            .find(|&i| state.is_paragraph(i) && texts[i].len() > 4 && texts[i].is_ascii())
+            .expect("a paragraph below the first");
+        state.set_caret(at, 3);
+        let lines: Vec<String> = (0..50).map(|i| format!("#{i}")).collect();
+        state
+            .paste_text(None, &lines.join("\n"), None)
+            .expect("paste");
+        assert_eq!(state.caret_paragraph().map(|(b, _, _)| b), Some(at + 49));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let (block, offset, text) = state.caret_paragraph().expect("caret");
+        assert_eq!((block, offset), (at, 3), "{text}");
     }
 
     #[test]
@@ -2296,7 +2301,7 @@ mod tests {
         state.edit.as_mut().unwrap().session.host.blocks[0]["align"] = serde_json::json!("center");
         let saved_before = state.save_bytes(&bytes).unwrap();
         let before = para_texts(&state);
-        state.paste_text(None, "a\tb\r\nc\rd\n").unwrap();
+        state.paste_text(None, "a\tb\r\nc\rd\n", None).unwrap();
         let after = para_texts(&state);
         assert_eq!(&after[..4], ["Page 1 a\tb", "c", "d", "seed=4"]);
         assert_eq!(after.len(), before.len() + 3);
@@ -2315,6 +2320,77 @@ mod tests {
     }
 
     #[test]
+    fn copy_and_paste_keep_the_look_in_the_saved_file_as_one_undo_step() {
+        // Catches: Ctrl+C and Ctrl+V in a document losing bold (the clipboard carried plain text), the look counted as a
+        // second undo step, or an undo that leaves the saved file changed.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let saved = state.save_bytes(&bytes).unwrap();
+        let (id0, id1) = (block_id_at(&state, 0), block_id_at(&state, 1));
+        let t0 = para_texts(&state)[0].chars().count();
+        state
+            .format_selection("home.bold", (&id0, 0, t0), (&id0, 4, t0))
+            .unwrap()
+            .unwrap();
+        let rich = state.copy_rich((&id0, 0, t0), (&id0, 6, t0)).expect("rich");
+        assert_eq!(rich["lines"][0]["runs"][0]["text"], "Page");
+        let t1 = para_texts(&state)[1].chars().count();
+        let steps = done_len(&state);
+        state
+            .paste_text(Some(((&id1, t1, t1), (&id1, t1, t1))), "", Some(&rich))
+            .unwrap();
+        assert_eq!(done_len(&state), steps + 1);
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[1]["runs"].clone();
+        let bold: Vec<_> = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["bold"] == true)
+            .collect();
+        assert_eq!(
+            (bold.len(), &bold[0]["text"]),
+            (1, &serde_json::json!("Page"))
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_pasted_table_is_saved_and_the_caret_lands_after_it() {
+        // Catches: cells copied in Excel missing from the saved file, the caret left inside or before the new table so that
+        // the next key goes to the wrong place, or more than one undo step for the paste.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let saved = state.save_bytes(&bytes).unwrap();
+        let id0 = block_id_at(&state, 0);
+        let before = para_texts(&state);
+        let t0 = before[0].chars().count();
+        let had = state.edit.as_ref().unwrap().session.host.blocks.len();
+        let cell =
+            |t: &str| serde_json::json!([{ "runs": [{ "text": t, "look": { "bold": true } }] }]);
+        let rich = serde_json::json!({ "lines": [{ "table": { "rows": [[cell("Q1"), cell("Q2")], [cell("1"), cell("2")]] } }] });
+        state
+            .paste_text(Some(((&id0, 4, t0), (&id0, 4, t0))), "Q1\tQ2", Some(&rich))
+            .unwrap();
+        assert_eq!(done_len(&state), 1);
+        let blocks = state.edit.as_ref().unwrap().session.host.blocks.clone();
+        assert_eq!(
+            (&blocks[1]["type"], blocks.len()),
+            (&serde_json::json!("table"), had + 2)
+        );
+        assert_eq!(caret_bid(&mut state), block_id_at(&state, 2));
+        assert_eq!(state.caret_json().unwrap()[1], 0);
+        state.refresh_view(&bytes).unwrap();
+        let again = state.save_bytes(&bytes).unwrap();
+        let mut pkg = nitro_xml::opc::opc::Package::open(&again).expect("reopen");
+        let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+        assert!(xml.contains("<w:tbl>") && xml.contains("Q2"), "{xml}");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved);
+    }
+
+    #[test]
     fn catches_paste_over_a_cross_paragraph_selection_keeping_the_old_text() {
         // Catches: pasting over a selection that spans paragraphs leaving part of the selected
         // text or joining the wrong paragraphs, or recording more than one undo step.
@@ -2327,7 +2403,7 @@ mod tests {
         let t2 = before[2].chars().count();
         // From after "Page 1 " in paragraph 0 to 2 chars into paragraph 2.
         let sel = Some(((id0.as_str(), 7, t0), (id2.as_str(), 2, t2)));
-        state.paste_text(sel, "X\nY").unwrap();
+        state.paste_text(sel, "X\nY", None).unwrap();
         let after = para_texts(&state);
         let tail: String = before[2].chars().skip(2).collect();
         assert_eq!(after[0], "Page 1 X");
@@ -2391,7 +2467,7 @@ mod tests {
         // Tracked insertion, then its acceptance.
         state.dispatch_chrome("review.author=Ada").unwrap();
         state.dispatch_chrome("review.track-on").unwrap();
-        state.paste_text(None, "zzq").unwrap();
+        state.paste_text(None, "zzq", None).unwrap();
         let saved = state.save_bytes(&bytes).unwrap();
         assert!(
             zip_document_xml(&saved).contains("<w:ins "),
@@ -2422,7 +2498,7 @@ mod tests {
         let t0 = para_texts(&state)[0].chars().count();
         // Select "seed" in "Page 1 seed=4".
         let sel = Some(((id0.as_str(), 7, t0), (id0.as_str(), 11, t0)));
-        state.paste_text(sel, "one\ntwo").unwrap();
+        state.paste_text(sel, "one\ntwo", None).unwrap();
         assert_eq!(done_len(&state), 1);
         let saved = state.save_bytes(&bytes).unwrap();
         let reopened = DocxState::open(&saved).unwrap();
@@ -2477,7 +2553,7 @@ mod tests {
         // recording history instead of being refused with its code.
         let mut state = doc_state();
         for text in ["", "\u{0}\u{1b}"] {
-            let err = state.paste_text(None, text).unwrap_err();
+            let err = state.paste_text(None, text, None).unwrap_err();
             assert!(err.starts_with("paste_bad_argument: "), "{err}");
         }
         let edit = state.edit.as_mut().unwrap();
@@ -2502,7 +2578,7 @@ mod tests {
         let (id0, id1) = (block_id_at(&state, 0), block_id_at(&state, 1));
         let (t0, t1) = (before[0].chars().count(), before[1].chars().count());
         let sel = Some(((id0.as_str(), 7, t0), (id1.as_str(), 3, t1)));
-        state.paste_text(sel, "NEW").unwrap();
+        state.paste_text(sel, "NEW", None).unwrap();
         assert_eq!(done_len(&state), 1);
         let reopened = DocxState::open(&state.save_bytes(&bytes).unwrap()).unwrap();
         let runs: Vec<(String, String)> = reopened.session.model.blocks[0]["runs"]
@@ -2543,7 +2619,7 @@ mod tests {
         // a page break.
         let bytes = fixture_bytes();
         let mut state = doc_state();
-        let (_, removed) = state.paste_text(None, "a\u{B}b\u{C}c\0d").unwrap();
+        let (_, removed) = state.paste_text(None, "a\u{B}b\u{C}c\0d", None).unwrap();
         assert_eq!(removed, 1, "only the NUL is removed and counted");
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         let flat: Vec<(String, String)> = runs

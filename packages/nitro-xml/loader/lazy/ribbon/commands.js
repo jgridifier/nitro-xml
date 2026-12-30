@@ -30,8 +30,6 @@ export const nav = (unit) => ({
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", a: "dialog", x: "find-close", p: 1 }] };
 /** Word's Home > Editing: Find is the find bar, Replace the Find and Replace dialog (`find-replace.js`). */
 export const FIND_REPLACE = { ...find, big: [...find.big, { i: "replace", l: "Replace", t: "Replace: change text throughout the document (Ctrl+H)", tid: "home.replace", fr: "replace" }] };
-/** The chevron half of a split button: opens a menu of this-change / all-changes commands. */
-export const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options`, o: `${id}-options`, t: `${l} options: this change or all changes`, m: items });
 /** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */
 const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked changes: show the Reviewing Pane", rc: 1 });
 export const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
@@ -1159,14 +1157,14 @@ export function officeCommandHidden(format, chromeReady, present) {
 }
 
 const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-const THEME_COLORS_MENU = [
+export const THEME_COLORS_MENU = [
   ...COLOR_SCHEMES.map(([name, ...hex]) =>
     it(`design.colors=${JSON.stringify({ scheme: name })}`, "fontColor", name, `Theme colours: ${name}`, { chk: "pthc", v: name, cs: hex, tid: `design.colors-${slug(name)}` }),
   ),
   it("design.colors", "fontColor", "Customize Colors…", "Pick each theme colour", { dlg: "themecolors", tid: "design.colors-custom" }),
 ];
 /** Design > Variants > Fonts: a built-in heading and body pair (checked against the chrome's `pthf`). */
-const THEME_FONTS_MENU = [
+export const THEME_FONTS_MENU = [
   ...FONT_SCHEMES.map(([name, major, minor]) =>
     it(`design.fonts=${JSON.stringify({ scheme: name })}`, "font", name, `Headings: ${major}. Body: ${minor}`, { chk: "pthf", v: name, tid: `design.fonts-${slug(name)}` }),
   ),
@@ -1191,7 +1189,7 @@ const THEMES = [
   ["Slipstream", "Slipstream", "Verdana"],
   ["Aspect", "Aspect", "Cambria"],
 ];
-const THEMES_MENU = THEMES.map(([name, colors, fonts]) =>
+export const THEMES_MENU = THEMES.map(([name, colors, fonts]) =>
   it(`design.theme=${JSON.stringify({ theme: name })}`, "fontColor", name, `Theme ${name}: ${colors} colours, ${fonts} fonts`, {
     cs: (COLOR_SCHEMES.find(([n]) => n === colors) || []).slice(1),
     tid: `design.theme-${slug(name)}`,

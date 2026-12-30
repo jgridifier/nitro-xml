@@ -250,7 +250,6 @@ Source: `rs/crates/nitro-xml-docx/src/editor/commands.rs`. Args: the tables decl
 | indent | Increase Indent | — | no |
 | indent-right | Increase Right Indent | — | no |
 | insert.page-break | Page Break | — | no |
-| insert.picture | Picture | — | no |
 | insert.table | Table | — | no |
 | italic | Italic | — | no |
 | landscape | Landscape | — | no |

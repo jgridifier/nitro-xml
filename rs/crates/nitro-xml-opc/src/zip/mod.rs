@@ -113,6 +113,8 @@ struct Entry {
     size: u64,
     /// Declared compressed size (0 when unknown / stored with zero length).
     compressed: u64,
+    /// Declared CRC-32 of the uncompressed bytes.
+    crc: u32,
 }
 
 fn exceeds_compression_ratio(
@@ -238,7 +240,7 @@ impl<'a> ZipPackage<'a> {
     }
 
     fn from_archive(archive: ZipArchive<Backing<'a>>, limits: ZipLimits) -> Result<Self, ZipError> {
-        let mut found: Vec<(String, usize, u64, u64)> = Vec::new();
+        let mut found: Vec<(String, usize, u64, u64, u32)> = Vec::new();
         for index in 0..archive.len() {
             let file = archive.by_index_data(index).map_err(invalid)?;
             if file.is_dir() {
@@ -246,7 +248,13 @@ impl<'a> ZipPackage<'a> {
             }
             let raw_name = file.name().map_err(invalid)?;
             let name = normalize_zip_name(&raw_name);
-            found.push((name, index, file.size(), file.compressed_size()));
+            found.push((
+                name,
+                index,
+                file.size(),
+                file.compressed_size(),
+                file.crc32(),
+            ));
         }
 
         if found.len() > limits.max_parts {
@@ -256,7 +264,7 @@ impl<'a> ZipPackage<'a> {
             });
         }
         let mut declared_total: u64 = 0;
-        for (name, _, size, compressed) in &found {
+        for (name, _, size, compressed, _) in &found {
             if *size > limits.max_part_bytes {
                 return Err(ZipError::PartTooLarge {
                     name: name.clone(),
@@ -288,7 +296,7 @@ impl<'a> ZipPackage<'a> {
         let mut entries: Vec<Entry> = Vec::with_capacity(found.len());
         let mut by_name: HashMap<String, usize> = HashMap::with_capacity(found.len());
         let mut lower: HashMap<String, usize> = HashMap::with_capacity(found.len());
-        for (name, index, size, compressed) in found {
+        for (name, index, size, compressed, crc) in found {
             // A later entry with the same normalised name replaces the earlier one in place.
             let pos = match by_name.get(&name) {
                 Some(&pos) => {
@@ -298,6 +306,7 @@ impl<'a> ZipPackage<'a> {
                             index,
                             size,
                             compressed,
+                            crc,
                         };
                     }
                     pos
@@ -308,6 +317,7 @@ impl<'a> ZipPackage<'a> {
                         index,
                         size,
                         compressed,
+                        crc,
                     });
                     by_name.insert(name.clone(), entries.len() - 1);
                     entries.len() - 1
@@ -383,6 +393,12 @@ impl<'a> ZipPackage<'a> {
     pub fn declared_size(&self, name: &str) -> Option<u64> {
         let entry = self.entries.get(self.position(name)?)?;
         Some(entry.size)
+    }
+
+    /// Size and CRC-32 of a part from the zip directory: equal for equal bytes, without inflating.
+    pub fn fingerprint(&self, name: &str) -> Option<(u64, u32)> {
+        let entry = self.entries.get(self.position(name)?)?;
+        Some((entry.size, entry.crc))
     }
 
     /// Inflates one part. `Ok(None)` if no such part exists. Each successful read counts its bytes

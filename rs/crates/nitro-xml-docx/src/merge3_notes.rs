@@ -13,6 +13,8 @@
 //!   carries when the stored copy left it as it was; when both sides changed it, the preferred
 //!   side wins and the report lists it.
 //! - Lists added here (`w:num` and its `w:abstractNum`) are appended under free ids.
+//! - A list both copies started with that this side changed (its numbers, bullets, indents or
+//!   fonts, per level) is merged setting by setting.
 //!
 //! Anything that cannot be copied as is (a comment holding a picture or a link, a list with a
 //! picture bullet, a namespace prefix that means something else in the stored copy) is refused
@@ -22,11 +24,13 @@ use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
+use nitro_xml_opc::merge_xml::{merge_part, Carry};
 use nitro_xml_opc::opc::rel_types::{COMMENTS, ENDNOTES, FOOTNOTES, NUMBERING};
 use nitro_xml_opc::opc::{Package, RelMode};
-use nitro_xml_opc::xml::ns;
+use nitro_xml_opc::xml::{ns, Attr, Element};
 use serde_json::{json, Value};
 
+use crate::merge3_parts::{report, ListKeys, WordRules};
 use crate::para_ids::W14;
 use crate::write::comment_parts::{append_children, attr, ensure_ns, prefix_of, spans, tag_end};
 
@@ -504,6 +508,7 @@ pub(crate) struct NotesOut {
     pub changed: usize,
     pub deleted: usize,
     pub lists: usize,
+    pub lists_changed: usize,
     pub conflicts: Vec<Value>,
     pub unmerged: Vec<Value>,
 }
@@ -862,13 +867,69 @@ pub(crate) struct ListPlanner {
     /// This side's numId → the numId in the merged copy, in the order they were planned.
     pub map: IndexMap<String, String>,
     /// This side's abstractNumId → the merged copy's, and whether it must be copied.
-    abs: HashMap<String, (String, bool)>,
+    abs: IndexMap<String, (String, bool)>,
+    /// Which definition is which across the copies.
+    keys: ListKeys,
+}
+
+/// The definitions of `side` that base has too: their id → the base id. By `w:nsid`, which Word
+/// keeps when it renumbers the ids, else by the id itself.
+fn same_lists(
+    (base, bx): (&ListIndex, &str),
+    (side, sx): (&ListIndex, &str),
+) -> HashMap<String, String> {
+    fn by_nsid(ix: &ListIndex, xml: &str) -> HashMap<String, Option<String>> {
+        let wp = ix.wp.as_deref().unwrap_or("w");
+        let mut out: HashMap<String, Option<String>> = HashMap::new();
+        for (id, &(a, b)) in &ix.abstracts {
+            let nsid = quoted_values(&xml[a..b], &format!("<{wp}:nsid {wp}:val"));
+            if let Some(n) = nsid.into_iter().next() {
+                // One used twice names nothing.
+                out.entry(n)
+                    .and_modify(|x| *x = None)
+                    .or_insert_with(|| Some(id.clone()));
+            }
+        }
+        out
+    }
+    let (bn, sn) = (by_nsid(base, bx), by_nsid(side, sx));
+    let mut out: HashMap<String, String> = HashMap::new();
+    let mut used: HashSet<String> = HashSet::new();
+    for (n, sid) in &sn {
+        if let (Some(sid), Some(Some(bid))) = (sid, bn.get(n)) {
+            out.insert(sid.clone(), bid.clone());
+            used.insert(bid.clone());
+        }
+    }
+    for sid in side.abstracts.keys() {
+        if !out.contains_key(sid) && base.abstracts.contains_key(sid) && !used.contains(sid) {
+            out.insert(sid.clone(), sid.clone());
+        }
+    }
+    out
 }
 
 impl ListPlanner {
-    pub fn new(m: &NoteParts, t: &NoteParts) -> Self {
+    pub fn new(b: &NoteParts, m: &NoteParts, t: &NoteParts) -> Self {
         let mine = ListIndex::of(m.numbering.as_ref());
         let theirs = ListIndex::of(t.numbering.as_ref());
+        let base = ListIndex::of(b.numbering.as_ref());
+        let xml = |p: &NoteParts| {
+            p.numbering
+                .as_ref()
+                .map_or("", |p| p.xml.as_str())
+                .to_owned()
+        };
+        let bx = xml(b);
+        let keys = ListKeys {
+            base: base
+                .abstracts
+                .keys()
+                .map(|k| (k.clone(), k.clone()))
+                .collect(),
+            mine: same_lists((&base, &bx), (&mine, &xml(m))),
+            theirs: same_lists((&base, &bx), (&theirs, &xml(t))),
+        };
         let taken_nums: HashSet<String> = theirs.nums.keys().cloned().collect();
         let taken_abs: HashSet<String> = theirs.abstracts.keys().cloned().collect();
         let max = |s: &HashSet<String>| {
@@ -885,7 +946,8 @@ impl ListPlanner {
             taken_nums,
             taken_abs,
             map: IndexMap::new(),
-            abs: HashMap::new(),
+            abs: IndexMap::new(),
+            keys,
         }
     }
 
@@ -924,39 +986,161 @@ impl ListPlanner {
         self.taken_nums.insert(new.clone());
         self.map.insert(num.to_owned(), new.clone());
         if let Some((_, Some(abs))) = self.mine.nums.get(num) {
-            if !self.abs.contains_key(abs) {
-                let same_there = match (m.numbering.as_ref(), t.numbering.as_ref()) {
-                    (Some(mp), Some(tp)) => {
-                        match (self.mine.abstracts.get(abs), self.theirs.abstracts.get(abs)) {
-                            (Some(a), Some(b)) => mp.xml[a.0..a.1] == tp.xml[b.0..b.1],
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                };
-                let entry = if same_there {
-                    (abs.clone(), false)
-                } else {
-                    let id = next_free(&self.taken_abs, abs, &mut self.next_abs);
-                    self.taken_abs.insert(id.clone());
-                    (id, true)
-                };
-                self.abs.insert(abs.clone(), entry);
-            }
+            let abs = abs.clone();
+            self.abs_id(m, t, &abs);
         }
         new
     }
 
-    /// The numbering part with the planned lists added, or `None` when none were planned.
-    pub fn write(&self, m: &NoteParts, t: &NoteParts, out: &mut NotesOut) {
+    /// The merged copy's id for this side's definition `abs`, planned for copying when the stored
+    /// copy has no such list. A definition both started with is the stored copy's own: what this
+    /// side changed in it is merged into that one.
+    fn abs_id(&mut self, m: &NoteParts, t: &NoteParts, abs: &str) -> String {
+        if let Some((id, _)) = self.abs.get(abs) {
+            return id.clone();
+        }
+        let shared = self.keys.mine.get(abs).and_then(|key| {
+            let there = self.keys.theirs.iter().find(|(_, k)| *k == key)?;
+            Some(there.0.clone())
+        });
+        let same_there = match (m.numbering.as_ref(), t.numbering.as_ref()) {
+            (Some(mp), Some(tp)) => {
+                match (self.mine.abstracts.get(abs), self.theirs.abstracts.get(abs)) {
+                    (Some(a), Some(b)) => mp.xml[a.0..a.1] == tp.xml[b.0..b.1],
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        let entry = if let Some(id) = shared {
+            (id, false)
+        } else if same_there {
+            (abs.to_owned(), false)
+        } else {
+            let id = next_free(&self.taken_abs, abs, &mut self.next_abs);
+            self.taken_abs.insert(id.clone());
+            (id, true)
+        };
+        self.abs.insert(abs.to_owned(), entry.clone());
+        entry.0
+    }
+
+    /// Merge what this side changed in the lists both copies started with. Returns the stored
+    /// numbering part with the changes in, for [`Self::write`] to add the new lists to.
+    pub fn merge_changed(
+        &mut self,
+        b: &NoteParts,
+        m: &NoteParts,
+        t: &NoteParts,
+        prefer_mine: bool,
+        out: &mut NotesOut,
+    ) -> Option<XmlPart> {
+        let (bp, mp) = (b.numbering.as_ref()?, m.numbering.as_ref()?);
+        if bp.xml == mp.xml {
+            return None;
+        }
+        let rules = WordRules {
+            lists: self.keys.clone(),
+        };
+        // A list named by its first `numId`, which is what paragraphs refer to.
+        let first_num = |key: &str| {
+            let mut ids: Vec<&String> = self
+                .mine
+                .nums
+                .iter()
+                .filter(|(_, (_, abs))| {
+                    abs.as_ref()
+                        .and_then(|a| self.keys.mine.get(a))
+                        .is_some_and(|k| k == key)
+                })
+                .map(|(id, _)| id)
+                .collect();
+            ids.small_sort_by_key(|id| id.parse::<u64>().unwrap_or(u64::MAX));
+            ids.first().map(|s| (*s).clone())
+        };
+        let names: HashMap<String, Option<String>> = self
+            .keys
+            .base
+            .keys()
+            .map(|k| (k.clone(), first_num(k)))
+            .collect();
+        let name = |key: &str| -> Vec<(&'static str, Value)> {
+            let id = match key.strip_prefix("num:") {
+                Some(id) => Some(id.to_owned()),
+                None => names.get(key).cloned().flatten(),
+            };
+            vec![("numId", json!(id))]
+        };
+        let Some(tp) = t.numbering.as_ref() else {
+            out.unmerged
+                .push(json!({ "what": "numbering", "change": "edited", "reason": "missing" }));
+            return None;
+        };
+        struct Lists<'p> {
+            planner: &'p mut ListPlanner,
+            m: &'p NoteParts,
+            t: &'p NoteParts,
+        }
+        impl Carry for Lists<'_> {
+            fn value(&mut self, el: &Element, a: &Attr) -> Result<Option<String>, String> {
+                match el.local.as_str() {
+                    _ if a.ns.as_deref() == Some(ns::R) => Err("relationship".into()),
+                    "lvlPicBulletId" => Err("picture bullet".into()),
+                    "abstractNumId" => Ok(Some(self.planner.abs_id(self.m, self.t, &a.value))),
+                    _ => Ok(None),
+                }
+            }
+        }
+        let merged = merge_part(
+            &bp.xml,
+            &mp.xml,
+            &tp.xml,
+            &rules,
+            prefer_mine,
+            &mut Lists {
+                planner: self,
+                m,
+                t,
+            },
+        );
+        let (xml, done) = match merged {
+            Ok(x) => x,
+            Err(why) => {
+                out.unmerged
+                    .push(json!({ "what": "numbering", "change": "edited", "reason": why }));
+                return None;
+            }
+        };
+        out.lists_changed += report(
+            &done,
+            "listChangedBothSides",
+            "numbering",
+            if prefer_mine { "mine" } else { "theirs" },
+            &name,
+            &mut out.conflicts,
+            &mut out.unmerged,
+        );
+        xml.map(|xml| XmlPart { xml, ..tp.clone() })
+    }
+
+    /// Write the numbering part: `merged` (see [`Self::merge_changed`]) or the stored one, with
+    /// the planned lists added.
+    pub fn write(&self, m: &NoteParts, t: &NoteParts, merged: Option<XmlPart>, out: &mut NotesOut) {
         let Some(mp) = m.numbering.as_ref() else {
             return;
         };
-        if self.map.is_empty() {
+        if self.map.is_empty() && !self.abs.values().any(|(_, copy)| *copy) {
+            if let Some(p) = merged {
+                out.parts.push(PartOut {
+                    name: p.name,
+                    xml: p.xml,
+                    create: None,
+                });
+            }
             return;
         }
         let Some(mut w) = Work::from(
-            t.numbering.as_ref(),
+            merged.as_ref().or(t.numbering.as_ref()),
             Some(mp),
             &[
                 (ns::W, "numPicBullet"),
@@ -970,28 +1154,27 @@ impl ListPlanner {
         let wp = self.mine.wp.clone().unwrap_or_else(|| "w".into());
         let mut abstracts = String::new();
         let mut nums = String::new();
-        let mut copied: HashSet<&str> = HashSet::new();
+        for (abs, (new_abs, copy)) in &self.abs {
+            if let Some(a) = self.mine.abstracts.get(abs).filter(|_| *copy) {
+                let frag = set_open_attr(
+                    &mp.xml[a.0..a.1],
+                    &format!("{wp}:abstractNumId"),
+                    abs,
+                    new_abs,
+                );
+                if let Ok(d) = needed_ns(&frag, &mp.xml, &w.xml) {
+                    w.need(d);
+                }
+                abstracts.push_str(&frag);
+            }
+        }
         for (mine_num, new_num) in &self.map {
             let Some((span, Some(abs))) = self.mine.nums.get(mine_num) else {
                 continue;
             };
-            let Some((new_abs, copy)) = self.abs.get(abs) else {
+            let Some((new_abs, _)) = self.abs.get(abs) else {
                 continue;
             };
-            if *copy && copied.insert(abs.as_str()) {
-                if let Some(a) = self.mine.abstracts.get(abs) {
-                    let frag = set_open_attr(
-                        &mp.xml[a.0..a.1],
-                        &format!("{wp}:abstractNumId"),
-                        abs,
-                        new_abs,
-                    );
-                    if let Ok(d) = needed_ns(&frag, &mp.xml, &w.xml) {
-                        w.need(d);
-                    }
-                    abstracts.push_str(&frag);
-                }
-            }
             let num_xml = set_open_attr(
                 &mp.xml[span.0..span.1],
                 &format!("{wp}:numId"),

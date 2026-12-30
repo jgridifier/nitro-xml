@@ -30,7 +30,7 @@ fn text_of(p: &Value) -> String {
         .collect()
 }
 
-/// A heading of the document: its block, level (1 to 3) and text.
+/// A heading of the document: its block, level (from 1) and text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heading {
     pub block: usize,
@@ -38,7 +38,7 @@ pub struct Heading {
     pub text: String,
 }
 
-/// What a table of contents lists: the body's paragraphs with an outline level of 1 to 3, by their style or their own.
+/// What a table of contents can list: the body's paragraphs with an outline level of 1 to 9, by their style or their own.
 pub fn headings(host: &DocxHost) -> Vec<Heading> {
     (0..host.blocks.len())
         .filter(|&i| host.blocks[i].get("type").and_then(Value::as_str) == Some("paragraph"))
@@ -51,11 +51,7 @@ pub fn headings(host: &DocxHost) -> Vec<Heading> {
             let level = paragraph_value(host, block, "outlineLevel", false)?.as_i64()? + 1;
             let text = text_of(&host.blocks[block]).replace(['\t', '\n'], " ");
             let text = text.trim().to_owned();
-            ((1..=LEVELS).contains(&level) && !text.is_empty()).then_some(Heading {
-                block,
-                level,
-                text,
-            })
+            ((1..=9).contains(&level) && !text.is_empty()).then_some(Heading { block, level, text })
         })
         .collect()
 }
@@ -97,7 +93,7 @@ pub fn find_toc(host: &DocxHost) -> Option<(usize, usize)> {
 }
 
 /// One paragraph an entry: its text, a tab with dots, its page. `width` is the text column's in twips.
-fn toc_lines(entries: &[(Heading, String)], width: i64) -> Vec<Value> {
+fn toc_lines(entries: &[(Heading, String)], width: i64, code: &str) -> Vec<Value> {
     let mut lines: Vec<Value> = entries
         .iter()
         .enumerate()
@@ -121,7 +117,7 @@ fn toc_lines(entries: &[(Heading, String)], width: i64) -> Vec<Value> {
             0..0,
             [
                 created("fieldChar", json!("begin")),
-                created("fieldCode", json!(TOC_CODE)),
+                created("fieldCode", json!(code)),
                 created("fieldChar", json!("separate")),
             ],
         );
@@ -152,7 +148,7 @@ pub fn insert_toc(
             "Put the cursor outside the table first",
         ));
     }
-    let entries = entries(host, page);
+    let entries = entries(host, page, (1, LEVELS));
     let mut at = block;
     if offset > 0 {
         split_paragraph_runs(host, block, offset)?;
@@ -162,16 +158,30 @@ pub fn insert_toc(
         json!({ "type": "paragraph", "id": "toc-title", "style": "TOCHeading",
         "runs": [{ "text": "Contents" }] }),
     ];
-    lines.extend(toc_lines(&entries, width));
+    lines.extend(toc_lines(&entries, width, TOC_CODE));
     let count = lines.len();
     host.blocks.splice(at..at, lines);
     shift_touched(host, at, count);
     Ok(at + count)
 }
 
-fn entries(host: &DocxHost, page: &dyn Fn(usize) -> String) -> Vec<(Heading, String)> {
+/// The heading levels a TOC field lists: `\o "1-2"`.
+fn listed_levels(code: &str) -> (i64, i64) {
+    let range = code.split_once("\\o").and_then(|(_, rest)| {
+        let (a, b) = rest.split('"').nth(1)?.split_once('-')?;
+        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    });
+    range.unwrap_or((1, LEVELS))
+}
+
+fn entries(
+    host: &DocxHost,
+    page: &dyn Fn(usize) -> String,
+    (first, last): (i64, i64),
+) -> Vec<(Heading, String)> {
     headings(host)
         .into_iter()
+        .filter(|h| (first..=last).contains(&h.level))
         .map(|h| {
             let p = page(h.block);
             (h, p)
@@ -188,7 +198,15 @@ pub fn update_toc(
     let (from, to) = find_toc(host).ok_or_else(|| {
         EditError::refused("toc_missing", "This document has no table of contents yet")
     })?;
-    let lines = toc_lines(&entries(host, page), width);
+    // It goes on listing the levels it was made for.
+    let code = host.blocks[from]["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|r| r.get("fieldCode")?.as_str())
+        .unwrap_or(TOC_CODE)
+        .to_owned();
+    let lines = toc_lines(&entries(host, page, listed_levels(&code)), width, &code);
     let same = host.blocks[from..=to].len() == lines.len()
         && host.blocks[from..=to]
             .iter()
@@ -420,6 +438,56 @@ mod tests {
         let mut last = open(&twice);
         remove_toc(&mut last).expect("remove");
         let gone = open(&save_docx(&last, &twice).expect("save"));
+        assert!(find_toc(&gone).is_none());
+        assert_eq!(gone.blocks.len(), open(NOTES).blocks.len());
+    }
+
+    /// NOTES with the table of contents Word's own gallery puts in: in a content control, each line a link with a page field.
+    fn word_made() -> Vec<u8> {
+        let line = |first: &str, text: &str| {
+            format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="TOC1"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9350"/></w:tabs></w:pPr>{first}<w:hyperlink w:anchor="_Toc1" w:history="1"><w:r><w:t>{text}</w:t></w:r><w:r><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGEREF _Toc1 \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#
+            )
+        };
+        let start = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+        let table = format!(
+            r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>Contents</w:t></w:r></w:p>{}{}<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>"#,
+            line(start, "An old heading"),
+            line("", "Another old one")
+        );
+        let mut package = nitro_xml_opc::opc::Package::open(NOTES).expect("open");
+        let xml = package
+            .text("word/document.xml")
+            .expect("xml")
+            .expect("part");
+        let xml = xml.replacen("<w:body>", &format!("<w:body>{table}"), 1);
+        let mut writer = nitro_xml_opc::write::PackageWriter::open(NOTES).expect("writer");
+        writer.replace("word/document.xml", xml.into_bytes());
+        writer.finish().expect("zip")
+    }
+
+    #[test]
+    fn a_table_of_contents_made_in_word_can_be_updated_and_removed() {
+        // Catches: Update Table refused, or saving a broken field, on the contents nearly every Word report starts with.
+        assert_eq!(listed_levels(r#" TOC \o "1-2" \h "#), (1, 2));
+        let bytes = word_made();
+        let mut host = open(&bytes);
+        let found = headings(&host);
+        assert!(update_toc(&mut host, 9350, &|_| "4".into()).expect("update"));
+        let saved = save_docx(&host, &bytes).expect("save");
+        let again = open(&saved);
+        let (from, to) = find_toc(&again).expect("still a field");
+        assert_eq!(to - from + 1, found.len());
+        assert_eq!(
+            text_of(&again.blocks[from]),
+            format!("{}\t4", found[0].text)
+        );
+        let all: String = again.blocks.iter().map(text_of).collect();
+        assert!(!all.contains("An old heading") && !all.contains("Another old one"));
+
+        let mut host = open(&bytes);
+        remove_toc(&mut host).expect("remove");
+        let gone = open(&save_docx(&host, &bytes).expect("save"));
         assert!(find_toc(&gone).is_none());
         assert_eq!(gone.blocks.len(), open(NOTES).blocks.len());
     }

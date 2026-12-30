@@ -13,6 +13,7 @@ mod pivot_parts;
 mod shared_strings;
 mod sheet_data;
 mod sheet_props;
+mod sheet_source;
 mod slicers;
 mod stale;
 pub(crate) mod style_xml;
@@ -26,12 +27,13 @@ pub(crate) mod xml_out;
 
 use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 
 use nitro_xml_opc::opc::{is_signature_part, relationship_types as rt};
 use nitro_xml_opc::opc::{
     relationships_part_for, resolve_part_path, Package, RelMode, Relationship,
 };
-use nitro_xml_opc::write::PackageWriter;
+use nitro_xml_opc::write::{PackageWriter, PartEncoder, PartWrite};
 use nitro_xml_opc::xml::ns;
 
 use crate::edit::XlsxHost;
@@ -40,10 +42,11 @@ use crate::model::SheetState;
 
 use self::dynamic_array::DYNAMIC_ARRAY_METADATA_XML;
 use self::shared_strings::SharedStringTable;
+use self::sheet_source::SheetSources;
 use self::styles::StyleWriter;
 use self::theme::theme_part;
 use self::workbook_part::{patch_active_tab, patch_calc_pr, workbook_xml, SheetRef};
-use self::worksheet::{worksheet_xml, SheetWriteExtra};
+use self::worksheet::{write_worksheet, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
 pub(crate) use stale::{stale_formula_cells, RefCache, RestoredFormula, StaleTable};
@@ -94,8 +97,8 @@ pub fn save_xlsx(host: &XlsxHost, original: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// [`save_xlsx`] with an explicit `fullCalcOnLoad` choice. The omit flag is the negative control.
-pub fn save_xlsx_with_options(
-    host: &XlsxHost,
+pub fn save_xlsx_with_options<'h>(
+    host: &'h XlsxHost,
     original: &[u8],
     options: &XlsxSaveOptions,
 ) -> Result<Vec<u8>, String> {
@@ -128,20 +131,22 @@ pub fn save_xlsx_with_options(
     let theme_source_part = rel_target(&book_part, &book_rels, rt::THEME);
     let mut styles_xml = part_text(&mut package, styles_part.as_deref())?;
     let theme_xml = part_text(&mut package, theme_source_part.as_deref())?;
-    let strings_xml = part_text(&mut package, strings_part.as_deref())?;
+    let strings_xml = match strings_part.as_deref() {
+        Some(part) => package.take_text(part).map_err(|e| e.to_string())?,
+        None => None,
+    };
     let metadata_source = rel_target(&book_part, &book_rels, rt::SHEET_METADATA);
     let metadata_xml = part_text(&mut package, metadata_source.as_deref())?;
     let workbook_xml_src = part_text(&mut package, Some(&book_part))?;
     // Raw bytes so a formula-only save can patch calcPr and keep everything else byte-for-byte (#509).
     let workbook_raw = package.read(&book_part).map_err(|e| e.to_string())?;
-    let mut sheet_sources: HashMap<String, String> = HashMap::new();
-    for sheet in host.sheets.iter().chain(cross_markup::departed(host)) {
-        if let Some(name) = &sheet.part_name {
-            if let Some(text) = part_text(&mut package, Some(name))? {
-                sheet_sources.insert(name.clone(), text);
-            }
-        }
-    }
+    let sheet_sources = SheetSources::new(
+        original,
+        host.sheets
+            .iter()
+            .chain(cross_markup::departed(host))
+            .filter_map(|sheet| sheet.part_name.as_ref()),
+    )?;
     // Charts loaded from the file: the drawing model holds their part text as this session's row/column shifts and sheet
     // renames left it, and each series' cache is rewritten to the cells' values (`chart_cache`). A part is written back
     // only when its text changed.
@@ -408,11 +413,12 @@ pub fn save_xlsx_with_options(
         &pivots_plan.slicer_ids,
     )?;
 
+    // Each sheet is compressed as it is written: the text of a large one takes several times the memory of the workbook.
     let render = |index: usize,
                   part: &str,
-                  strings: &mut SharedStringTable,
+                  strings: &mut SharedStringTable<'_, 'h>,
                   dynamic_used: &mut bool|
-     -> Result<String, String> {
+     -> Result<PartWrite, String> {
         let shifts: Vec<_> = host
             .axis_shifts
             .iter()
@@ -423,7 +429,10 @@ pub fn save_xlsx_with_options(
         for rec in &host.axis_shifts {
             formula_shifts.push(crate::edit::shift::formula_shift_of(host, rec)?);
         }
-        worksheet_xml(
+        let mut encoder =
+            PartEncoder::new(writer.compressed_size(part)).map_err(|e| e.to_string())?;
+        write_worksheet(
+            &mut encoder,
             &host.sheets[index],
             index as u32 == active,
             &xf_of,
@@ -467,43 +476,51 @@ pub fn save_xlsx_with_options(
                     .get(&host.sheets[index].sheet_id)
                     .map(Option::as_deref),
             },
-        )
+        )?;
+        encoder.finish().map_err(|e| e.to_string())
     };
     let needs_render =
         |plan: &SheetPlan| plan.special.is_none() && (plan.dirty || plan.reused_rel.is_none());
 
-    let mut sheet_xml: Vec<Option<String>> = vec![None; plans.len()];
+    let mut sheet_parts: Vec<Option<PartWrite>> = Vec::new();
+    sheet_parts.resize_with(plans.len(), || None);
     for (index, plan) in plans.iter().enumerate() {
         if needs_render(plan) {
-            sheet_xml[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
+            sheet_parts[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
             continue;
         }
         // A part no edit rewrote still holds the cached values from before the session: patch the
         // ones a recalculation changed (a formula here may read a cell edited on another sheet).
         let sheet = &host.sheets[index];
         let wanted = host.recalc_candidates(index);
-        if let (None, Some(_), Some(source), Some(wanted)) = (
-            plan.special,
-            &plan.reused_rel,
-            sheet_sources.get(&plan.part),
-            wanted,
-        ) {
-            match value_patch::patch_cached_values(source, sheet, &wanted) {
+        if let (None, Some(_), Some(wanted)) = (plan.special, &plan.reused_rel, wanted) {
+            let Some(source) = sheet_sources.whole(&plan.part)? else {
+                continue;
+            };
+            match value_patch::patch_cached_values(&source, sheet, &wanted) {
                 value_patch::Patched::Same => {}
-                value_patch::Patched::Xml(xml) => sheet_xml[index] = Some(xml),
+                value_patch::Patched::Xml(xml) => {
+                    let mut encoder = PartEncoder::new(writer.compressed_size(&plan.part))
+                        .map_err(|e| e.to_string())?;
+                    encoder
+                        .write_all(xml.as_bytes())
+                        .map_err(|e| e.to_string())?;
+                    sheet_parts[index] = Some(encoder.finish().map_err(|e| e.to_string())?);
+                }
                 value_patch::Patched::Unpatchable => {
-                    sheet_xml[index] =
+                    sheet_parts[index] =
                         Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
                 }
             }
         }
     }
+    sheet_sources.check()?;
     let ids_changed = plans.iter().any(|plan| plan.reused_rel.is_none());
 
     let mut sheet_refs = Vec::with_capacity(host.sheets.len());
-    for (index, (plan, xml)) in plans.into_iter().zip(sheet_xml).enumerate() {
-        if let Some(xml) = xml {
-            writer.add_text(&plan.part, xml, Some(CT_WORKSHEET));
+    for (index, (plan, written)) in plans.into_iter().zip(sheet_parts).enumerate() {
+        if let Some(written) = written {
+            writer.add(&plan.part, written.with_content_type(CT_WORKSHEET));
         }
         keep_parts.insert(plan.part.clone());
         let rel_id = match &plan.reused_rel {

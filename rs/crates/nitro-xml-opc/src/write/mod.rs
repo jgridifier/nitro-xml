@@ -38,6 +38,8 @@ pub enum CompressionChoice {
     /// Deflate (default for regenerated XML).
     #[default]
     Deflated,
+    /// `data` is what [`PartEncoder::finish`] made: the part is compressed already and is copied as it is.
+    Encoded,
 }
 
 /// A part payload to write (inflated bytes).
@@ -65,6 +67,50 @@ impl PartWrite {
     pub fn with_method(mut self, method: CompressionChoice) -> Self {
         self.method = method;
         self
+    }
+}
+
+/// Compresses one part while it is written, so a very large part never exists as text in memory.
+///
+/// Write the part's bytes to it, then hand the [`PartWrite`] of [`Self::finish`] to [`PackageWriter::add`].
+pub struct PartEncoder {
+    /// A one-entry archive: [`write_part`] copies the entry, checksum and all, into the package.
+    zip: ZipWriter<Cursor<Vec<u8>>>,
+}
+
+impl PartEncoder {
+    /// Deflate level of a streamed part. Level 5 takes 50 to 70% of the time of the default (6) on worksheets, and
+    /// the parts come out at most 1% larger.
+    const LEVEL: i64 = 5;
+
+    /// `expect` is a guess at the compressed size, so the buffer need not grow (and be copied) on the way.
+    pub fn new(expect: usize) -> Result<Self, WriteError> {
+        // An edited part can come out a little larger than it was.
+        let room = expect + expect / 8 + 1024;
+        let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(room)));
+        zip.start_file(
+            "part",
+            part_options(CompressionMethod::Deflated).compression_level(Some(Self::LEVEL)),
+        )?;
+        Ok(Self { zip })
+    }
+
+    pub fn finish(self) -> Result<PartWrite, WriteError> {
+        Ok(PartWrite {
+            data: self.zip.finish()?.into_inner(),
+            content_type: None,
+            method: CompressionChoice::Encoded,
+        })
+    }
+}
+
+impl Write for PartEncoder {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.zip.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.zip.flush()
     }
 }
 
@@ -107,6 +153,13 @@ impl<'src> PackageWriter<'src> {
         })
     }
 
+    /// Compressed size of a part of the source package; 0 when it has no such part.
+    pub fn compressed_size(&self, name: &str) -> usize {
+        ZipArchive::new(Cursor::new(self.original))
+            .and_then(|mut archive| Ok(archive.by_name(name)?.compressed_size() as usize))
+            .unwrap_or(0)
+    }
+
     /// Whether any dirty or removed mutations are pending.
     pub fn is_noop(&self) -> bool {
         self.dirty.is_empty()
@@ -143,10 +196,10 @@ impl<'src> PackageWriter<'src> {
     pub fn add_text(
         &mut self,
         name: impl Into<String>,
-        text: impl AsRef<str>,
+        text: impl Into<String>,
         content_type: Option<&str>,
     ) {
-        let mut part = PartWrite::bytes(text.as_ref().as_bytes().to_vec());
+        let mut part = PartWrite::bytes(text.into().into_bytes());
         if let Some(ct) = content_type {
             part = part.with_content_type(ct);
         }
@@ -216,9 +269,34 @@ impl<'src> PackageWriter<'src> {
         self.rebuild()
     }
 
+    /// About how large the rebuilt package is. A buffer that has to grow is copied, and for that moment a large package
+    /// is in memory twice.
+    fn expected_size(&self, source: &mut ZipArchive<Cursor<&[u8]>>) -> Result<usize, WriteError> {
+        // Local and central headers, the name twice, and extra fields.
+        const HEADERS: usize = 256;
+        let mut size = 0;
+        for index in 0..source.len() {
+            let file = source.by_index_raw(index)?;
+            let name = file.name().map_err(|e| WriteError::Encode(e.to_string()))?;
+            let name = normalize_name(&name);
+            if !self.removed.contains(&name) && !self.dirty.contains_key(&name) {
+                size += file.compressed_size() as usize + 2 * name.len() + HEADERS;
+            }
+        }
+        for (name, part) in &self.dirty {
+            size += 2 * name.len() + HEADERS;
+            size += match part.method {
+                CompressionChoice::Encoded | CompressionChoice::Stored => part.data.len(),
+                // Office XML deflates to a fifth or less; a wrong guess only costs the copy.
+                CompressionChoice::Deflated => part.data.len() / 3,
+            };
+        }
+        Ok(size)
+    }
+
     fn rebuild(self) -> Result<Vec<u8>, WriteError> {
         let mut source = ZipArchive::new(Cursor::new(self.original))?;
-        let cursor = Cursor::new(Vec::with_capacity(self.original.len()));
+        let cursor = Cursor::new(Vec::with_capacity(self.expected_size(&mut source)?));
         let mut writer = ZipWriter::new(cursor);
 
         let mut emitted: HashSet<String> = HashSet::new();
@@ -338,15 +416,23 @@ fn write_part<W: Write + std::io::Seek>(
     let method = match part.method {
         CompressionChoice::Stored => CompressionMethod::Stored,
         CompressionChoice::Deflated => CompressionMethod::Deflated,
+        CompressionChoice::Encoded => {
+            let mut encoded = ZipArchive::new(Cursor::new(part.data.as_slice()))?;
+            writer.raw_copy_file_rename(encoded.by_index_raw(0)?, name)?;
+            return Ok(());
+        }
     };
-    let options = SimpleFileOptions::default()
+    writer.start_file(name, part_options(method))?;
+    writer.write_all(&part.data)?;
+    Ok(())
+}
+
+fn part_options(method: CompressionMethod) -> SimpleFileOptions {
+    SimpleFileOptions::default()
         .compression_method(method)
         .last_modified_time(
             zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap_or_default(),
-        );
-    writer.start_file(name, options)?;
-    writer.write_all(&part.data)?;
-    Ok(())
+        )
 }
 
 fn normalize_name(name: impl AsRef<str>) -> String {
@@ -552,6 +638,34 @@ mod tests {
         ]);
         let out = noop_save(&original).expect("noop");
         assert_eq!(out, original);
+    }
+
+    // Catches: a part compressed while it was written losing bytes, its checksum or its name on the way into the
+    // package, or a second save not finding it.
+    #[test]
+    fn a_streamed_part_reads_back_like_a_whole_one() {
+        let original = stored_zip(&[
+            ("xl/workbook.xml", b"<workbook/>"),
+            ("xl/worksheets/sheet1.xml", b"<worksheet/>"),
+        ]);
+        let text: String = (0..60_000).map(|i| format!("<c r=\"A{i}\"/>")).collect();
+        for expect in [0, 1 << 20] {
+            let mut encoder = PartEncoder::new(expect).unwrap();
+            for chunk in text.as_bytes().chunks(7_919) {
+                encoder.write_all(chunk).unwrap();
+            }
+            let mut writer = PackageWriter::open(&original).unwrap();
+            writer.add("xl/worksheets/sheet1.xml", encoder.finish().unwrap());
+            let saved = writer.finish().unwrap();
+            assert!(saved.len() < text.len() / 3);
+            let mut package = ZipPackage::open(&saved).unwrap();
+            let read = package.read("xl/worksheets/sheet1.xml").unwrap().unwrap();
+            assert_eq!(read, text.as_bytes());
+            let again = touch_save(&saved).unwrap();
+            let mut package = ZipPackage::open(&again.bytes).unwrap();
+            let read = package.read("xl/worksheets/sheet1.xml").unwrap().unwrap();
+            assert_eq!(read, text.as_bytes());
+        }
     }
 
     // Catches: dirty rewrite dropping an untouched sibling part (carry regression).

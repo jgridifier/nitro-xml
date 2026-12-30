@@ -3,9 +3,13 @@
 //! Shared string table built while worksheets are written.
 
 use std::collections::HashMap;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use nitro_xml_opc::xml::ns;
 
+use crate::fast_hash::FastMap;
 use crate::model::{Font, RichTextRun};
 
 use super::style_xml::font_xml;
@@ -44,30 +48,34 @@ fn font_has_props(font: &Font) -> bool {
 
 /// Collects the shared string table while worksheets are written.
 #[derive(Default)]
-pub struct SharedStringTable {
-    items: Vec<String>,
-    index: HashMap<String, usize>,
+/// `'x` is the source part's text, `'c` the cells being saved.
+pub struct SharedStringTable<'x, 'c> {
+    items: Vec<Rc<str>>,
+    index: HashMap<Rc<str>, usize>,
+    /// Ids of plain strings by the address of their text: the cells of one shared string point at one allocation.
+    by_address: FastMap<usize, usize>,
+    addressed: PhantomData<&'c Arc<str>>,
     references: usize,
-    source: Option<String>,
+    source: Option<&'x str>,
     source_len: usize,
     pub inline: bool,
 }
 
-impl SharedStringTable {
+impl<'x, 'c> SharedStringTable<'x, 'c> {
     /// Retain source indices so clean worksheets never need rewriting when a string is added.
-    pub fn from_source(source: Option<&str>, palette: Option<&[String]>) -> Self {
+    pub fn from_source(source: Option<&'x str>, palette: Option<&[String]>) -> Self {
         let mut table = Self {
             inline: source.is_none(),
             ..Self::default()
         };
         if let Some(xml) = source {
             for item in crate::shared_strings::parse_shared_strings(Some(xml), palette) {
-                let body = rich_string_xml(&item.text, item.runs.as_deref());
+                let body: Rc<str> = rich_string_xml(&item.text, item.runs.as_deref()).into();
                 table.index.entry(body.clone()).or_insert(table.items.len());
                 table.items.push(body);
             }
             table.source_len = table.items.len();
-            table.source = Some(xml.to_owned());
+            table.source = Some(xml);
         }
         table
     }
@@ -76,9 +84,24 @@ impl SharedStringTable {
         self.items.len() > self.source_len
     }
 
+    /// [`Self::id`] of a cell's plain text. The text outlives the table, so its address can stand for it.
+    pub fn plain_id(&mut self, text: &'c Arc<str>) -> usize {
+        let address = text.as_ptr() as usize;
+        if let Some(&id) = self.by_address.get(&address) {
+            self.references += 1;
+            return id;
+        }
+        let id = self.id(text, None);
+        // An empty string need not have an address of its own.
+        if !text.is_empty() {
+            self.by_address.insert(address, id);
+        }
+        id
+    }
+
     pub fn id(&mut self, text: &str, runs: Option<&[RichTextRun]>) -> usize {
         self.references += 1;
-        let body = rich_string_xml(text, runs);
+        let body: Rc<str> = rich_string_xml(text, runs).into();
         if let Some(&id) = self.index.get(&body) {
             return id;
         }
@@ -89,9 +112,9 @@ impl SharedStringTable {
     }
 
     pub fn xml(&self) -> String {
-        if let Some(source) = &self.source {
+        if let Some(source) = self.source {
             if !self.grew() {
-                return source.clone();
+                return source.to_owned();
             }
             // Counts are optional. Omit them when appending rather than inventing a
             // reference count for clean sheets (which can also contain inline strings).

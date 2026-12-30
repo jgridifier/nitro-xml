@@ -637,7 +637,7 @@ pub fn repair_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, RepairError> {
             .remove(&format!("/{key}"));
     }
     for (key, (empty, content_type)) in &placeholders {
-        writer.add_text(key, empty, Some(content_type));
+        writer.add_text(key, *empty, Some(content_type));
     }
     for key in &replaced {
         if removed.contains(key) {

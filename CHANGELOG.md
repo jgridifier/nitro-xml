@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- Excel: saving a very large workbook after an edit takes about a quarter of the time and hardly any extra memory. A sheet of 2 million cells saved in 1.3 s instead of 5.0 s in a native test, and the save took 33 MB on top of the open workbook instead of 953 MB. The saved parts are the same byte for byte; the file is at most 1% larger.
 - Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.
 - Word: Insert > Table uses Word's Table Grid style, so rows are one line tall.
 - Word: the space before a heading or any paragraph is drawn above it, not under it; between two paragraphs stands the larger of the two spaces, as in Word; and list items whose style says "don't add space" stay close together.

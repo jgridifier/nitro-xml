@@ -443,6 +443,7 @@ impl<'a> Ctx<'a> {
         let mut masters: Vec<(String, String, String)> = Vec::new();
         let mut layouts: Vec<(String, String, String, String)> = Vec::new();
         let mut unsettled: Vec<(String, String, String)> = Vec::new();
+        let mut gone: Vec<(String, String)> = Vec::new();
         for i in 0..self.b.masters.len() {
             let bm = &self.b.masters[i];
             let mm = at(&m_of, i).map(|k| &self.o.m.masters[k]);
@@ -462,9 +463,27 @@ impl<'a> Ctx<'a> {
                     self.o.report.unmerged(json!({
                         "what": "master", "part": bm.part, "change": "deleted",
                     }));
+                } else if let (Some(mm), None) = (mm, tm) {
+                    gone.push((bm.part.clone(), mm.part.clone()));
                 }
                 continue;
             };
+            // The order of the layouts in the gallery, among the ones all three copies have.
+            let order = |v: &[(usize, usize)]| {
+                let mut v: Vec<(usize, usize)> = v
+                    .iter()
+                    .filter(|p| at(&ml, p.0).is_some() && at(&tl, p.0).is_some())
+                    .copied()
+                    .collect();
+                v.small_sort_by_key(|p| p.1);
+                v.into_iter().map(|p| p.0).collect::<Vec<_>>()
+            };
+            let (mo, to) = (order(&ml), order(&tl));
+            if mo != to && !mo.is_sorted() {
+                self.o.report.unmerged(json!({
+                    "what": "master", "part": tm.part, "change": "layoutOrder",
+                }));
+            }
             masters.push((bm.part.clone(), mm.part.clone(), tm.part.clone()));
             for (k, l) in bm.layouts.iter().enumerate() {
                 match (at(&ml, k), at(&tl, k)) {
@@ -493,6 +512,14 @@ impl<'a> Ctx<'a> {
         }
         for (name, b, m, t) in &layouts {
             self.merge_page(&Place::new("layout", name), (b, m, t))?;
+        }
+        for (b, m) in &gone {
+            if self.b.sig(b)? != self.o.m.sig(m)? {
+                self.o.report.unmerged(json!({
+                    "what": "master", "part": m, "change": "edited",
+                    "reason": "deleted in the stored copy",
+                }));
+            }
         }
         // A layout the other side deleted: gone, unless this side changed it and wins. A slide
         // that still needs it brings it back.

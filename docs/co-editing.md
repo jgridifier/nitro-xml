@@ -173,8 +173,8 @@ decks slide by slide and shape by shape:
   other side left it alone is taken whole.
 - Listed under `report.unmerged`, not carried over: comments of the kind PowerPoint wrote before
   2021 on a slide you added, a single embedded object or ActiveX control added to an existing
-  slide, a master or speaker notes you deleted, and a part both sides changed that the merge does
-  not read (the data behind a chart).
+  slide, a master or speaker notes you deleted, a new order of the layouts in the gallery, and a
+  part both sides changed that the merge does not read (the data behind a chart).
 
 ## Word paragraph ids that survive a save
 

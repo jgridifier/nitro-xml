@@ -1024,6 +1024,28 @@ fn a_layout_deleted_here_goes_unless_a_slide_there_uses_it() {
 }
 
 #[test]
+fn a_new_order_of_layouts_is_listed() {
+    // Catches: layouts dragged to a new place in the master put back without a word.
+    let base = fixture(SLIDES);
+    let mine = rewrite(&base, &[MASTER], &|_, x| {
+        let at = x.find("<p:sldLayoutId ").unwrap();
+        let end = at + x[at..].find("/>").unwrap() + 2;
+        let last = x.find("</p:sldLayoutIdLst>").unwrap();
+        format!("{}{}{}{}", &x[..at], &x[end..last], &x[at..end], &x[last..])
+    });
+    let theirs = powerpoint_save(&edit(&base, &[add_box(0, 300.0)]));
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(
+        report["unmerged"],
+        json!([{"what": "master", "part": MASTER, "change": "layoutOrder"}]),
+        "{report}"
+    );
+    assert_eq!(layout_names(&bytes), layout_names(&base));
+    let (_, report) = merge(&base, &theirs, &mine, Prefer::Theirs);
+    no_loss(&report);
+}
+
+#[test]
 fn a_master_added_here_arrives_with_its_theme_and_layouts() {
     // Catches: slides pasted with their own design dropped, or their master's layouts sharing ids
     // with the stored copy's.

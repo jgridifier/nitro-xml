@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- The engine is about 1 MB smaller before compression: sorts and undo steps share one compiled copy instead of one per use.
 - Word: copy and paste keep fonts, colors, links, styles and lists, inside a document and from web pages, mail and Word; it was always plain text. Copied text also goes to other programs with its look. Home > Paste works (it did nothing), with Keep Source Formatting and Keep Text Only (Ctrl+Shift+V) under it, and it pastes pictures. Cells copied in Excel, Google Sheets or a web page come in as a table.
 - Word: the embedded toolbar keeps bold, italic, underline, color, styles, lists and alignment on the bar and shows which are on; they were all in the More menu at any width. The More menu has two columns, headings and scrolls. Font color, Highlight and Shading (and Fill and Outline in PowerPoint) open the color menu there too; they applied one fixed color.
 - Word: Home > Styles shows whole rows, and a ticked menu entry lines up with the others.

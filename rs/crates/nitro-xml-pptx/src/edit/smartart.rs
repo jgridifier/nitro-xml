@@ -12,6 +12,7 @@
 //! ([`read_data`]); any other keeps painting from the drawing PowerPoint saved and is left as it is.
 
 use nitro_xml_opc::edit::{ChangeKind, Command, CommandRegistry, EditError};
+use nitro_xml_opc::small_sort::SmallSort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -666,7 +667,7 @@ fn org_chart(forest: &[Tree], w: f64, h: f64) -> Vec<DiagramShape> {
         col += leaves(t) as f64;
     }
     // Lines first, so boxes paint over their ends.
-    out.sort_by_key(|s| s.role != ShapeRole::Line);
+    out.small_sort_by_key(|s| s.role != ShapeRole::Line);
     out
 }
 
@@ -1002,7 +1003,7 @@ pub fn read_data(data_xml: &str) -> Option<SmartArtSnap> {
             return None;
         }
         let mut kids = children.get(id).cloned().unwrap_or_default();
-        kids.sort_by_key(|(o, _)| *o);
+        kids.small_sort_by_key(|(o, _)| *o);
         for (_, k) in kids {
             let text = texts.get(&k)?;
             items.push(SmartItem::new(text, level.min(MAX_LEVEL)));

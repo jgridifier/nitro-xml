@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/pptx/render/chart-3d-depth.ts; changes listed in PROVENANCE.md.
 
 use nitro_xml_opc::chart::ChartView3D;
+use nitro_xml_opc::small_sort::SmallSort;
 
 use super::chart_bar3d_face_picture::{
     resolve_untargeted_bar_face_fill, sample_first_pixel_from_data_url,
@@ -150,7 +151,7 @@ pub fn bar3d_extrusion_markup(bars: &[BarRect], depth: DepthVector, grouping: &s
         let unique = unique_series_indexes(bars);
         let series_count = unique.len().max(1);
         let mut paint_order = unique;
-        paint_order.sort_by(|a, b| {
+        paint_order.small_sort_by(|a, b| {
             series_depth_factor(*b, series_count)
                 .partial_cmp(&series_depth_factor(*a, series_count))
                 .unwrap_or(std::cmp::Ordering::Equal)

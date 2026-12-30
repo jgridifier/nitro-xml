@@ -21,6 +21,7 @@
 //! settings such as transitions, a part both sides changed) stays as the stored copy has it and
 //! is listed under `unmerged`. Nothing is dropped silently.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -269,7 +270,7 @@ impl Slide {
             .values()
             .map(|r| format!("{}|{}|{}|{}", r.id, r.type_, r.target, r.mode.as_str()))
             .collect();
-        rels.sort();
+        rels.small_sort();
         format!("{}{}", self.canon, rels.join(";"))
     }
 
@@ -529,7 +530,7 @@ impl<'a> Ctx<'a> {
                 .enumerate()
                 .map(|(i, s)| (side.index(s).unwrap_or(usize::MAX), i))
                 .collect();
-            v.sort();
+            v.small_sort();
             v.into_iter().map(|(_, i)| i).collect()
         };
         let (b, m, t) = (rank(&self.b), rank(&self.m), rank(&self.t));
@@ -549,7 +550,7 @@ impl<'a> Ctx<'a> {
             .filter(|&i| order[i].mine.is_some())
             .collect();
         let mut picked: Vec<Entry> = slots.iter().map(|&i| order[i].clone()).collect();
-        picked.sort_by_key(|e| {
+        picked.small_sort_by_key(|e| {
             e.mine
                 .as_deref()
                 .and_then(|s| self.m.index(s))
@@ -1234,7 +1235,7 @@ impl<'a> Ctx<'a> {
                 names.push(n.to_owned());
             }
         }
-        names.sort();
+        names.small_sort();
         for name in names {
             let owner_skipped = name
                 .strip_suffix(".rels")
@@ -1403,7 +1404,7 @@ fn canon_into(el: &Element, out: &mut String, skip_shapes: bool) {
     }
     out.push_str(&el.local);
     let mut attrs: Vec<&nitro_xml_opc::xml::Attr> = el.attrs.iter().collect();
-    attrs.sort_by(|x, y| (x.ns.as_deref(), &x.local).cmp(&(y.ns.as_deref(), &y.local)));
+    attrs.small_sort_by(|x, y| (x.ns.as_deref(), &x.local).cmp(&(y.ns.as_deref(), &y.local)));
     for a in attrs {
         out.push(' ');
         if let Some(ns) = &a.ns {
@@ -1613,7 +1614,7 @@ fn rewrite_attrs_where(
         }
     }
     let mut out = xml.to_owned();
-    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    edits.small_sort_by_key(|e| std::cmp::Reverse(e.0));
     for (a, b, s) in edits {
         out.replace_range(a..b, &s);
     }

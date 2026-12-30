@@ -19,6 +19,7 @@
 //! straddles the band. Those are copied from the source part on save, so moving cells under them would leave the
 //! file out of step with its cells.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashSet;
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
@@ -358,7 +359,7 @@ fn move_cells(sheet: &mut ActiveWorksheet, shift: &AxisShift, band: (u32, u32)) 
         }
         cells.push(cell);
     }
-    cells.sort_by_key(|c| (c.row, c.col));
+    cells.small_sort_by_key(|c| (c.row, c.col));
     sheet.replace_cells(cells);
 }
 

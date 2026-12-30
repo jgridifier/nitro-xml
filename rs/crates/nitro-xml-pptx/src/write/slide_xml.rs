@@ -18,6 +18,7 @@
 //! A picture inserted this session (`image`) is a fresh `p:pic` whose
 //! `a:blip/@r:embed` is the id in `pic_rels`.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use nitro_xml_opc::drawingml::{resolve_xfrm_emu, EMU_PER_PIXEL};
@@ -3010,7 +3011,7 @@ pub(super) fn write_painted_ppr(p: &mut Element, para: &crate::edit::painter::Pa
     ];
     p_pr.children
         .extend(fresh.into_iter().flatten().map(Node::Element));
-    p_pr.children.sort_by_key(|c| match c {
+    p_pr.children.small_sort_by_key(|c| match c {
         Node::Element(e) => ppr_child_rank(e),
         Node::Text(_) => 0,
     });
@@ -3092,7 +3093,7 @@ fn apply_painted_paragraphs(shape: &mut Element, el: &EditableElement) -> Result
                 p_pr.children.push(Node::Element(picture.to_element()));
             }
         }
-        p_pr.children.sort_by_key(|c| match c {
+        p_pr.children.small_sort_by_key(|c| match c {
             Node::Element(e) => ppr_child_rank(e),
             Node::Text(_) => 0,
         });
@@ -3541,7 +3542,7 @@ fn rpr_child_rank(el: &Element) -> u8 {
 pub(super) fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
     remove_children(rpr, ns::A, replaces);
     rpr.children.push(Node::Element(node));
-    rpr.children.sort_by_key(|n| match n {
+    rpr.children.small_sort_by_key(|n| match n {
         Node::Element(e) => rpr_child_rank(e),
         Node::Text(_) => 0,
     });

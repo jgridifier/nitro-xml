@@ -3,6 +3,7 @@
 //! style options, sorting and turning a table into text. Inserting and deleting rows and columns is [`super::table_ops`].
 
 use nitro_xml_opc::edit::EditError;
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Map, Value};
 
 use super::home::Pos;
@@ -1251,7 +1252,7 @@ fn sort(host: &mut DocxHost, at: Cells, table: &Value, descending: bool) -> Resu
     let numeric = order
         .iter()
         .all(|r| key(*r).is_empty() || number(&key(*r)).is_some());
-    order.sort_by(|a, b| {
+    order.small_sort_by(|a, b| {
         let (ka, kb) = (key(*a), key(*b));
         // Empty cells go last either way.
         let blank = ka.is_empty().cmp(&kb.is_empty());

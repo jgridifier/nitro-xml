@@ -5,6 +5,7 @@
 //! on the real-measure path and on [`super::session::LayoutSession`] visual pages,
 //! not on the fake-measurer `layout_document` dump.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::ops::Range;
 
 use serde_json::Value;
@@ -55,7 +56,7 @@ pub fn reorder_line_fragments_uax9(fragments: &mut [LayoutFragment]) {
         }
     }
     let mut order: Vec<usize> = (0..fragments.len()).collect();
-    order.sort_by_key(|&index| (leftmost_visual(&ranges[index], &visual_index), index));
+    order.small_sort_by_key(|&index| (leftmost_visual(&ranges[index], &visual_index), index));
     if order.iter().enumerate().all(|(slot, idx)| *idx == slot) {
         return;
     }

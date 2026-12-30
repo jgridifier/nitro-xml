@@ -7,6 +7,7 @@
 //! to the text it belongs to. Paragraphs and comments the edit did not touch keep their original
 //! markers byte for byte.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
@@ -312,7 +313,7 @@ pub(crate) fn reanchor_blocks(
         }
     }
     for (pi, mut list) in inserts {
-        list.sort_by_key(|(pos, kind, ord, _)| (*pos, *kind, *ord));
+        list.small_sort_by_key(|(pos, kind, ord, _)| (*pos, *kind, *ord));
         let p = at_path(body, &paths[pi]).ok_or("comment anchors: paragraph element missing")?;
         let old = std::mem::take(&mut p.children);
         let mut next = list.into_iter().peekable();

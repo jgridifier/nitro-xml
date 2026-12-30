@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! JSON dump shape for the #20 + #21 differential gate.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Value};
 
 use crate::body::read_package;
@@ -96,7 +97,7 @@ pub fn dump_docx_layout(bytes: &[u8]) -> Result<String, String> {
     );
     crate::layout::strip_layout_ir_chart_part_names(&mut result);
     let mut approximations = result.approximations;
-    approximations.sort();
+    approximations.small_sort();
     let out = serde_json::json!({
         "format": "docx",
         "pages": result.pages,
@@ -188,7 +189,7 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
     }
     crate::layout::strip_layout_ir_chart_part_names(&mut inc);
     let mut approximations = inc.approximations;
-    approximations.sort();
+    approximations.small_sort();
     let _ = full;
     let out = serde_json::json!({
         "format": "docx",

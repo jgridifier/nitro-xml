@@ -6,6 +6,7 @@
 //! reason when it cannot be done, and otherwise returned as the op the host records and saves.
 
 use nitro_xml_opc::edit::EditError;
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Value};
 
 use crate::edit::XlsxHost;
@@ -369,7 +370,7 @@ fn ordered<'a>(
         })
         .collect();
     // Stable: rules of one priority keep the order the part lists them in.
-    all.sort_by_key(|(_, _, _, r)| meta_of(r).0);
+    all.small_sort_by_key(|(_, _, _, r)| meta_of(r).0);
     all
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/pptx/render/text-body-rect.ts; changes in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -40,7 +41,7 @@ fn cache_key(
         None => String::new(),
         Some(map) => {
             let mut keys: Vec<_> = map.keys().collect();
-            keys.sort();
+            keys.small_sort();
             keys.iter()
                 .map(|k| format!("{}={}", k, map[*k]))
                 .collect::<Vec<_>>()

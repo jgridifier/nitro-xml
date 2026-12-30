@@ -3,6 +3,7 @@
 
 use super::input::{LayoutTabStop, TabLeader};
 use super::units::DEFAULT_TAB_STOP_PX;
+use nitro_xml_opc::small_sort::SmallSort;
 
 pub struct TabPlacement {
     pub width_px: f64,
@@ -21,7 +22,7 @@ pub fn place_tab(
         .iter()
         .filter(|stop| stop.align != "clear" && stop.align != "bar")
         .collect();
-    filtered.sort_by(|a, b| {
+    filtered.small_sort_by(|a, b| {
         a.pos_px
             .partial_cmp(&b.pos_px)
             .unwrap_or(std::cmp::Ordering::Equal)

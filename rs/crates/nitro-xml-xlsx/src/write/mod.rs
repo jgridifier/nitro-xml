@@ -24,6 +24,7 @@ mod workbook_part;
 mod worksheet;
 pub(crate) mod xml_out;
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use nitro_xml_opc::opc::{is_signature_part, relationship_types as rt};
@@ -898,7 +899,7 @@ fn rels_changed(generated: &RelSet, source: &[Relationship]) -> bool {
         .iter()
         .map(|(_, r)| (r.type_.clone(), r.target.clone(), r.external))
         .collect();
-    gen.sort();
+    gen.small_sort();
     let mut src: Vec<(String, String, bool)> = source
         .iter()
         .map(|r| {
@@ -909,7 +910,7 @@ fn rels_changed(generated: &RelSet, source: &[Relationship]) -> bool {
             )
         })
         .collect();
-    src.sort();
+    src.small_sort();
     gen != src
 }
 

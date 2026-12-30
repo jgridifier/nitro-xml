@@ -7,6 +7,7 @@
 //! index per row. Every row is added to its leaf cell once; subtotals and grand totals are the leaves joined together, so
 //! the time goes with the rows of the source and not with the levels of the report.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -574,7 +575,7 @@ impl Tree {
     fn sort(&mut self) {
         for i in 0..self.nodes.len() {
             let mut kids = std::mem::take(&mut self.nodes[i].2);
-            kids.sort_by_key(|k| self.nodes[*k].0);
+            kids.small_sort_by_key(|k| self.nodes[*k].0);
             self.nodes[i].2 = kids;
         }
     }
@@ -693,8 +694,8 @@ pub(crate) fn ordered(field: &CacheField, order: &ItemOrder) -> Vec<u32> {
         }
     };
     match order {
-        ItemOrder::Ascending => out.sort_by(by_value),
-        ItemOrder::Descending => out.sort_by(|a, b| {
+        ItemOrder::Ascending => out.small_sort_by(by_value),
+        ItemOrder::Descending => out.small_sort_by(|a, b| {
             // Blank stays last either way.
             let blank = |i: &u32| matches!(field.items[*i as usize], PivotValue::Blank);
             blank(a).cmp(&blank(b)).then_with(|| by_value(b, a))
@@ -706,7 +707,7 @@ pub(crate) fn ordered(field: &CacheField, order: &ItemOrder) -> Vec<u32> {
                 let found = place.get(&field.items[*i as usize].key());
                 found.copied().unwrap_or(usize::MAX)
             };
-            out.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| by_value(a, b)));
+            out.small_sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| by_value(a, b)));
         }
     }
     out
@@ -913,7 +914,7 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
     let mut sums: Vec<Acc> = Vec::new();
     // In a fixed order, so that a sum's last digits do not depend on the hash.
     let mut order: Vec<((usize, usize), usize)> = leaf_at.into_iter().collect();
-    order.sort_unstable_by_key(|(_, base)| *base);
+    order.small_sort_by_key(|(_, base)| *base);
     for ((r, c), base) in order {
         let ups = across.upward(c);
         for row in down.upward(r) {

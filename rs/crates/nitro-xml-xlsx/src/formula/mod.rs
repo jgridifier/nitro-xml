@@ -11,6 +11,7 @@ pub mod goal_seek;
 mod graph;
 mod grid;
 pub(crate) use graph::function_names;
+use nitro_xml_opc::small_sort::SmallSort;
 mod lexer;
 mod parser;
 mod refs;
@@ -107,7 +108,7 @@ pub fn stringify_formula_dump(value: &Value) -> String {
         }
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| {
+            keys.small_sort_by(|a, b| {
                 dump_key_rank(a)
                     .cmp(&dump_key_rank(b))
                     .then_with(|| a.cmp(b))

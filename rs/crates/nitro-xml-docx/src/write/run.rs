@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/write-run.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::Value;
 
 use nitro_xml_opc::xml::{ns, Attr, Element, Node};
@@ -392,7 +393,7 @@ fn order_rpr_children(props: &mut Element) {
         "rtl",
         "lang",
     ];
-    props.children.sort_by_key(|child| match child {
+    props.children.small_sort_by_key(|child| match child {
         Node::Element(e) => ORDER
             .iter()
             .position(|name| *name == e.local)

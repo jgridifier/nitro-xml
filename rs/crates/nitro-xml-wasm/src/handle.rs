@@ -18,6 +18,7 @@ use crate::shell::{
 use crate::transport::StringTable;
 use crate::xlsx::{is_xlsx_extension, search_options_from_json, XlsxState};
 use crate::xlsx_edit::{editor_key_json, EditorKeyEffect};
+use nitro_xml::opc::small_sort::SmallSort;
 use serde_json::Value;
 
 #[inline(never)]
@@ -4673,7 +4674,7 @@ impl Handle {
             obj.remove("paintMs");
             for key in ["warnings", "fontSubstitutions", "unsupported"] {
                 if let Some(arr) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
-                    arr.sort_by(|a, b| {
+                    arr.small_sort_by(|a, b| {
                         let message = |v: &serde_json::Value| {
                             v.get("message")
                                 .and_then(|x| x.as_str())

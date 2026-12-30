@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/layout/adapter.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
@@ -86,7 +87,7 @@ fn layout_tab_stops(
     if stops.is_empty() {
         None
     } else {
-        stops.sort_by(|a, b| {
+        stops.small_sort_by(|a, b| {
             a.pos_px
                 .partial_cmp(&b.pos_px)
                 .unwrap_or(std::cmp::Ordering::Equal)

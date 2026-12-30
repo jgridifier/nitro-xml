@@ -5,6 +5,7 @@
 //! The parsed comments (`comments.rs`) carry only what `word/comments.xml` and
 //! `commentsExtended.xml` hold; where a comment sits comes from the `commentIds` on the body runs.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashMap;
 
 use serde_json::{json, Map, Value};
@@ -149,7 +150,7 @@ pub fn list_threads(blocks: &[Value], comments: &[Value]) -> Vec<Value> {
     };
     let mut roots: Vec<&Value> = comments.iter().filter(|c| is_root(c)).collect();
     // Anchored comments in reading order; the rest keep file order after them.
-    roots.sort_by_key(|c| match anchors.get(str_of(c, "id")) {
+    roots.small_sort_by_key(|c| match anchors.get(str_of(c, "id")) {
         Some(a) => (0u8, a.start_para, a.start_byte),
         None => (1u8, 0, 0),
     });

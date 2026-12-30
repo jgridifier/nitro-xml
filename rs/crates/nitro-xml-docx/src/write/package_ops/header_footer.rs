@@ -12,6 +12,7 @@
 //! `{"op":"sectionBreak","at":<paraId>,"type":"nextPage"|"continuous"|"evenPage"|"oddPage"}`: the paragraph ends a section set
 //! up like the one it is in; what follows starts as `type` says.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::Value;
 
 use nitro_xml_opc::xml::{ns, parse_xml_str, Attr, Element, Node};
@@ -281,7 +282,7 @@ pub(super) fn shown_headers(
                 None => format!("word/{}", r.target),
             })
             .collect();
-        found.sort();
+        found.small_sort();
         found.dedup();
         found.retain(|part| package.has(part));
         Ok(found)

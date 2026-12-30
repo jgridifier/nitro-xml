@@ -6,6 +6,7 @@
 use nitro_xml_opc::edit::{
     guid_from, ChangeKind, ChangeSet, Command, CommandRegistry, EditError, EditScope,
 };
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::Value;
 
 use crate::address::{MAX_COL, MAX_ROW};
@@ -300,7 +301,7 @@ fn sheet_json(sheet: usize, name: &str, notes: &[Note], out: &mut Vec<Value>) {
         }
     };
     let mut here: Vec<&Note> = notes.iter().filter(|n| n.thread.is_some()).collect();
-    here.sort_by_key(|n| (n.row, n.col));
+    here.small_sort_by_key(|n| (n.row, n.col));
     for n in here {
         let Some(t) = &n.thread else { continue };
         let Some(first) = t.messages.first() else {

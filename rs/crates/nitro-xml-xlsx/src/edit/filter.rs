@@ -6,6 +6,7 @@
 //! viewer: [`plan_column_filter`] / [`plan_reapply`] only read the sheets and return a
 //! [`FilterPlan`]; [`commit_plan`] writes it to the one sheet. Nothing clones the workbook.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -490,7 +491,7 @@ pub fn plan_column_filter_on(
             custom,
             raw_xml: None,
         });
-        next.filter_columns.sort_by_key(|fc| fc.col_id);
+        next.filter_columns.small_sort_by_key(|fc| fc.col_id);
     }
     // Rows hidden by criteria nobody can evaluate only stay hidden while such a column remains.
     let hidden = hidden_rows(&ctx, &next, None);
@@ -870,7 +871,7 @@ pub fn autofilter_menu_json_on(
         numeric > 0 && numeric * 2 >= total_non_blank.saturating_sub(has_blanks as usize);
 
     let mut items: Vec<(String, crate::edit::sort::SortKey)> = seen.into_iter().collect();
-    items.sort_by(|a, b| sort_cmp_key(&a.1, &b.1, true));
+    items.small_sort_by(|a, b| sort_cmp_key(&a.1, &b.1, true));
     let values: Vec<Value> = items
         .into_iter()
         .map(|(val, _)| {
@@ -970,7 +971,7 @@ pub fn slicer_values(
         }
         out[button[at]].1.data |= !hide;
     }
-    out.sort_by(|a, b| sort_cmp_key(&a.0, &b.0, true));
+    out.small_sort_by(|a, b| sort_cmp_key(&a.0, &b.0, true));
     let read: Vec<u32> = af
         .filter_columns
         .iter()

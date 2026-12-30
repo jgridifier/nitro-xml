@@ -17,6 +17,7 @@
 //! replays the recorded shifts over the carried drawing part's anchors ([`shift_drawing_xml`]).
 
 use nitro_xml_opc::edit::EditError;
+use nitro_xml_opc::small_sort::SmallSort;
 
 use crate::address::{MAX_COL, MAX_ROW};
 use crate::formula::{tokenize, RefKind, TokenKind};
@@ -728,7 +729,7 @@ pub(crate) fn shift_anchor_chunk(
         edits.push((spans.row, m.row.to_string()));
         edits.push((spans.row_off, m.row_offset.to_string()));
     }
-    edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.0));
+    edits.small_sort_by_key(|(span, _)| std::cmp::Reverse(span.0));
     let mut out = chunk.to_owned();
     for ((s, e), text) in edits {
         out.replace_range(s..e, &text);

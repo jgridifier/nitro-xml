@@ -2,6 +2,7 @@
 //! Write `word/numbering.xml` and the document relationship that points at it.
 
 use indexmap::IndexMap;
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::Value;
 
 use nitro_xml_opc::opc::rel_types::NUMBERING;
@@ -122,7 +123,7 @@ fn defs_from_catalog(catalog: &Value) -> Vec<ListDef> {
             start,
         });
     }
-    out.sort_by_key(|d| d.num_id);
+    out.small_sort_by_key(|d| d.num_id);
     out
 }
 

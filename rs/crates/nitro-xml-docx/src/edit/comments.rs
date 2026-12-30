@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/ui/comment-commands.ts (list ops) and
 // model-level addComment substitute; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -138,7 +139,7 @@ pub(super) fn attach_comment_id(run: &mut Value, id: &str) {
     if !ids.contains(&id.to_owned()) {
         ids.push(id.to_owned());
     }
-    ids.sort();
+    ids.small_sort();
     ids.dedup();
     if let Some(obj) = run.as_object_mut() {
         obj.insert("commentIds".into(), json!(ids));

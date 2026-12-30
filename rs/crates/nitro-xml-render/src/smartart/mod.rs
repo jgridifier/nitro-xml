@@ -19,6 +19,7 @@ pub use effect_intensity::{
     data_style_from_effect_intensity, resolve_smart_art_effect_intensity_from_qs_xml,
     SmartArtEffectIntensity,
 };
+use nitro_xml_opc::small_sort::SmallSort;
 pub use pres_point_styles::{pres_styles_by_model_id, PresStyleMeta};
 pub use style_helpers::{
     diagram_style_from_data_style, style_shadow, style_stroke, DiagramStyleIntensity,
@@ -1134,7 +1135,7 @@ fn extract_gradient_stops(
     if stops.is_empty() {
         None
     } else {
-        stops.sort_by(|a, b| {
+        stops.small_sort_by(|a, b| {
             a.offset_pct
                 .partial_cmp(&b.offset_pct)
                 .unwrap_or(std::cmp::Ordering::Equal)

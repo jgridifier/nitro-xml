@@ -10,6 +10,7 @@
 
 use super::labels::{DataLabels, Placed};
 use super::PX_PER_PT;
+use nitro_xml_opc::small_sort::SmallSort;
 
 /// `LEADER_LENGTH`: distance (px) an outside label sits beyond the slice rim.
 const LEADER_LENGTH: f64 = 14.0;
@@ -157,7 +158,7 @@ fn clear_of_disc(b: &OutsideBox, y: f64, g: &Geometry) -> f64 {
 /// `sweepSide`: the resolved centre y per box of one side, in sorted order.
 fn sweep_side(boxes: &[&OutsideBox], min_y: f64, max_y: f64) -> Vec<(usize, f64)> {
     let mut sorted: Vec<&OutsideBox> = boxes.to_vec();
-    sorted.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.id.cmp(&b.id)));
+    sorted.small_sort_by(|a, b| a.y.total_cmp(&b.y).then(a.id.cmp(&b.id)));
     let mut ys: Vec<f64> = sorted.iter().map(|b| b.y).collect();
     for i in 1..sorted.len() {
         let (prev, b) = (sorted[i - 1], sorted[i]);

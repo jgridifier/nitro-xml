@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/paragraph-styles.ts and
 // character-styles.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Map, Value};
 
 use nitro_xml_opc::xml::{parse_xml_str, Document, Element};
@@ -519,7 +520,7 @@ pub fn quick_paragraph_styles(
             Value::Object(row),
         ));
     }
-    rows.sort_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
+    rows.small_sort_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
     rows.into_iter().map(|r| r.4).collect()
 }
 

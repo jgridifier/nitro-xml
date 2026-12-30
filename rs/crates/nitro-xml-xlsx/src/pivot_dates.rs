@@ -6,6 +6,7 @@
 
 use crate::numfmt::{serial_to_date, UtcDateTime};
 use crate::pivot_engine::{CacheField, PivotCache, PivotValue};
+use nitro_xml_opc::small_sort::SmallSort;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -183,7 +184,7 @@ impl PivotCache {
                     .filter(|g| g.base == base)
                     .map(|g| (g.unit, self.fields[g.field].name.clone()))
                     .collect();
-                units.sort_unstable_by_key(|u| u.0);
+                units.small_sort_by_key(|u| u.0);
                 DateGroup {
                     base: raw.name.clone(),
                     units,

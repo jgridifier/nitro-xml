@@ -5,6 +5,7 @@
 //! layouts), so nothing is rebuilt from a model: each change rewrites only the elements it is about, in the order
 //! CT_Chart wants them, and every other byte of the part stays as it was.
 
+use crate::small_sort::SmallSort;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -778,7 +779,7 @@ fn set_kind(part: &mut Part, kind: &str) -> Result<(), String> {
             sers.push((order, part.text(&ser).to_owned()));
         }
     }
-    sers.sort_by_key(|(order, _)| *order);
+    sers.small_sort_by_key(|(order, _)| *order);
     let sers: Vec<String> = sers.into_iter().map(|(_, s)| s).collect();
     if sers.is_empty() {
         return Err("chart_not_editable: the chart has no series".into());

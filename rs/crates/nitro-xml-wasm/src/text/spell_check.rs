@@ -7,6 +7,7 @@
 //! Tokenising and the skip rules (ALL-CAPS, words with digits, URLs, e-mail) live here so the
 //! built-in dictionary and a host-supplied `spellchecker.check(words, lang)` see the same words.
 
+use nitro_xml::opc::small_sort::SmallSort;
 use std::collections::HashSet;
 
 /// A word candidate with UTF-16 offsets into its paragraph (what DOM ranges use).
@@ -217,7 +218,7 @@ impl SpellChecker {
         // Rank: fewer edits first (already in order), then closer length, then alphabetical.
         let n = lower.chars().count() as isize;
         let one_edit: HashSet<&String> = e1.iter().collect();
-        out.sort_by_key(|c| {
+        out.small_sort_by_key(|c| {
             (
                 !one_edit.contains(c),
                 (c.chars().count() as isize - n).abs(),

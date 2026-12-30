@@ -3,6 +3,7 @@
 // src/core/opc/package.ts (findOfficeDocumentPart); changes listed in PROVENANCE.md.
 //! OPC `Package::open`: content types, cached relationships, part resolution, format allow-list.
 
+use crate::small_sort::SmallSort;
 use std::collections::HashMap;
 
 use indexmap::IndexMap;
@@ -343,7 +344,7 @@ impl<'a> Package<'a> {
         use serde_json::{json, Map, Value};
 
         let mut parts: Vec<String> = self.part_names().map(str::to_owned).collect();
-        parts.sort();
+        parts.small_sort();
         let defaults: Map<String, Value> = self
             .content_types
             .defaults
@@ -368,7 +369,7 @@ impl<'a> Package<'a> {
                 rel_owners.push(name.clone());
             }
         }
-        rel_owners.sort();
+        rel_owners.small_sort();
         rel_owners.dedup();
 
         let mut rels_out = Map::new();
@@ -408,7 +409,7 @@ impl<'a> Package<'a> {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        signatures.sort();
+        signatures.small_sort();
         let props = self.property_parts()?;
 
         Ok(json!({

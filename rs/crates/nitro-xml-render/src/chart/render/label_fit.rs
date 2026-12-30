@@ -7,6 +7,8 @@
 //! as many rows as they need, category labels wrap at spaces, else turn 45 degrees, else thin out.
 
 /// A line box as a fraction of the font size.
+use nitro_xml_opc::small_sort::SmallSort;
+
 pub const LINE: f64 = 1.2;
 /// The part of the chart a legend may take: across for a side legend, down for one above or below the plot.
 pub const LEGEND_SHARE: f64 = 0.4;
@@ -434,7 +436,7 @@ pub fn separate(boxes: &mut [LabelBox], (left, top, w, h): Area) {
         return;
     }
     let mut order: Vec<usize> = (0..boxes.len()).collect();
-    order.sort_by(|a, b| boxes[*a].x.total_cmp(&boxes[*b].x).then(a.cmp(b)));
+    order.small_sort_by(|a, b| boxes[*a].x.total_cmp(&boxes[*b].x).then(a.cmp(b)));
     let mut placed: Vec<LabelBox> = Vec::with_capacity(boxes.len());
     for i in order {
         let b = boxes[i];

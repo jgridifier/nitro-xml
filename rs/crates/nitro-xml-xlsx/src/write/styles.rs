@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/xlsx/write/styles.ts; changes listed in PROVENANCE.md.
 //! `styles.xml` from the resolved cell-style table. Source numFmt ids and dxf/tableStyles markup are kept.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashMap;
 
 use nitro_xml_opc::xml::ns;
@@ -325,7 +326,7 @@ impl<'a> StyleWriter<'a> {
             .filter(|(code, _)| builtin_format_id(code).is_none())
             .map(|(code, id)| (*id, code.clone()))
             .collect();
-        custom.sort_by_key(|(id, _)| *id);
+        custom.small_sort_by_key(|(id, _)| *id);
         // Carried `dxfs`, `tableStyles`, `colors` and `extLst` keep their source prefixes.
         let attrs = root_namespaces(
             self.source_xml.as_deref(),

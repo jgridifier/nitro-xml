@@ -30,6 +30,7 @@ use crate::view::sheets_ref::AllSheetsRef;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
 use crate::xml_util::{att, num_attr, rel_attr, x_children, x_first};
 use nitro_xml_opc::opc::{relationship_types, Package, Relationship};
+use nitro_xml_opc::small_sort::SmallSort;
 use nitro_xml_opc::xml::parse_xml_str;
 use regex::Regex;
 use std::cell::Cell;
@@ -1297,7 +1298,7 @@ impl CalcEngine {
                 }
             }
             let mut formulas: Vec<CellAddress> = plans.iter().map(|p| p.2).collect();
-            formulas.sort_unstable_by_key(|at| (at.row, at.col));
+            formulas.small_sort_by_key(|at| (at.row, at.col));
             formulas.dedup();
             let reads = self.table_reads(sheet, &formulas);
             if !stale {
@@ -1515,7 +1516,7 @@ impl CalcEngine {
             .into_iter()
             .filter(|id| self.nodes[*id as usize].alive && reads.is_none_or(|r| r.contains(id)))
             .collect();
-        cone.sort_unstable_by_key(|id| {
+        cone.small_sort_by_key(|id| {
             let node = &self.nodes[*id as usize];
             (if node.ranked { node.rank } else { u32::MAX }, *id)
         });

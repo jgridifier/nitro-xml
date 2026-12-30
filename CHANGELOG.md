@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- Word: pictures can be cropped and turned. Crop puts handles on the picture, or cuts it to a shape such as 16:9; a handle above the picture turns it by hand, and Picture Format has Rotate, Flip, an angle box and Reset Picture. Pictures that came cropped, turned or mirrored in a file are drawn that way; they used to show whole and upright. The arrows of the picture size boxes work.
 - Word: headers and footers are typed right on the page. A double-click at the top or bottom of a page (or Insert > Header > Edit Header) opens one with a cursor, everything Home and Insert offer works in it, and Esc goes back to the text. A Header & Footer tab has page numbers and dates at the cursor, pictures, Different First Page, Different Odd & Even Pages and the distance from the edge of the page. A key takes about a millisecond, in a long document too.
 - Word: headers and footers are drawn by the same layout as the text: tables, tabs, pictures, borders and lists in them look as they do in Word, and a tall header pushes the text down.
 - Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.

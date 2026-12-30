@@ -16,8 +16,8 @@ use super::semantics::{index_model, SemanticsIndex};
 use super::styles::inject_print_styles;
 use super::table::paint_table;
 use crate::layout::{
-    css_font_stack, ligature_css, LayoutBlockBox, LayoutFragment, LayoutLine, LayoutPageBox,
-    LayoutParagraphBorder, LayoutParagraphBox, LayoutParagraphFrame, LayoutResult,
+    css_font_stack, ligature_css, LayoutBlockBox, LayoutFragment, LayoutLine, LayoutLook,
+    LayoutPageBox, LayoutParagraphBorder, LayoutParagraphBox, LayoutParagraphFrame, LayoutResult,
     DEFAULT_FONT_SIZE_PT,
 };
 
@@ -401,6 +401,11 @@ fn paint_page<I: StringIntern>(
                     chart: None,
                     alt: float.alt_text.as_deref().unwrap_or(""),
                     decorative: float.decorative,
+                    look: float.look.map(|look| LayoutLook {
+                        width_px: float.width_px,
+                        height_px: float.height_px,
+                        look,
+                    }),
                 },
                 options.picture_urls,
                 options.chart_spaces,
@@ -623,6 +628,7 @@ fn paint_line<I: StringIntern>(
                     chart: object.chart.as_ref(),
                     alt: object.alt_text.as_deref().unwrap_or(""),
                     decorative: object.decorative,
+                    look: object.look,
                 },
                 options.picture_urls,
                 options.chart_spaces,

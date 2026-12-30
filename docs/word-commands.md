@@ -52,13 +52,17 @@ cannot run changes nothing and says why.
 | `picture.wrap` | `inline`, `square`, `tight`, `top-bottom`, `behind`, `front` |
 | `picture.position` | `left`, `center`, `right` |
 | `format.height`, `format.width` | inches; the other side follows |
+| `picture.crop` | percent cut off each side: `{"left":10,"top":0,"right":10,"bottom":0}`; with `"keepBox":true` the image moves behind its frame. Nothing: handles on the page |
+| `picture.crop-aspect` | a shape: `16:9`, `1:1` |
+| `format.rotation` | degrees clockwise: `45` |
 | `format.alt-text` | the description |
 
 These take no argument: `home.bold`, `home.italic`, `home.bullets`, `home.numbering`, `home.clear-format`, `insert.blank-page`,
 `tablelayout.merge`, `tablelayout.row-above`, `tablelayout.row-below`, `tablelayout.col-left`, `tablelayout.col-right`,
 `tablelayout.delete-row`, `tablelayout.delete-column`, `tablelayout.delete-table`, `tablelayout.split-table`, `tablelayout.to-text`,
 `tablelayout.repeat-header`, `tabledesign.header-row`, `tabledesign.total-row`, `tabledesign.banded-rows`,
-`tabledesign.first-column`, `tabledesign.last-column`, `tabledesign.banded-columns`, `picture.delete`.
+`tabledesign.first-column`, `tabledesign.last-column`, `tabledesign.banded-columns`, `picture.delete`, `picture.reset`,
+`arrange.rotate-right`, `arrange.rotate-left`, `arrange.flip-horizontal`, `arrange.flip-vertical`.
 
 ## Typing in a header or footer
 

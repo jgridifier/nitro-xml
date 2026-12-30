@@ -348,7 +348,7 @@ describe("Office ribbon manifests", () => {
       "tablelayout.height", "tablelayout.width", "tablelayout.autofit=window", "tablelayout.align=middle-center",
       "tablelayout.sort=asc", "tablelayout.repeat-header", "tablelayout.to-text", "tabledesign.header-row",
       "tabledesign.banded-rows", "tabledesign.style=GridTable4-Accent1", "tabledesign.shading", "tabledesign.borders=all",
-      "picture.change", "picture.wrap=square", "picture.position=center", "picture.delete", "format.alt-text", "format.height",
+      "picture.change", "picture.wrap=square", "picture.position=center", "picture.delete", "picture.crop", "picture.crop-aspect=16:9", "picture.reset", "arrange.rotate-right", "format.rotation", "format.alt-text", "format.height",
       "references.toc", "references.toc=update", "references.toc=remove", "references.footnote", "references.endnote", "references.caption",
       "design.watermark=DRAFT", "design.watermark=none", "design.page-color", "design.page-borders=single:0.5", "design.page-borders=none",
     ]) assert.ok(offered.includes(id), `Word lost ${id}`);

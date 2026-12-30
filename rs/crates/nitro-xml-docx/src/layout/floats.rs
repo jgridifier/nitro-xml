@@ -156,6 +156,7 @@ pub fn position_floats(input: &LayoutDocumentInput, pages: &mut [LayoutPageBox])
                         wrap: float.wrap.clone(),
                         alt_text: float.alt_text.clone(),
                         decorative: float.decorative,
+                        look: float.look,
                     });
                 }
             }

@@ -470,10 +470,10 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
-      if (id === "picture.crop" && el.localName === "nitro-pptx") {
+      if (id === "picture.crop" && el.localName !== "nitro-xlsx") {
         // Crop with no sides given: handles on the picture (pptx-crop.js), whose drags send the sides.
         const ok = (await import("./pptx-crop.js")).toggle(el);
-        el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok }, bubbles: true, composed: true }));
+        el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok }, bubbles: true, composed: true }));
         return ok ? {} : { pe: { code: "crop_invalid", message: "Select one picture to crop." } };
       }
       if ((id === "picture.change" && el.localName !== "nitro-xlsx") || (id === "format.picture-fill" && el.localName === "nitro-pptx")) {

@@ -29,12 +29,19 @@ pub fn wrap_exclusions(pages: &[LayoutPageBox]) -> HashMap<usize, Vec<Exclusion>
                 floats
                     .iter()
                     .filter(|float| float.wrap.as_deref().is_some_and(|w| w != "none"))
-                    .map(|float| Exclusion {
-                        x_px: float.x_px - SIDE_DISTANCE_PX,
-                        y_px: float.y_px,
-                        width_px: float.width_px + SIDE_DISTANCE_PX * 2.0,
-                        height_px: float.height_px,
-                        top_and_bottom: float.wrap.as_deref() == Some("topAndBottom"),
+                    .map(|float| {
+                        // A turned picture keeps its middle; the text goes around the room it covers.
+                        let (width, height) = match &float.look {
+                            Some(look) => look.bounds(float.width_px, float.height_px),
+                            None => (float.width_px, float.height_px),
+                        };
+                        Exclusion {
+                            x_px: float.x_px + (float.width_px - width) / 2.0 - SIDE_DISTANCE_PX,
+                            y_px: float.y_px + (float.height_px - height) / 2.0,
+                            width_px: width + SIDE_DISTANCE_PX * 2.0,
+                            height_px: height,
+                            top_and_bottom: float.wrap.as_deref() == Some("topAndBottom"),
+                        }
                     })
                     .collect::<Vec<_>>()
             })

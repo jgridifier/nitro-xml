@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/layout/input.ts; changes listed in PROVENANCE.md.
 
+use crate::picture_look::PictureLook;
 use serde::{Deserialize, Serialize, Serializer};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -45,9 +46,22 @@ pub struct LayoutObject {
     /// Marked decorative (`a16:decorative`): hidden from assistive tech.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decorative: bool,
+    /// Cropped, turned or mirrored: `width_px` and `height_px` are then the room it covers, and this is its own box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<LayoutLook>,
     /// An equation (#1441), drawn built up from this layout rather than from a part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub math: Option<LayoutMath>,
+}
+
+/// The box of a picture in the line, before it is turned.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutLook {
+    pub width_px: f64,
+    pub height_px: f64,
+    #[serde(flatten)]
+    pub look: PictureLook,
 }
 
 /// An equation laid out for the page: `svg` is `width_px` by `height_px`, its baseline `descent_px` above its bottom.
@@ -89,6 +103,9 @@ pub struct LayoutFloat {
     /// Marked decorative (`a16:decorative`): hidden from assistive tech.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decorative: bool,
+    /// Cropped, turned or mirrored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<PictureLook>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

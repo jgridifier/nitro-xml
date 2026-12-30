@@ -46,7 +46,7 @@ pub(crate) use adapter::document_list_labels;
 pub use adapter::AdaptContext;
 pub use bidi::{apply_uax9_result, reorder_line_fragments_uax9};
 pub use incremental::{relayout_incremental, relayout_incremental_model, DirtyHint};
-pub use input::{LayoutMath, SpacingRule};
+pub use input::{LayoutLook, LayoutMath, SpacingRule};
 pub use layout::{
     layout_document, layout_document_model, layout_document_model_cached, layout_until_measured,
     prepare_layout_document_input_with_context, CachedLayout,

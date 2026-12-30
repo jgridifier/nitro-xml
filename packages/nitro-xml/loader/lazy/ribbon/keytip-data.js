@@ -244,7 +244,7 @@ export const CONTROL_TIPS = {
     Design: { "design.theme": "TH", "design.colors": "TC", "design.fonts": "TF", "design.watermark": "PW", "design.page-color-options": "PC", "design.page-borders": "PB" },
     References: { "references.toc": "T", "references.toc=update": "U", "references.footnote": "F", "references.endnote": "E", "references.caption": "P" },
     Layout: { "layout.margins": "M", "layout.orientation": "O", "layout.size": "SZ", "layout.columns": "J", "insert.break": "B" },
-    "Picture Format": { "picture.change": "E", "format.alt-text": "AT", "picture.wrap": "TW", "picture.position": "PO", "picture.delete": "D", "format.height": "H", "format.width": "W" },
+    "Picture Format": { "picture.change": "E", "format.alt-text": "AT", "picture.wrap": "TW", "picture.position": "PO", "picture.delete": "D", "picture-rotate": "AY", "picture.crop": "V", "picture.reset": "Q", "format.rotation": "N", "format.height": "H", "format.width": "W" },
     "Header & Footer": { "insert.header": "H", "insert.footer": "O", "insert.page-number": "NU", "insert.date-field": "D", "insert.picture": "P", "go-to-header": "G", "go-to-footer": "J", "headerfooter.first": "A", "headerfooter.odd-even": "V", "headerfooter.header-distance": "T", "headerfooter.footer-distance": "B", "close-header-footer": "C" },
     "Table Design": { "tabledesign.styles": "S", "tabledesign.shading-options": "H", "tabledesign.borders": "B" },
     "Table Layout": {

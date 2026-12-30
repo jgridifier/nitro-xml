@@ -6,6 +6,7 @@ import {
   BULLET_GALLERY,
   CASE_MODES,
   COMMENT_NAV,
+  CROP_MENU,
   FIND_REPLACE,
   FONT_NAMES,
   FONT_SIZES,
@@ -14,6 +15,7 @@ import {
   THEMES_MENU,
   THEME_COLORS_MENU,
   THEME_FONTS_MENU,
+  arrangeEntry,
   colorSplit,
   fontBox,
   formatPainter,
@@ -660,14 +662,21 @@ const pictureFormat = () => [
         c: "picture.position",
         tid: "picture.position",
       },
+      { ...menu("rotateRight", "Rotate", ["arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal"].map((c) => ({ ...arrangeEntry(c), t: `${arrangeEntry(c).l} the picture` })), "Rotate: turn or mirror the picture"), tid: "picture-rotate" },
       it("picture.delete", "trash", "Delete", "Delete the picture (Delete)"),
     ],
   },
   {
     g: "Size",
+    big: [
+      it("picture.crop", "crop", "Crop", "Crop: drag the edges of the picture, or the picture behind them. Enter when done"),
+      { ...splitBig("crop", "Crop", CROP_MENU), tid: "format-crop" },
+      it("picture.reset", "undo", "Reset Picture", "Reset Picture: the whole picture again, upright"),
+    ],
     rows: [
       [it("format.height", "sizeHeight", "Height", "Picture Height: the width follows", { sz: "height" })],
       [it("format.width", "sizeWidth", "Width", "Picture Width: the height follows", { sz: "width" })],
+      [it("format.rotation", "rotateAngle", "Rotation", "Rotation: degrees clockwise", { sz: "rotation" })],
     ],
   },
 ];

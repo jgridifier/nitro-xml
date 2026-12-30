@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /**
- * Picture Format > Crop (#1466): black handles on the edges and corners of the selected picture, the cut parts shown dark, and
+ * Picture Format > Crop (#1466), in PowerPoint and in Word: black handles on the edges and corners of the selected picture, the cut parts shown dark, and
  * the image itself dragged behind the frame, as in PowerPoint. Lazy: loaded by `host-ribbon.js` with the first press of Crop.
  * Each drag is one `picture.crop` command, so one undo step. Enter, Escape, Crop again, a press elsewhere or any other
  * command ends it. The arrow keys move the focused edge, or the image when the frame has the focus, by 1%.
@@ -66,15 +66,32 @@ function told(el) {
   return raw ? JSON.parse(raw) : null;
 }
 
+/** PowerPoint's slide: where its pictures are. Word's page tells it for itself (`el._nxCropHost`, docx-picture.js). */
+function slideHost(sr, v) {
+  const stage = () => sr.querySelector("[aria-roledescription=slide]");
+  const find = (id) => stage()?.querySelector(`[data-element-id="${CSS.escape(id)}"]`);
+  return {
+    image: (id) => find(id)?.querySelector("img"),
+    /** Where the picture's box is on the page now: in the layer's pixels, with its turn and its mirroring. */
+    place(id) {
+      const [s, p] = [stage(), find(id)];
+      if (!s || !p) return null;
+      const [r, o] = [s.getBoundingClientRect(), v.getBoundingClientRect()];
+      const k = r.width / s.offsetWidth;
+      const n = (key) => parseFloat(p.style[key]) || 0;
+      return { x: r.left - o.left + n("left") * k, y: r.top - o.top + n("top") * k, w: n("width") * k, h: n("height") * k, turn: p.style.transform, k };
+    },
+  };
+}
+
 /** Starts cropping the selected picture, or ends it when it is on. False when no single picture is selected. */
 export function toggle(el) {
   if (el._nxCrop) return el._nxCrop.end(true), true;
   const sr = el.shadowRoot;
   const v = sr.querySelector(".v");
   const at = told(el);
-  const stage = () => sr.querySelector("[aria-roledescription=slide]");
-  const find = (id) => stage()?.querySelector(`[data-element-id="${CSS.escape(id)}"]`);
-  const image = (id) => find(id)?.querySelector("img");
+  const host = el._nxCropHost || slideHost(sr, v);
+  const image = host.image;
   if (!at || !image(at.id)) return false;
 
   const style = mk("style", "");
@@ -127,15 +144,7 @@ export function toggle(el) {
   let waiting = null;
   let calm = 0;
 
-  /** Where the picture's box is on the page now: in the layer's pixels, with its turn and its mirroring. */
-  const place = () => {
-    const [s, p] = [stage(), find(at.id)];
-    if (!s || !p) return null;
-    const [r, o] = [s.getBoundingClientRect(), v.getBoundingClientRect()];
-    const k = r.width / s.offsetWidth;
-    const n = (key) => parseFloat(p.style[key]) || 0;
-    return { x: r.left - o.left + n("left") * k, y: r.top - o.top + n("top") * k, w: n("width") * k, h: n("height") * k, turn: p.style.transform, k };
-  };
+  const place = () => host.place(at.id);
   let box = place();
   /** How wide the whole image is, in slide pixels, when `at` shows it cropped by `c`: no crop changes it. */
   const imageWidth = (at, c) => at.w / at.k / (1 - c[0] - c[2]);

@@ -183,6 +183,28 @@ try {
 	part = await parts();
 	check(/<wp:anchor /.test(part('word/document.xml')) && /<wp:wrapSquare /.test(part('word/document.xml')), 'Wrap Text > Square did not reach the saved file');
 
+	// Crop: the left handle cuts the picture on the page; Rotate turns it; both are in the file. A press picks it, turned.
+	const shape = () => inEl(page, 'docx', (el, sr) => {
+		const e = sr.querySelector('.dve-print-picture');
+		return { width: parseFloat(e.style.width), turn: e.style.transform, cut: !!e.querySelector('img') };
+	});
+	const whole = await shape();
+	await press('Picture Format', 'picture.crop');
+	const left = await page.locator('nitro-docx [data-testid="crop-l"]').boundingBox();
+	await page.mouse.move(left.x + left.width / 2, left.y + left.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(left.x + 25, left.y + left.height / 2, { steps: 4 });
+	await page.mouse.move(left.x + 50, left.y + left.height / 2, { steps: 4 });
+	await page.mouse.up();
+	await page.waitForTimeout(500);
+	await page.keyboard.press('Enter');
+	const cut = await shape();
+	check(cut.cut && cut.width < whole.width - 25, `dragging the crop handle left the picture ${JSON.stringify(cut)}, from ${JSON.stringify(whole)}`);
+	await press('Picture Format', 'picture-rotate', 'arrange.rotate-right');
+	check((await shape()).turn.includes('rotate(90deg)'), 'Rotate Right does not turn the picture on the page');
+	part = await parts();
+	check(/<a:srcRect l="\d+"\/>/.test(part('word/document.xml')) && /rot="5400000"/.test(part('word/document.xml')), 'the crop and the turn did not reach the saved file');
+
 	// Insert > Table from the grid: the two table tabs come, a style and a new row reach the file.
 	await caretIn('This sample');
 	await tab('Insert');

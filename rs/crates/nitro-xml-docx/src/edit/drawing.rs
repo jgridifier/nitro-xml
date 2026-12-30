@@ -8,6 +8,7 @@ use nitro_xml_opc::edit::EditError;
 use serde_json::{json, Value};
 
 use super::host::DocxHost;
+use crate::picture_look::PictureLook;
 
 /// Attach or replace an inline image descriptor on a run.
 ///
@@ -154,6 +155,8 @@ impl Wrap {
 pub enum PictureEdit {
     /// CSS pixels.
     Size(f64, f64),
+    /// CSS pixels, and how far the corner of a picture beside the text goes with it, right and down.
+    SizeAt([f64; 4]),
     Wrap(Wrap),
     /// `left`, `center` or `right` between the margins; a picture in the line moves with its paragraph instead.
     Align(&'static str),
@@ -161,6 +164,19 @@ pub enum PictureEdit {
     Move(f64, f64),
     Alt(String),
     Change(NewPicture),
+    /// The shares of the whole image cut off at the left, top, right and bottom. The frame follows and the image keeps its
+    /// scale; with `true` the frame stays and the image moves behind it.
+    Crop([f64; 4], bool),
+    /// The whole image cut to this shape (width over height), as much from both sides.
+    CropTo(f64),
+    /// Clockwise, in degrees.
+    Turn(f64),
+    /// Turn it to this many degrees.
+    TurnTo(f64),
+    /// Mirror it as it stands on the page: left to right, or with `true` top to bottom.
+    Flip(bool),
+    /// The whole image, upright.
+    Reset,
     Delete,
 }
 
@@ -225,6 +241,16 @@ pub fn edit_picture(
             image["widthPx"] = json!(w.round().max(1.0) as i64);
             image["heightPx"] = json!(h.round().max(1.0) as i64);
         }
+        PictureEdit::SizeAt([w, h, dx, dy]) => {
+            image["widthPx"] = json!(w.round().max(1.0) as i64);
+            image["heightPx"] = json!(h.round().max(1.0) as i64);
+            for (key, by) in [("offsetXPx", dx), ("offsetYPx", dy)] {
+                let at = image.get("placement").and_then(|p| p.get(key)?.as_f64());
+                if let Some(at) = at {
+                    image["placement"][key] = json!((at + by).round() as i64);
+                }
+            }
+        }
         PictureEdit::Wrap(Wrap::Inline) => {
             if let Some(image) = image.as_object_mut() {
                 image.remove("anchored");
@@ -276,6 +302,38 @@ pub fn edit_picture(
                 at.remove("align");
             }
         }
+        PictureEdit::Crop(crop, keep_box) => crop_to(&mut image, *crop, *keep_box)?,
+        PictureEdit::CropTo(shape) => {
+            let [l, t, r, b] = PictureLook::of(&image).shares();
+            let have =
+                side(&image, "widthPx") / (1.0 - l - r) * (1.0 - t - b) / side(&image, "heightPx");
+            let (x, y) = if have > *shape {
+                ((1.0 - shape / have) / 2.0, 0.0)
+            } else {
+                (0.0, (1.0 - have / shape) / 2.0)
+            };
+            crop_to(&mut image, [x, y, x, y], false)?;
+        }
+        PictureEdit::Turn(by) => {
+            let look = PictureLook::of(&image);
+            look.turned_to(look.degrees() + by).put(&mut image);
+        }
+        PictureEdit::TurnTo(degrees) => PictureLook::of(&image).turned_to(*degrees).put(&mut image),
+        PictureEdit::Flip(vertical) => {
+            // Mirrored on the page, a turned picture is turned the other way.
+            let look = PictureLook::of(&image);
+            let mut look = look.turned_to(-look.degrees());
+            if *vertical {
+                look.flip_v = !look.flip_v;
+            } else {
+                look.flip_h = !look.flip_h;
+            }
+            look.put(&mut image);
+        }
+        PictureEdit::Reset => {
+            crop_to(&mut image, [0.0; 4], false)?;
+            PictureLook::default().put(&mut image);
+        }
         PictureEdit::Alt(text) => {
             if text.is_empty() {
                 if let Some(image) = image.as_object_mut() {
@@ -294,6 +352,10 @@ pub fn edit_picture(
                 json!(crate::write::refs::content_type(&format!(".{}", new.ext)));
             image["partName"] = json!(store(host, new.bytes.clone(), &new.ext));
             image["inserted"] = json!(true);
+            // The crop was for the old file.
+            let mut look = PictureLook::of(&image);
+            look.crop = [0; 4];
+            look.put(&mut image);
             let svg = new.svg.clone().map(|svg| store(host, svg, "svg"));
             match (svg, image.as_object_mut()) {
                 (Some(svg), Some(image)) => {
@@ -324,6 +386,47 @@ pub fn edit_picture(
         }
     }
     host.mark_touched(block);
+    Ok(())
+}
+
+fn side(image: &Value, key: &str) -> f64 {
+    let px = image.get(key).and_then(Value::as_f64);
+    px.unwrap_or(64.0).max(1.0)
+}
+
+/// Crop `image` to `crop` (see [`PictureEdit::Crop`]).
+fn crop_to(image: &mut Value, crop: [f64; 4], keep_box: bool) -> Result<(), EditError> {
+    let [l, t, r, b] = crop;
+    if crop.iter().any(|v| !v.is_finite() || *v < 0.0) || l + r > 0.99 || t + b > 0.99 {
+        return Err(EditError::refused(
+            "crop_invalid",
+            "Each side is 0% or more, and at least 1% of the picture stays each way",
+        ));
+    }
+    let mut look = PictureLook::of(image);
+    if !keep_box {
+        let [ol, ot, or, ob] = look.shares();
+        let (w, h) = (side(image, "widthPx"), side(image, "heightPx"));
+        let (whole_w, whole_h) = (w / (1.0 - ol - or), h / (1.0 - ot - ob));
+        let (to_w, to_h) = (whole_w * (1.0 - l - r), whole_h * (1.0 - t - b));
+        // Beside the text the image stays where it is: its middle moves with the part that is left, along its own sides.
+        let at = image.get("placement");
+        let offset = |key: &str| at.and_then(|p| p.get(key)?.as_f64());
+        if let (Some(x), Some(y)) = (offset("offsetXPx"), offset("offsetYPx")) {
+            let way = |flip: bool| if flip { -1.0 } else { 1.0 };
+            let dx = ((l - r) - (ol - or)) / 2.0 * whole_w * way(look.flip_h);
+            let dy = ((t - b) - (ot - ob)) / 2.0 * whole_h * way(look.flip_v);
+            let (sin, cos) = look.degrees().to_radians().sin_cos();
+            let x = x + (w - to_w) / 2.0 + dx * cos - dy * sin;
+            let y = y + (h - to_h) / 2.0 + dx * sin + dy * cos;
+            image["placement"]["offsetXPx"] = json!(x.round() as i64);
+            image["placement"]["offsetYPx"] = json!(y.round() as i64);
+        }
+        image["widthPx"] = json!(to_w.round().max(1.0) as i64);
+        image["heightPx"] = json!(to_h.round().max(1.0) as i64);
+    }
+    look.crop = crop.map(|n| (n * 100_000.0).round() as i64);
+    look.put(image);
     Ok(())
 }
 
@@ -414,6 +517,93 @@ mod tests {
         let saved = crate::write::save_docx(&host, &bytes).expect("save");
         let host = DocxHost::open(&saved).expect("reopen");
         (saved, host, p)
+    }
+
+    fn edit(host: &mut DocxHost, p: usize, edits: &[PictureEdit]) {
+        for e in edits {
+            let run = [false, true].map(|a| picture_runs(host.paragraph(p).unwrap(), a));
+            let run = run.concat()[0];
+            edit_picture(host, p, run, e).expect("edit");
+        }
+    }
+
+    fn image_of(host: &DocxHost, p: usize) -> Value {
+        let runs = host.blocks[p]["runs"].as_array().expect("runs");
+        let mut image = runs
+            .iter()
+            .find_map(|r| r.get("image"))
+            .expect("image")
+            .clone();
+        let image_map = image.as_object_mut().expect("object");
+        // What only names it: a picture put in here gets its names on save.
+        for key in ["relId", "partName", "inserted", "docPrId", "contentType"] {
+            image_map.remove(key);
+        }
+        image
+    }
+
+    #[test]
+    fn catches_a_crop_or_turn_lost_on_save_or_moving_the_image() {
+        // Catches: a cropped, turned or mirrored picture that the saved file shows whole, upright or at another scale, for a
+        // picture that came with the file and for one put in just now.
+        let (saved, from_file, p) = with_picture();
+        let mut fresh = DocxHost::open(&saved).expect("open");
+        fresh.ensure_base_blocks();
+        let picture = NewPicture::new(PNG.to_vec(), "png", 100.0, 50.0);
+        edit(&mut fresh, p, &[PictureEdit::Delete]);
+        insert_picture(&mut fresh, p, 0, picture).expect("insert");
+        for mut host in [from_file, fresh] {
+            host.ensure_base_blocks();
+            let quarter = PictureEdit::Crop([0.25, 0.0, 0.0, 0.1], false);
+            edit(
+                &mut host,
+                p,
+                &[quarter, PictureEdit::Turn(90.0), PictureEdit::Flip(false)],
+            );
+            let image = image_of(&host, p);
+            assert_eq!(
+                (&image["widthPx"], &image["heightPx"]),
+                (&json!(75), &json!(45))
+            );
+            let look = PictureLook::of(&image);
+            assert_eq!(look.crop, [25_000, 0, 0, 10_000]);
+            // Mirrored left to right on the page, a quarter turn right is one to the left.
+            assert_eq!((look.degrees(), look.flip_h), (270.0, true));
+            let out = crate::write::save_docx(&host, &saved).expect("save");
+            let mut again = DocxHost::open(&out).expect("reopen");
+            again.ensure_base_blocks();
+            assert_eq!(image_of(&again, p), image);
+            // Beside the text, the image stays put while its left edge is cut.
+            edit(
+                &mut again,
+                p,
+                &[PictureEdit::Reset, PictureEdit::Wrap(Wrap::Square)],
+            );
+            let whole = image_of(&again, p);
+            assert_eq!(
+                (&whole["widthPx"], &whole["heightPx"]),
+                (&json!(100), &json!(50))
+            );
+            assert!(whole.get("look").is_none());
+            edit(
+                &mut again,
+                p,
+                &[PictureEdit::Crop([0.2, 0.0, 0.0, 0.0], false)],
+            );
+            assert_eq!(image_of(&again, p)["placement"]["offsetXPx"], 20);
+            edit(
+                &mut again,
+                p,
+                &[PictureEdit::Crop([0.1, 0.0, 0.1, 0.0], true)],
+            );
+            assert_eq!(image_of(&again, p)["placement"]["offsetXPx"], 20);
+            edit(&mut again, p, &[PictureEdit::CropTo(1.0)]);
+            let square = image_of(&again, p);
+            assert_eq!(square["widthPx"], square["heightPx"]);
+            let too_much = PictureEdit::Crop([0.6, 0.0, 0.5, 0.0], false);
+            let run = picture_runs(again.paragraph(p).unwrap(), true)[0];
+            assert!(edit_picture(&mut again, p, run, &too_much).is_err());
+        }
     }
 
     #[test]

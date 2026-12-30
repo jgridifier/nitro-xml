@@ -955,7 +955,18 @@ fn adapt_run(
                     .get("decorative")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
+                look: None,
             };
+            let look = crate::picture_look::PictureLook::of(image);
+            if !look.is_plain() {
+                let (width_px, height_px) = (obj.width_px, obj.height_px);
+                (obj.width_px, obj.height_px) = look.bounds(width_px, height_px);
+                obj.look = Some(super::input::LayoutLook {
+                    width_px,
+                    height_px,
+                    look,
+                });
+            }
             if image.get("chart").is_some() {
                 let chart_json = image.get("chart").unwrap();
                 let mut chart = serde_json::from_value(docx_chart_paint(
@@ -1151,6 +1162,7 @@ fn equation_object(equation: &Value, font_px: f64) -> Option<super::input::Layou
         chart: None,
         alt_text: None,
         decorative: false,
+        look: None,
         math: Some(super::input::LayoutMath {
             svg: to_svg(&laid, "currentColor"),
             descent_px: laid.descent,

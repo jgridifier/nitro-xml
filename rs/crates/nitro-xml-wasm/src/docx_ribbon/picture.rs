@@ -6,6 +6,7 @@ use nitro_xml_docx::edit::drawing::{
     edit_picture, is_picture, picture_runs, NewPicture, PictureEdit, Wrap,
 };
 use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::picture_look::PictureLook;
 use serde_json::{json, Value};
 
 use super::Item;
@@ -24,9 +25,19 @@ pub(super) const ITEMS: &[Item] = &[
     ("picture.position", "Position"),
     ("picture.move", "Move Picture"),
     ("picture.delete", "Delete Picture"),
+    ("picture.crop", "Crop"),
+    ("picture.crop-aspect", "Crop to Aspect Ratio"),
+    ("picture.reset", "Reset Picture"),
+    ("arrange.rotate-right", "Rotate Right 90\u{b0}"),
+    ("arrange.rotate-left", "Rotate Left 90\u{b0}"),
+    ("arrange.flip-horizontal", "Flip Horizontal"),
+    ("arrange.flip-vertical", "Flip Vertical"),
+    ("format.rotation", "Rotation"),
     ("format.alt-text", "Alt Text"),
     ("format.height", "Height"),
     ("format.width", "Width"),
+    ("format.height-step", "Height"),
+    ("format.width-step", "Width"),
 ];
 
 /// The picked picture: its paragraph's id and the run that holds it.
@@ -119,13 +130,31 @@ impl DocxState {
                 let to = side(arg)?;
                 ("picture size", PictureEdit::Size(to, h * to / w))
             }
+            // A press of a box's arrows: a tenth of an inch more or less.
+            "format.height-step" => {
+                let to = stepped(h, arg)?;
+                ("picture size", PictureEdit::Size(w * to / h, to))
+            }
+            "format.width-step" => {
+                let to = stepped(w, arg)?;
+                ("picture size", PictureEdit::Size(to, h * to / w))
+            }
             "picture.size" => {
-                let [w, h] = pair(arg)?;
+                // From a handle at the top or left the corner moves too: `width,height,right,down`.
+                let four: Vec<f64> = arg
+                    .split(',')
+                    .filter_map(|n| n.trim().parse().ok())
+                    .collect();
+                let [w, h, dx, dy] = match four[..] {
+                    [w, h] => [w, h, 0.0, 0.0],
+                    [w, h, dx, dy] => [w, h, dx, dy],
+                    _ => return Err("picture_size_invalid: two numbers of pixels".into()),
+                };
                 let fits = |n: f64| (1.0..=SIDE_MAX).contains(&n);
                 if !fits(w) || !fits(h) {
                     return Err("picture_size_invalid: a side is 1 to 2112 pixels".into());
                 }
-                ("picture size", PictureEdit::Size(w, h))
+                ("picture size", PictureEdit::SizeAt([w, h, dx, dy]))
             }
             "picture.move" => {
                 let [dx, dy] = pair(arg)?;
@@ -143,6 +172,34 @@ impl DocxState {
                 ("picture position", PictureEdit::Align(side))
             }
             "format.alt-text" => ("alt text", PictureEdit::Alt(arg.trim().to_owned())),
+            "picture.crop" => {
+                let (crop, keep_box) = crop_arg(arg, PictureLook::of(image).shares())?;
+                ("crop", PictureEdit::Crop(crop, keep_box))
+            }
+            "picture.crop-aspect" => {
+                let shape = arg.split_once(':').and_then(|(w, h)| {
+                    let n = |s: &str| s.trim().parse::<f64>().ok().filter(|n| *n > 0.0);
+                    Some(n(w)? / n(h)?).filter(|n| n.is_finite() && *n > 0.0)
+                });
+                let shape = shape.ok_or("crop_invalid: a shape such as 16:9 or 1:1")?;
+                ("crop", PictureEdit::CropTo(shape))
+            }
+            "picture.reset" => ("reset picture", PictureEdit::Reset),
+            "arrange.rotate-right" => ("rotate picture", PictureEdit::Turn(90.0)),
+            "arrange.rotate-left" => ("rotate picture", PictureEdit::Turn(-90.0)),
+            "arrange.flip-horizontal" => ("flip picture", PictureEdit::Flip(false)),
+            "arrange.flip-vertical" => ("flip picture", PictureEdit::Flip(true)),
+            "format.rotation" => {
+                let degrees = arg
+                    .trim()
+                    .trim_end_matches('\u{b0}')
+                    .trim_end()
+                    .parse::<f64>();
+                let degrees = degrees.ok().filter(|n| n.abs() <= 3600.0);
+                let degrees =
+                    degrees.ok_or("picture_rotation_invalid: type an angle, such as 45")?;
+                ("rotate picture", PictureEdit::TurnTo(degrees))
+            }
             "picture.change" => ("change picture", PictureEdit::Change(new_picture(arg)?)),
             _ => ("delete picture", PictureEdit::Delete),
         };
@@ -171,7 +228,7 @@ impl DocxState {
     /// What the tab shows for the picked picture: `data-pfh` / `data-pfw` its size in inches, `data-wpwrap` how text
     /// flows around it, `data-wpalt` its description. Nothing when none is picked.
     pub(super) fn picture_state(&self) -> String {
-        let Some((block, _, image)) = self.picked_image() else {
+        let Some((block, run, image)) = self.picked_image() else {
             return String::new();
         };
         let inch = |key: &str| {
@@ -189,8 +246,12 @@ impl DocxState {
                     nitro_xml_docx::edit::home::paragraph_value(host?, block, "align", false);
                 Some(align?.as_str()?.to_owned())
             });
+        let look = PictureLook::of(image);
+        let crop = json!({ "id": self.picture_key(block, run), "crop": look.shares() });
         format!(
-            "<span hidden data-pformat data-wpic=\"1\" data-pfh=\"{}\" data-pfw=\"{}\" data-wpwrap=\"{}\" data-wpside=\"{}\" data-wpalt=\"{}\"></span>",
+            "<span hidden data-pformat data-wpic=\"1\" data-pfr=\"{}\" data-pcrop=\"{}\" data-pfh=\"{}\" data-pfw=\"{}\" data-wpwrap=\"{}\" data-wpside=\"{}\" data-wpalt=\"{}\"></span>",
+            (look.degrees() * 100.0).round() / 100.0,
+            esc(&crop.to_string()),
             inch("heightPx"),
             inch("widthPx"),
             Wrap::of(image),
@@ -260,6 +321,24 @@ fn side(text: &str) -> Result<f64, String> {
         .ok_or_else(|| "picture_size_invalid: type a size up to 22 inches, such as 2.5".into())
 }
 
+/// `{"left","top","right","bottom"}` in percent of the image, a side not given staying as it is, and `keepBox`.
+fn crop_arg(arg: &str, mut crop: [f64; 4]) -> Result<([f64; 4], bool), String> {
+    let bad = || "crop_invalid: {\"left\",\"top\",\"right\",\"bottom\"} in percent".to_owned();
+    let spec: Value = serde_json::from_str(arg).map_err(|_| bad())?;
+    for (side, key) in crop.iter_mut().zip(["left", "top", "right", "bottom"]) {
+        if let Some(percent) = spec.get(key) {
+            *side = percent.as_f64().ok_or_else(bad)? / 100.0;
+        }
+    }
+    Ok((crop, spec.get("keepBox") == Some(&json!(true))))
+}
+
+fn stepped(side: f64, inches: &str) -> Result<f64, String> {
+    let by = inches.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    let by = by.ok_or("picture_size_invalid: a number of inches")?;
+    Ok((side + by * PX).clamp(PX / 10.0, SIDE_MAX))
+}
+
 fn pair(arg: &str) -> Result<[f64; 2], String> {
     let two = arg.split_once(',').and_then(|(a, b)| {
         let n = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
@@ -323,11 +402,22 @@ mod tests {
         crate::docx_refresh::tests::settle(&mut s);
         assert_eq!(s.picked_json()["key"], "float:0:0");
         assert!(s.pick_picture("float:0:0"));
+        // Turned, the picture keeps its size, and the frame and the boxes of the tab know the angle.
+        run(&mut s, "picture.crop={\"left\":50}");
+        run(&mut s, "arrange.rotate-right");
+        run(&mut s, "format.height-step=0.1");
+        let shown = s.picture_state();
+        for part in ["data-pfr=\"90\"", "[0.5,0.0,0.0,0.0]", "data-pfh=\"0.6\""] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(s.dispatch_chrome("picture.crop={\"left\":101}").is_err());
+        run(&mut s, "picture.reset");
+        assert!(s.picture_state().contains("data-pfr=\"0\""));
         run(&mut s, "format.alt-text=A sample");
         assert!(s.picture_state().contains("data-wpalt=\"A sample\""));
         run(&mut s, "picture.delete");
         assert!(s.picture_state().is_empty());
-        for _ in 0..6 {
+        for _ in 0..10 {
             run(&mut s, "edit.undo");
         }
         assert_eq!(s.save_bytes(NOTES).expect("save"), NOTES);

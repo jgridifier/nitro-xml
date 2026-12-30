@@ -50,6 +50,7 @@ mod numbering;
 pub mod para_ids;
 mod paragraph_alignment;
 mod paragraph_scan;
+pub mod picture_look;
 pub mod proofing_lang;
 mod resolve_table;
 mod review_document_formatting;

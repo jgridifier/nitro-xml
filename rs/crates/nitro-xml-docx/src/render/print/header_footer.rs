@@ -428,6 +428,11 @@ pub(super) fn paint_floating_pictures<I: StringIntern>(
                     chart: None,
                     alt: "",
                     decorative: false,
+                    look: float.look.map(|look| crate::layout::LayoutLook {
+                        width_px: float.width_px,
+                        height_px: float.height_px,
+                        look,
+                    }),
                 },
                 options.picture_urls,
                 options.chart_spaces,

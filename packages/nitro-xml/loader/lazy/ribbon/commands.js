@@ -1445,7 +1445,7 @@ const PPTX_TABLE_LAYOUT = [
 ];
 
 /** An entry of the Arrange menu, for another menu to list too (a copy: each menu numbers its own entries). */
-const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
+export const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
 /**
  * A number box of the Size group: a typed value with spinner buttons (ribbon/size-box.js). `sz` names the box:
  * `height`, `width` (inches by default; "5 cm", "72 pt" and the like are read by the engine) or `rotation` (degrees).
@@ -1473,7 +1473,7 @@ const TEXT_BOX_MENU = [
  * its scale; exact sides in percent go through `picture.crop` with `left`/`top`/`right`/`bottom` from code. Reset Picture
  * removes the crop and brings the whole image back.
  */
-const CROP_MENU = [
+export const CROP_MENU = [
   ["1:1", "Square 1:1"],
   ["4:3", "Landscape 4:3"],
   ["3:2", "Landscape 3:2"],

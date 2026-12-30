@@ -84,6 +84,7 @@ fn edits_text(id: &str) -> bool {
         "table",
         "picture.",
         "format.",
+        "arrange.",
         "equation.",
     ]
     .iter()

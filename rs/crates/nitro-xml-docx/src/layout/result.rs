@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/layout/result.ts; changes listed in PROVENANCE.md.
 
+use crate::picture_look::PictureLook;
 use serde::{Deserialize, Serialize};
 
 use super::input::{LayoutObject, LayoutParagraphBorders};
@@ -200,6 +201,9 @@ pub struct LayoutFloatBox {
     /// Marked decorative (`a16:decorative`): hidden from assistive tech.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decorative: bool,
+    /// Cropped, turned or mirrored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<PictureLook>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

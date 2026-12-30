@@ -232,6 +232,7 @@ impl PrintSession {
     /// visual checks that compare the two.
     pub fn space_as_reference(&mut self) {
         self.model.paragraph_spacing = SpacingRule::Reference;
+        crate::picture_look::drop_looks(&mut self.model.blocks);
         self.chrome.layouts.reset();
         self.reset_layout();
     }

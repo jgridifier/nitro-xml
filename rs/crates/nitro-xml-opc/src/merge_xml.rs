@@ -467,22 +467,24 @@ impl<'x, 't> Merge<'x, 't> {
                 continue;
             }
             path.push(key);
-            if bc != tc {
-                let el = |v: &View<'t>, u: &[usize]| (u.len() == 1).then(|| v.items[u[0]].el);
-                let both = match (el(self.m, m), el(self.t, t)) {
-                    (Some(x), Some(y)) => {
-                        b.len() <= 1
-                            && x.local == y.local
-                            && el(self.b, b).is_none_or(|e| e.local == x.local)
-                            && self.rules.split(x)
-                    }
-                    _ => false,
-                };
-                if both {
-                    self.element((b.first().copied(), m[0], t[0]), path, carry, out);
-                    path.pop();
-                    continue;
+            // Into the element when both sides have it, even when only this side changed it: what is
+            // compared leaves out what the rules skip or rename, and that stays the stored copy's.
+            let el = |v: &View<'t>, u: &[usize]| (u.len() == 1).then(|| v.items[u[0]].el);
+            let both = match (el(self.m, m), el(self.t, t)) {
+                (Some(x), Some(y)) => {
+                    b.len() <= 1
+                        && x.local == y.local
+                        && el(self.b, b).is_none_or(|e| e.local == x.local)
+                        && self.rules.split(x)
                 }
+                _ => false,
+            };
+            if both {
+                self.element((b.first().copied(), m[0], t[0]), path, carry, out);
+                path.pop();
+                continue;
+            }
+            if bc != tc {
                 out.clashes.push(Clash {
                     path: path.clone(),
                     mine_gone: m.is_empty(),
@@ -1092,6 +1094,9 @@ mod tests {
         fn split(&self, el: &Element) -> bool {
             matches!(el.local.as_str(), "s" | "p")
         }
+        fn skip(&self, el: &Element) -> bool {
+            el.local == "apart"
+        }
         fn rank(&self, parent: &Element, el: &Element) -> Option<usize> {
             (parent.local == "p")
                 .then(|| ["a", "b", "c", "d"].iter().position(|x| *x == el.local))?
@@ -1132,6 +1137,18 @@ mod tests {
             xml,
             r#"<r><s id="1"><p x="2" b="7" y="9"><a v="their"/><b/><c v="new"/><d/></p></s><s id="2"><p><b/></p></s></r>"#
         );
+        assert!(clashes.is_empty(), "{clashes:?}");
+    }
+
+    #[test]
+    fn what_is_merged_elsewhere_stays_the_stored_copys() {
+        // Catches: a slide background changed only here replacing the whole slide element, with
+        // the shapes the other side added inside it.
+        let base = r#"<r><p><a/><apart/></p></r>"#;
+        let mine = r#"<r><p><a v="m"/><apart/></p></r>"#;
+        let theirs = r#"<r><p><a/><apart><z/></apart></p></r>"#;
+        let (xml, clashes, _) = go(base, mine, theirs, false);
+        assert_eq!(xml, r#"<r><p><a v="m"/><apart><z/></apart></p></r>"#);
         assert!(clashes.is_empty(), "{clashes:?}");
     }
 

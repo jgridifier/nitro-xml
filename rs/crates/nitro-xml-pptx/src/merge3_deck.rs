@@ -167,7 +167,7 @@ impl<'a> Deck<'a> {
         }
         // Parts that point back at each other end here.
         self.sigs.insert(part.to_owned(), String::new());
-        let sig = if is_xml(part) {
+        let sig = if part.ends_with(".xml") {
             let names = self.names(part)?;
             let xml = self.text(part)?;
             let root = parse_xml_str(&xml).map_err(|e| e.to_string())?.root;

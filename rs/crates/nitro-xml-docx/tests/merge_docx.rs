@@ -1121,6 +1121,42 @@ fn a_list_changed_on_each_side_keeps_both_changes() {
 }
 
 #[test]
+fn a_list_changed_here_and_renumbered_there_keeps_words_numbers() {
+    // Catches: a list only this side changed bringing its old definition number with it, so two
+    // definitions share one number (Word shows the wrong list or repairs the file).
+    let base = with_numbering(
+        &fixture("generated/docx/pages_10.docx"),
+        &format!(
+            "{}{}",
+            list_def(0, "0A0A0A0A", "decimal", "%1.", 720),
+            num(1, 0)
+        ),
+    );
+    let mine = rewrite(
+        &base,
+        &|_, x| x.replacen("\"decimal\"", "\"upperRoman\"", 1),
+        &["word/numbering.xml"],
+    );
+    let theirs = with_numbering(
+        &base,
+        &format!(
+            "{}{}{}{}",
+            list_def(0, "01010101", "bullet", "-", 100),
+            list_def(1, "0A0A0A0A", "decimal", "%1.", 720),
+            num(1, 1),
+            num(2, 0)
+        ),
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(report["applied"]["listsChanged"], 1, "{report}");
+    assert_eq!(
+        part_text(&bytes, "word/numbering.xml"),
+        part_text(&theirs, "word/numbering.xml").replacen("\"decimal\"", "\"upperRoman\"", 1)
+    );
+}
+
+#[test]
 fn a_list_setting_changed_on_both_sides_is_one_conflict() {
     // Catches: the same level's number format merged half from each side, or a clash not listed.
     let base = with_numbering(
@@ -1630,11 +1666,10 @@ fn corpus_lists_styles_and_moves_merge_on_real_word_files() {
         let body = doc.find("<w:body>").unwrap() + 8;
         let last = top_paragraphs(&doc, body)
             .into_iter()
-            .filter(|&(i, e)| {
+            .rfind(|&(i, e)| {
                 let p = &doc[i..e];
                 p.contains("</w:t>") && !p.contains("w:sectPr") && !p.contains("<w:pict")
             })
-            .next_back()
             .filter(|(i, _)| *i > body && doc[body..*i].contains("</w:t>"));
         let based = {
             let d = doc.clone();

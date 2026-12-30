@@ -47,6 +47,8 @@ fn portable(type_: &str) -> bool {
             | "theme"
             | "themeOverride"
             | "comments"
+            | "tags"
+            | "vmlDrawing"
     ) && type_ != COMMENTS
 }
 
@@ -287,10 +289,27 @@ impl<'a> Out<'a> {
         if type_ == NOTES_MASTER {
             return self.notes_master(mp).map(Some);
         }
-        match self.map.get(mp) {
-            Some(p) => Ok(Some(p.clone())),
-            None => Err(short(type_)),
+        if let Some(p) = self.map.get(mp) {
+            return Ok(Some(p.clone()));
         }
+        if type_ != NOTES_SLIDE {
+            return Err(short(type_));
+        }
+        // The speaker notes of a slide being copied.
+        let name = self.reserve(mp);
+        if let Err(why) = self.copy_as(mp, &name, &[]) {
+            self.map.remove(mp);
+            return Err(why);
+        }
+        self.report.notes += 1;
+        Ok(Some(name))
+    }
+
+    /// Give the merged deck's slide `t_part` this side's notes page `mp`.
+    pub fn link_notes(&mut self, mp: &str, t_part: &str) -> Result<(), String> {
+        let name = self.page(NOTES_SLIDE, mp)?.ok_or("notes")?;
+        self.link(t_part, NOTES_SLIDE, &name, RelMode::Internal)?;
+        Ok(())
     }
 
     /// Copy this side's part `mp`, and what it refers to, under a free name. A picture or other

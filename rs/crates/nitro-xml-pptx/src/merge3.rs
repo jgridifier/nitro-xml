@@ -192,7 +192,8 @@ impl Carry for PageCarry<'_, '_> {
         }
         let shape = match (el.local.as_str(), a.local.as_str()) {
             ("cNvPr" | "stCxn" | "endCxn", "id") => true,
-            ("oleObj" | "control", _) => false,
+            // An embedded object of the older kind also lives in the slide's VML drawing.
+            ("oleObj" | "control", "spid") => return Err("embedded object".into()),
             (_, "spid") => true,
             _ => false,
         };
@@ -329,9 +330,6 @@ impl<'a> Ctx<'a> {
                 self.o.report.unmerged(json!({
                     "what": "comments", "slide": sid, "change": "added",
                 }));
-            }
-            if self.o.m.related(&mp, NOTES_SLIDE)?.is_some() {
-                self.o.report.notes += 1;
             }
             let new_sid = self.fresh_sid(sid, &order);
             // After the nearest slide before it here that the merged deck has.
@@ -765,15 +763,10 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let name = self.o.reserve(&mn);
-        match self.o.copy_as(&mn, &name, &[]) {
-            Ok(()) => {
-                self.o.link(tp, NOTES_SLIDE, &name, RelMode::Internal)?;
-                self.o.report.notes += 1;
-            }
-            Err(why) => self.o.report.unmerged(json!({
+        if let Err(why) = self.o.link_notes(&mn, tp) {
+            self.o.report.unmerged(json!({
                 "what": "notes", "slide": sid, "change": "added", "reason": why,
-            })),
+            }));
         }
         Ok(())
     }

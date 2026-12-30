@@ -128,7 +128,7 @@ try {
 		const word = [...document.querySelector('nitro-docx').shadowRoot.querySelectorAll('[role=heading] span')].find((e) => e.textContent.trim() === 'shipped');
 		return word && getComputedStyle(word).color;
 	});
-	check(heading === 'rgb(123, 36, 11)', `the headings keep the old theme's color: ${heading}`);
+	check(heading === 'rgb(123, 35, 11)', `the headings keep the old theme's color: ${heading}`);
 	check(/<w:pgBorders /.test(part('word/document.xml')), 'the page border did not reach the saved file');
 	check((await shown('.dve-print-watermark')) > 0, 'the watermark is not on the page');
 

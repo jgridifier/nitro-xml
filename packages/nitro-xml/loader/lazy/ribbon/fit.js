@@ -77,7 +77,7 @@ export function attachRibbonFit({ root, onRefit }) {
     };
     for (const g of all) delete g.dataset.lvl;
     if (containerFolded() || !b.clientWidth || !overflows(b)) return done();
-    // Priority: the group a `data-co` names steps first (lowest number); otherwise the rightmost group does.
+    // Priority: the group a `data-co` names steps first (lowest number), so Font and Paragraph or Number stay on Home longest; otherwise the rightmost group does.
     const order = all
       .map((g, i) => ({ g, key: g.dataset.co !== undefined ? Number(g.dataset.co) : 1000 - i }))
       .sort((x, y) => x.key - y.key)

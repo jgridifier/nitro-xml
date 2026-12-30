@@ -14,7 +14,7 @@ use super::super::picture::el;
 use super::header_footer::shown_headers;
 use super::package::{PackageEdit, DOCUMENT};
 use crate::simple_types::parse_tint_shade;
-use crate::theme_color::resolve_theme_color_reference;
+use crate::theme_color::theme_color_as_written;
 use crate::xml_util::get_w;
 
 const REL_THEME: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
@@ -138,7 +138,7 @@ fn recolor_in(e: &mut Element, theme: &Value) {
                 reference[key] = serde_json::json!(part);
             }
         }
-        if let Some(hex) = resolve_theme_color_reference(&reference, theme) {
+        if let Some(hex) = theme_color_as_written(&reference, theme) {
             set_w_attr(e, cached, &hex.trim_start_matches('#').to_ascii_uppercase());
         }
     }

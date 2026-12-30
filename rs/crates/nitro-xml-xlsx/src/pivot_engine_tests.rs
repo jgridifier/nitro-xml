@@ -455,6 +455,22 @@ fn a_difference_is_from_the_item_before_after_or_named() {
             20.0 / 4630.0
         )
     );
+    // Where there is nothing to compare, a share is Excel's #NULL!, and a difference counts nothing as none.
+    let holes = cache(
+        &["Region", "Product", "Quarter", "Sales"],
+        &[
+            &["East", "Loans", "Q1", "10"],
+            &["West", "Loans", "Q2", "4"],
+        ],
+    );
+    for (show, want) in [
+        (ShowAs::DifferenceShare, "Q2|#NULL!|#NULL!|-0.6"),
+        (ShowAs::Difference, "Q2|-10|4|-6"),
+    ] {
+        let mut report = sum_report(&[2], &[0]);
+        report.values = vec![along(show, 2, BaseItem::Previous)];
+        assert_eq!(text(&work_out(&holes, &report).unwrap())[3], want);
+    }
     assert_eq!(
         lines(along(ShowAs::Difference, 2, item("Q9")))[0],
         "Q1|#N/A|#N/A|#N/A"

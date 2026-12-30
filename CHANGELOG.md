@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- Excel: Home > Paste, the right-click menu and the Paste Options button have the rest of Excel's options: Paste Link, No Borders, Keep Source Column Widths, and values or formulas with number formats. Transpose turns formulas too. Ctrl+Alt+V opens the whole Paste Special dialog, with Comments and Notes, Validation, Column widths, Add, Subtract, Multiply, Divide and Skip blanks. Pasted values keep every digit; they were cut to what the cell showed. `applyEdit` copies cells the same way with `pasteCells` and `from`.
+- Excel: PivotTables have calculated fields (PivotTable Analyze > Calculated Field, for example `Profit/Sales`), worked out on every line and in the totals. Numbers group in equal steps (Group Field on a column of numbers: 0-99, 100-199). Show Values As has running totals, differences, and the share of or percent difference from another item. All of it also works on PivotTables that came with a file, and is saved as Excel's own.
 - Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.
 - Word: Insert > Table uses Word's Table Grid style, so rows are one line tall.
 - Word: the space before a heading or any paragraph is drawn above it, not under it; between two paragraphs stands the larger of the two spaces, as in Word; and list items whose style says "don't add space" stay close together.

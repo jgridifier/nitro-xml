@@ -291,6 +291,66 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.paste-special-link-no-borders-widths-and-operations',
+		// Catches: a Paste Link that writes the value, or that doesn't follow the cell it reads; No Borders that keeps them or
+		// drops the fill; Keep Column Widths that leaves the columns; a dialog that opens without its options, takes no letter
+		// keys, or adds to the cells with the wrong number; and any of them taking more than one undo step.
+		fn: async (page) => {
+			const cmd = (id) => page.evaluate((c) => void document.querySelector('nitro-xlsx').shellAction('cmd', c), `home.${id}`);
+			const borderOf = (r) => {
+				const c = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`);
+				return c ? !!c.querySelector('.xg-b') : null;
+			};
+			await select(page, [0, 1], [1, 1]);
+			await copy(page);
+			await click(page, 3, 5);
+			await cmd('paste-link');
+			await step('the link shows the value', waitShown(page, 'E6', '3.00'));
+			await click(page, 3, 5);
+			await step('the link is a formula', waitFormulaBar(page, '=A2'));
+			await click(page, 0, 1);
+			await page.keyboard.type('4');
+			await page.keyboard.press('Enter');
+			await step('the link follows its cell', waitShown(page, 'D6', '4.00'));
+
+			await select(page, [0, 1], [1, 1]);
+			await copy(page);
+			await click(page, 3, 7);
+			await page.keyboard.press('Control+v');
+			await step('a plain paste keeps the borders', pollUntil(page, borderOf, 'D8', (b) => b === true, { timeout: TIMEOUT, label: 'D8 has a border' }));
+			await click(page, 3, 9);
+			await cmd('paste-no-borders');
+			await step('No Borders keeps the fill', waitFill(page, 'D10', YELLOW));
+			if ((await page.evaluate(borderOf, 'D10')) !== false) return 'No Borders pasted the borders';
+
+			await page.evaluate(() => document.querySelector('nitro-xlsx').document.applyEdit(JSON.stringify({ command: 'setColumnWidth', sheet: 0, cols: [6], width: 20 })));
+			await click(page, 6, 1);
+			await copy(page);
+			const narrow = await widthOf(page, 'E12');
+			await click(page, 4, 11);
+			await cmd('paste-column-widths');
+			await step('the column is as wide as the copied one', pollUntil(page, (r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.getBoundingClientRect().width, 'E12', (w) => w > narrow * 1.5, { timeout: TIMEOUT, label: 'E12 is wide' }));
+			await step('with the value', waitShown(page, 'E12', '5'));
+			await page.keyboard.press('Control+z');
+			await step('one undo takes the value back', waitShown(page, 'E12', ''));
+			await step('and the width', pollUntil(page, (r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.getBoundingClientRect().width, 'E12', (w) => Math.abs(w - narrow) < 1, { timeout: TIMEOUT, label: 'E12 is narrow again' }));
+
+			// G2 (5) added to A1 (1) from the dialog, by its letters.
+			await click(page, 0, 0);
+			await page.keyboard.press('Control+Alt+v');
+			await step('the dialog opens', page.getByTestId('paste-special-dialog').waitFor({ timeout: TIMEOUT }));
+			await page.keyboard.press('v');
+			await page.keyboard.press('d');
+			const picked = await page.evaluate(() => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('[data-testid=paste-special-dialog] input:checked')].map((i) => i.value).join());
+			if (picked !== 'values,add') return `the letters V and D pick ${picked}`;
+			await page.keyboard.press('Enter');
+			await step('Add adds', waitShown(page, 'A1', '6'));
+			await page.keyboard.press('Control+z');
+			await step('one undo takes it back', waitShown(page, 'A1', '1'));
+			return noErrors(page);
+		},
+	},
+	{
 		id: 'xlsx.paste-options-hides-on-escape-and-typing',
 		// Catches: a Paste Options button that stays after Escape or after the next edit.
 		fn: async (page) => {

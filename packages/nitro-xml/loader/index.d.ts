@@ -189,6 +189,12 @@ export interface XlsxInsertSparklinesEdit { command: "insertSparklines"; sheet: 
 export interface XlsxSetSparklinesEdit { command: "setSparklines"; sheet: number; row: number; col: number; kind?: "line" | "column" | "winloss"; high?: boolean; low?: boolean; negative?: boolean; first?: boolean; last?: boolean; markers?: boolean; axis?: boolean; /** One scale for the whole group. */ sameScale?: boolean; /** `accent1` to `accent6` or `dark1` (they follow the theme), or `#RRGGBB`. */ color?: string; /** Edit Data: what the group reads and the cells it stands in, as for `insertSparklines`. */ data?: string; location?: string; /** With `data` or `location`: only the sparkline of this cell. */ one?: boolean }
 /** Take out the sparklines in `range`, or with `group` the whole groups they belong to. */
 export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: number; range: string; group?: boolean }
+/**
+ * Copy the cells of `from` to `sheet`, `row`, `col` (the top left cell), as Excel's Paste Special does, without the clipboard.
+ * `mode` is what comes along (`all` when left out; `link` writes formulas that read the copied cells). `operation` puts the copied
+ * numbers together with the ones that are there.
+ */
+export interface XlsxPasteCellsEdit { command: "pasteCells"; from: { sheet: number; range: string }; sheet: number; row: number; col: number; mode?: "all" | "formats" | "noBorders" | "formulas" | "formulasNumberFormats" | "values" | "valuesNumberFormats" | "valuesSourceFormats" | "columnWidths" | "validation" | "comments" | "link"; operation?: "add" | "subtract" | "multiply" | "divide"; /** Blank cells leave what is there. */ skipBlanks?: boolean; /** Rows become columns. */ transpose?: boolean; keepColumnWidths?: boolean }
 /** A column of a PivotTable's data: its name, or its position from 0. */
 export type XlsxPivotField = string | number;
 export type XlsxPivotFunction = "sum" | "count" | "average" | "max" | "min" | "product" | "countNums" | "stdDev" | "stdDevp" | "var" | "varp";
@@ -276,6 +282,7 @@ export type XlsxEditCommand =
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
   | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
+  | XlsxPasteCellsEdit
   | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxShowPivotDetailsEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
   | XlsxInsertSlicerEdit | XlsxSetSlicerEdit | XlsxSetSlicerItemsEdit | XlsxDeleteSlicerEdit
   | XlsxAddCommentEdit | XlsxReplyCommentEdit | XlsxEditCommentEdit | XlsxResolveCommentEdit | XlsxDeleteCommentEdit;

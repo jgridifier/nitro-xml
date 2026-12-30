@@ -855,6 +855,9 @@ pub fn rows_behind(
     Some((0..cache.rows).filter(shown).collect())
 }
 
+/// What the lines of one run have in common: the node above the base field's item, and the items below it.
+type RunKey = (usize, Vec<usize>);
+
 /// A value field shown along a base field.
 enum Based {
     /// The base field is on neither axis: every number is `#N/A`, as in Excel.
@@ -897,7 +900,7 @@ fn based_on(
     let nodes = |lines: &[AxisLine]| lines.iter().map(|l| l.node).collect::<BTreeSet<usize>>();
     let (across, listed) = (nodes(others), nodes(lines));
     // The lines that differ only in the base field's item: by what is above it and what is below.
-    let mut runs: BTreeMap<(usize, Vec<usize>), Vec<(usize, usize)>> = BTreeMap::new();
+    let mut runs: BTreeMap<RunKey, Vec<(usize, usize)>> = BTreeMap::new();
     for node in 1..tree.nodes.len() {
         // From the outermost item to the node's own.
         let mut path = tree.upward(node);
@@ -972,6 +975,12 @@ fn based_on(
 
 /// One number beside the base item's.
 fn compared(show: ShowAs, mine: Out, there: Out, itself: bool, v: usize) -> Out {
+    // The base item itself has no difference to show, only its share: all of it.
+    let blank = matches!(mine, Out::Empty) || matches!(there, Out::Empty);
+    if blank && show.is_share() && !itself {
+        // Excel's word for a share of, or in, a place with no data.
+        return Out::Error("#NULL!");
+    }
     let (a, b) = match (&mine, &there) {
         (Out::Error(e), _) | (_, Out::Error(e)) => return Out::Error(e),
         (Out::Empty, Out::Empty) => return Out::Empty,

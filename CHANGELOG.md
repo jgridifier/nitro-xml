@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- Merging two edited copies of a Word document: paragraphs and tables moved on one side go to their new place with what the other side typed in them. Changed lists, styles, document settings and theme colors merge setting by setting; they were only listed as not merged.
+- Merging two edited copies of a deck: changed, new and deleted layouts, slide masters and themes merge; a shape moved on one side keeps the text typed on the other; shape order, backgrounds, transitions, animations, slide size, sections, speaker notes on new slides, comments and charts are carried. A deck that PowerPoint saved again no longer looks changed all over.
 - Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.
 - Word: Insert > Table uses Word's Table Grid style, so rows are one line tall.
 - Word: the space before a heading or any paragraph is drawn above it, not under it; between two paragraphs stands the larger of the two spaces, as in Word; and list items whose style says "don't add space" stay close together.

@@ -1580,6 +1580,21 @@ impl PptxHost {
                 seg.typeface = Some(typeface.to_owned());
             }
         }
+        // The text to come in an empty paragraph takes the box's format, so the ribbon and what is typed agree with it.
+        let format = TextStylePatch {
+            bold: patch.bold,
+            italic: patch.italic,
+            font_size: patch.font_size,
+            color: patch.color,
+            ..TextStylePatch::default()
+        };
+        for seg in el
+            .text_segments
+            .iter_mut()
+            .filter(|seg| super::range::is_text_to_come(seg))
+        {
+            super::range::apply_patch(seg, &format);
+        }
         self.touch(slide_index)
     }
 

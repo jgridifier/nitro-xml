@@ -1162,6 +1162,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     } else {
         apply_run_styles(shape, el, &segments_before);
     }
+    apply_end_mark_styles(shape, el);
     let now = ParaProps::of_segments(&el.text_segments);
     if !apply_paragraph_bullets(shape, el) && now.bullet != para_before.bullet {
         apply_paragraph_bullet(shape, el);
@@ -2522,6 +2523,77 @@ fn rpr_style(rpr: &Element) -> TextStyleSnap {
         .first()
         .map(segment_style)
         .unwrap_or_default()
+}
+
+/// The format of the text to come in an empty paragraph (picked for an empty box, or left by text that was deleted) is
+/// kept on the paragraph's end mark, as PowerPoint does. A mark that already says it keeps its bytes.
+fn apply_end_mark_styles(shape: &mut Element, el: &EditableElement) {
+    if !el
+        .text_segments
+        .iter()
+        .any(crate::edit::range::is_text_to_come)
+    {
+        return;
+    }
+    let ranges = crate::edit::text::paragraph_ranges(&el.text_segments);
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let mut paragraphs: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paragraphs.len() != ranges.len() {
+        return;
+    }
+    for (p, range) in paragraphs.iter_mut().zip(ranges) {
+        let mut segs = el.text_segments[range].iter().filter(|s| !s.is_list_marker);
+        let (Some(seg), None) = (segs.next(), segs.next()) else {
+            continue;
+        };
+        let has_content = p
+            .children
+            .iter()
+            .any(|n| matches!(n, Node::Element(e) if is_content_run(e)));
+        if has_content || !crate::edit::range::is_text_to_come(seg) {
+            continue;
+        }
+        let at = p
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if is_a(e, "endParaRPr")));
+        let mut mark = match at.map(|i| &p.children[i]) {
+            Some(Node::Element(end)) => end.clone(),
+            _ => elem(ns::A, "endParaRPr"),
+        };
+        mark.local = "rPr".to_owned();
+        let held = TextStyleSnap {
+            link: None,
+            ..rpr_style(&mark)
+        };
+        let wanted = TextStyleSnap {
+            link: None,
+            ..segment_style(seg)
+        };
+        if wanted == held {
+            continue;
+        }
+        let mut run = elem(ns::A, "r");
+        run.children.push(Node::Element(mark));
+        upsert_rpr(&mut run, &wanted, Some(&held));
+        let Some(Node::Element(mut mark)) = run.children.drain(..).next() else {
+            continue;
+        };
+        mark.local = "endParaRPr".to_owned();
+        match at {
+            Some(i) => p.children[i] = Node::Element(mark),
+            None => p.children.push(Node::Element(mark)),
+        }
+    }
 }
 
 /// Per-run style edits (`setShapeRunStyle`): a segment whose style differs from what the node

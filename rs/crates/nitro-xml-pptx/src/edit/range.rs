@@ -35,6 +35,15 @@ pub(super) fn is_styled_text(seg: &TextSegmentSnap) -> bool {
         && !seg.text.is_empty()
 }
 
+/// The segment an empty paragraph has: no text, only the format of the text to come.
+pub(crate) fn is_text_to_come(seg: &TextSegmentSnap) -> bool {
+    seg.text.is_empty()
+        && !is_separator(seg)
+        && !seg.is_list_marker
+        && !seg.is_line_break
+        && seg.field.is_none()
+}
+
 /// Code points the segment takes in the flat text. A list marker takes none: the caret never counts it (it is drawn,
 /// not typed), so the offsets a selection carries skip it.
 pub(super) fn width(seg: &TextSegmentSnap) -> usize {
@@ -368,8 +377,10 @@ pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
         pos = end;
         if !is_styled_text(seg) {
             // The text to come in an empty paragraph, when the paragraph says how it looks.
-            let empty = seg.text.is_empty() && !seg.is_list_marker && seg.field.is_none();
-            if empty && start == offset && seg.copy_run_style() != TextSegmentSnap::default() {
+            if is_text_to_come(seg)
+                && start == offset
+                && seg.copy_run_style() != TextSegmentSnap::default()
+            {
                 return seg.clone();
             }
             continue;

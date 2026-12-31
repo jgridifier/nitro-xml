@@ -6493,6 +6493,88 @@ mod tests {
     }
 
     #[test]
+    fn catches_bold_unpressed_after_typing_in_an_empty_box_made_bold() {
+        // Catches: Bold and Italic pressed for an empty box, then showing released once text is typed in it though the
+        // text is bold and italic, so the next press did nothing.
+        for end in [
+            r#"<a:endParaRPr lang="de-DE" sz="3200"/>"#,
+            r#"<a:endParaRPr lang="de-DE"/>"#,
+            "",
+        ] {
+            let (mut state, original) = empty_title_state(end);
+            let title = state.selected_ids[0].clone();
+            let pressed = |state: &PptxState| {
+                let edit = state.edit.as_ref().expect("edit");
+                let on = nitro_xml_pptx::editor::pressed_commands(&edit.session, 0, Some(&title));
+                ["home.bold", "home.italic"].map(|id| on.contains(&id))
+            };
+            assert_eq!(pressed(&state), [false, false], "{end}");
+            state.dispatch_chrome("home.bold").expect("bold");
+            state.dispatch_chrome("home.italic").expect("italic");
+            assert_eq!(pressed(&state), [true, true], "{end}: empty");
+            type_str(&mut state, &["a", "b"]);
+            assert_eq!(pressed(&state), [true, true], "{end}: typed");
+            let run = |state: &mut PptxState| {
+                let xml = slide_text(&state.save_bytes(&original).expect("save"));
+                let to = xml.find("<a:t>ab</a:t>").expect("the text");
+                let from = xml[..to].rfind("<a:rPr").expect("its format");
+                xml[from..to].to_owned()
+            };
+            let xml = run(&mut state);
+            assert!(
+                xml.contains(r#"b="1""#) && xml.contains(r#"i="1""#),
+                "{end}: {xml}"
+            );
+            state.dispatch_chrome("home.bold").expect("off");
+            assert_eq!(pressed(&state), [false, true], "{end}: bold off");
+            let xml = run(&mut state);
+            assert!(!xml.contains(r#"b="1""#), "{end}: {xml}");
+        }
+    }
+
+    #[test]
+    fn catches_a_format_picked_for_an_empty_box_lost_or_stuck() {
+        // Catches: a size or Bold picked for an empty box that already holds one read back as the old one (Bold could not
+        // be turned off again), and either lost when the deck was saved before anything was typed.
+        let end = r#"<a:endParaRPr lang="de-DE" sz="3200"/>"#;
+        let (mut state, original) = empty_title_state(end);
+        let title = state.selected_ids[0].clone();
+        let bold = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            nitro_xml_pptx::editor::pressed_commands(&edit.session, 0, Some(&title))
+                .contains(&"home.bold")
+        };
+        let mark = |state: &mut PptxState| {
+            let xml = slide_text(&state.save_bytes(&original).expect("save"));
+            let from = xml.find("<a:endParaRPr").expect("the end mark");
+            let to = from + xml[from..].find('>').expect("its end");
+            xml[from..to].to_owned()
+        };
+        assert_eq!(mark(&mut state), end.trim_end_matches('>'), "untouched");
+        for on in [true, false, true] {
+            state.dispatch_chrome("home.bold").expect("bold");
+            assert_eq!(bold(&state), on);
+        }
+        state.dispatch_chrome("home.font-size=44").expect("size");
+        let el = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            edit.session.host.slide(0).expect("slide").elements[0].clone()
+        };
+        let px = nitro_xml_pptx::edit::range::style_at(&el(&state), 0).font_size;
+        assert!((px.expect("size") - 44.0 * 96.0 / 72.0).abs() < 0.01);
+        let saved = mark(&mut state);
+        for attr in [r#"lang="de-DE""#, r#"sz="4400""#, r#"b="1""#] {
+            assert!(saved.contains(attr), "{attr}: {saved}");
+        }
+        type_str(&mut state, &["a", "Backspace"]);
+        assert!(bold(&state), "emptied");
+        let saved = mark(&mut state);
+        for attr in [r#"sz="4400""#, r#"b="1""#] {
+            assert!(saved.contains(attr), "emptied, {attr}: {saved}");
+        }
+    }
+
+    #[test]
     fn catches_rotated_text_box_unrotated_and_autofit_height_changing_after_a_geometry_edit() {
         // Catches: a rotated text box painted without `rotate(..)` (the text kept its
         // unrotated pose after the rotate handle was released, and on reopen), and a

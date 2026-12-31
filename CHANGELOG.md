@@ -3,9 +3,55 @@
 
 ## Unreleased
 
-- PowerPoint: a Format Shape pane (Shape Format or Picture Format > Format Pane, and Format Shape on the right-click menu) sets the exact size and position of the selected shapes, from the slide's corner or its center, with rotation, fill, line, shadow, text box, picture and alt text settings. Lengths take in, cm, mm or pt, the arrow keys step a value, and each change is one undo step for all the selected shapes.
-- PowerPoint: AutoCorrect as you type: the first letter of a sentence, TWo INitial capitals, days, curly quotes, fractions, dashes, (c) and common slips, and `* ` or `1. ` starts a list. Ctrl+Z right after a correction takes it back and keeps what you typed. Review > AutoCorrect Options turns each one off, and `autocorrect="off"` on the element all of them.
-- PowerPoint: a list started in a text box has PowerPoint's space between the bullet and the text, one level in too; the bullet touched the text.
+## 0.7.0 — 2026-12-30
+
+Everything merged since `v0.6.0` (13 commits). No breaking API changes. Packages versioned 0.7.0
+together: `nitro-xml`, `@nitro-xml/react`, `@nitro-xml/node`, `@nitro-xml/vue`,
+`@nitro-xml/angular`, `@nitro-xml/svelte`, and `nitro-xml` on PyPI (not yet published there).
+`@nitro-xml/server` stays in the publish manifest with no package in the tree yet.
+
+- **Office-like editing** (#1481): letters run entries in ribbon and right-click menus, and Esc
+  returns to the document. Excel shows the moving border on copied cells and pastes them with
+  Enter, moves a whole screen with Page Up/Down, edits a cell in the cell's own look and zoom,
+  and takes Undo and Redo to the cells they change; formulas Excel would refuse are sent back
+  with the reason, and titles spill past frozen columns (#1475, #1476). PowerPoint gets Tab in
+  new bullets, Ctrl+Enter to the next placeholder, Up/Down between table cells, the caret in
+  inserted rows and columns (#1479), and new shapes in Office's shape style. "Shrink text on
+  overflow" fits PowerPoint text to its box (#1478), and Calibri text breaks where Office breaks
+  it on a device without Calibri (#1480). Charts from files draw bubble charts, keep room for
+  the legend and stop labels colliding. `mode="full"` shows the whole Office frame (title bar,
+  File, tabbed ribbon, panes, status bar) inside the element's own box, in the plain elements
+  and the React, Vue, Angular and Svelte wrappers (#603).
+- **Word ribbon** (#1492, #1493, #1494): Home acts on the selected text and keeps it selected,
+  with theme color palettes, Format Painter, Clear All Formatting, Change Case, underline, bullet
+  and number styles, line spacing and borders, and Layout menus for margins, orientation, paper
+  size and columns. Insert adds pictures, tables, links, headers, footers, page numbers, blank
+  pages, comments and dates; Design adds themes, theme colors and fonts, watermarks, page color
+  and page borders; References adds a table of contents, footnotes, endnotes and captions. New
+  Table Design, Table Layout and Picture Format tabs, and copy and paste that keep fonts, colors,
+  links, styles and lists, including from web pages and Excel. Paragraph spacing, theme colors
+  and new tables match Word, and a window between 720 and 900 px wide folds the ribbon one group
+  at a time.
+- **Excel** (#1485, #1487, #1490, #1491): keys pressed right after a Name Box go-to, a pick from
+  its list or the Go To dialog reach the new cell (#1482); an arrow key enters what was typed and
+  goes to the next cell; a duplicated sheet has tables, charts, pictures and names of its own,
+  and a chart on a duplicated sheet redraws when its cells change (#1466). Also from the v0.6.0
+  window, missed in the 0.6.0 notes: the grid font is measured again when a web face loads after
+  the workbook opens (#1317, #1304).
+- **PowerPoint** (#1483, #1484, #1489): equations on slides show in the browser, including
+  equations made in PowerPoint (#1477); 4:3 thumbnails show the whole slide; space before a
+  paragraph sits above it, so bullets are evenly spaced; spelling underlines move with their
+  words; every preset shape has the outline PowerPoint gives it, freeform drawings show their
+  own outline, and flipped shapes are drawn flipped.
+- **Bug sweeps** (#1486, #1488): Word typing, Find and Replace, headings, tracked changes and
+  content controls in tables; PowerPoint table cells, Format Painter, connectors and SmartArt
+  lines; Excel conditional formatting, validation, sheet renames and saves, including a cell
+  still being typed (#572); charts in Word, Excel and PowerPoint, including logarithmic and date
+  axes; damaged files that failed to open now open (#882). Fixes found by hand on the demo:
+  overlapping words (#1045), Format Painter on cells, Enter scrolling, and the Shapes gallery.
+
+### Details
+
 - Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.
 - Word: Insert > Table uses Word's Table Grid style, so rows are one line tall.
 - Word: the space before a heading or any paragraph is drawn above it, not under it; between two paragraphs stands the larger of the two spaces, as in Word; and list items whose style says "don't add space" stay close together.
@@ -37,9 +83,9 @@
 - Word: Layout has menus for margins, orientation, paper size and columns that show what the page has now. They change the caret's section only.
 - Word: borders added from the ribbon are half a point wide, as in Word; they were 1.5 points.
 - Word: a number list started away from another list starts at 1.
-- Word: Find and Replace. Ctrl+H or Home > Replace opens it; it covers the text and the tables, keeps the look of the words it replaces, is one undo step, and marks the change when Track Changes is on. 1,600 replacements in a 300-page contract take a fraction of a second (#1457).
-- Word: Enter, joining paragraphs, undo, typing beside a picture, and typing in a paragraph you just commented no longer redraw the whole document. Enter in a 300-page contract went from about 450 ms to 20 ms (#1456).
-- Word: paragraphs with bookmarks, links or footnote marks type as fast as any other, also in very large files (#1456, #1459).
+- Word: Find and Replace. Ctrl+H or Home > Replace opens it; it covers the text and the tables, keeps the look of the words it replaces, is one undo step, and marks the change when Track Changes is on. (#1457).
+- Word: Enter, joining paragraphs, undo, typing beside a picture, and typing in a paragraph you just commented no longer redraw the whole document. (#1456).
+- Word: paragraphs with bookmarks, links or footnote marks take typing like any other paragraph, also in very large files (#1456, #1459).
 - Word: text typed or kept beside a tracked change is saved with its own formatting instead of the formatting at the start of the paragraph (#1461).
 - Word: text in form fields and other content controls inside tables shows, can be edited and is saved (#1390).
 - Word: Esc in a search box gives the keyboard back to the document, and Ctrl+S saves from the search boxes and the Replace dialog (#1046).

@@ -1280,7 +1280,11 @@ export function attach(el) {
     if (!d || d._nxpc) return;
     d._nxpc = 1;
     // AutoCorrect as you type: the engine corrects once it is told what to.
-    import("./pptx-autocorrect.js").then((m) => m.applyAutocorrect(el, origAction)).catch((e) => el._emitError(e));
+    // The first typed key waits for that (half a second at most), or the first word would go uncorrected.
+    let ready = Promise.race([
+      import("./pptx-autocorrect.js").then((m) => m.applyAutocorrect(el, origAction)).catch((e) => el._emitError(e)),
+      new Promise((r) => setTimeout(r, 500)),
+    ]);
     const orig = d.editorKey.bind(d);
     const inner = async (ev, mac) => {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&
@@ -1290,6 +1294,10 @@ export function attach(el) {
       if (cells.active && !/^(Shift|Control|Alt|Meta|CapsLock)$/.test(ev.key)) void cells.clear();
       // A multi-character key is a run of plain characters the key queue folded together (pptx-keys.js).
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key.length === 1 || ev.run === true);
+      if (isTyping && ready) {
+        await ready;
+        ready = null;
+      }
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";
       // Delete / Backspace on a selected shape (not text editing) remove the shape, as the ribbon Delete does.

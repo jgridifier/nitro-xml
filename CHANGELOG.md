@@ -22,6 +22,8 @@
 - Word: the cursor stands where the letters go in a paragraph with tabs or line breaks, and a click there types where you clicked; each tab or break before it put it one letter off. A selection covers the tabs in it, and its text has them.
 - Word: Shift+Enter starts a new line in the same paragraph; it started a new paragraph.
 - Word: with the formatting marks showing, the first letter typed in a new header keeps the cursor in the header; it went to the text and Tab did nothing.
+- Word: the formatting marks show the arrow of a tab; it was cut off to nothing.
+- Word: a click made while the page finishes loading keeps the cursor where it was made; it could jump to the title.
 - Spelling: the built-in dictionary takes 520 KB in place of 1,158 KB in the package, and half the download. A word list of your own (`spellDictionaryUrl`) stays one word per line.
 
 ## 0.7.0 — 2026-12-30

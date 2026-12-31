@@ -68,7 +68,7 @@ const PRINT_CSS: &str = r#"
 }
 [data-mk="sp"]::after { background: radial-gradient(circle, currentColor 0.07em, transparent 0.09em) 0 0 / var(--mark) 100%; }
 [data-mk="nbsp"]::after { background: radial-gradient(circle, transparent 0.08em, currentColor 0.1em 0.13em, transparent 0.15em) 0 -0.2em / var(--mark) 100%; }
-[data-mk="tab"]::after { content: "\2192"; text-align: center; overflow: hidden; font-family: Calibri, Arial, sans-serif; }
+[data-mk="tab"]::after { content: "\2192"; bottom: auto; text-align: center; overflow: hidden; font-family: Calibri, Arial, sans-serif; }
 [data-mk="hidden"] { text-decoration: underline dotted; }
 .dve-print-line i.dve-mark-break {
 	display: flex;

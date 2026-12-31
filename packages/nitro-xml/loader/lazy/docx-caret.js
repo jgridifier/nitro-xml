@@ -1279,15 +1279,17 @@ export function attach(el) {
         if (fr && fr.k) { rehold(); drawHighlights(); return fr; }
       }
     }
+    const seq = syncSeq;
     const r = await origAction(op, arg);
-    if (op === "cmd" && editable()) {
+    // The answer of a command is where the caret was then: a click or a key since (while the page loads, say) is newer.
+    if (op === "cmd" && editable() && seq === syncSeq) {
       anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
       const c = await origAction("docx-caret", "");
       // Undo and Redo show what they changed, and an insert what went in, wherever the page was scrolled to.
       if (/^edit\.(undo|redo)|^insert\.(?!header|footer|page-number)/.test(arg)) reveal = true;
-      setFromK(c && c.k, false, c && c.runs);
-      story?.sync();
+      if (seq === syncSeq) setFromK(c && c.k, false, c && c.runs);
     }
+    if (op === "cmd" && editable()) story?.sync();
     return r;
   };
 

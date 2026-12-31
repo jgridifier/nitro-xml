@@ -2,12 +2,14 @@
 //! PivotTable parts (#624): what a `pivotTableDefinition` and its cache ask for, read into a [`PivotDef`] when it is
 //! something the engine works out, and the three parts written back from one.
 //!
-//! What the engine does not do (grouped or calculated fields, value filters, sources outside the workbook, ...) is a
+//! What the engine does not do (groups made by hand, calculated items, value filters, sources elsewhere, ...) is a
 //! reason in words: such a PivotTable is shown and saved as it was, and a change to it is refused with that reason.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml_opc::xml::{ns, Element};
+
+use nitro_xml_opc::small_sort::SmallSort;
 
 use crate::address::{format_range, parse_range};
 use crate::builtin_formats::builtin_format;
@@ -16,10 +18,11 @@ use crate::numfmt::{
     builtin_format_id, date_to_serial, is_date_format, serial_to_date, UtcDateTime,
 };
 use crate::pivot::{ItemKind, PivotLayout, PivotStyleInfo};
-use crate::pivot_dates::{DateGroup, DateUnit, GroupedField};
+use crate::pivot_calc::CalcField;
+use crate::pivot_dates::{DateGroup, DateUnit, GroupedBy, GroupedField, NumberGroup};
 use crate::pivot_engine::{
-    Agg, AxisLine, CacheField, ItemOrder, PivotCache, PivotGrid, PivotReport, PivotValue, ShowAs,
-    ValueField,
+    Agg, AxisLine, BaseItem, CacheField, ItemOrder, PivotCache, PivotGrid, PivotReport, PivotValue,
+    ShowAs, ShowBase, ValueField,
 };
 use crate::write::fragments::{direct_child_xml, root_namespaces};
 use crate::write::xml_out::{attr_str, escape_attr, num, XML_HEADER};
@@ -68,10 +71,12 @@ impl PivotSource {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PivotDef {
     pub source: PivotSource,
-    /// The names of the source's columns, which the report's indexes stand for.
+    /// The names of the source's columns, then of the fields that groups add, then of the calculated ones: what the
+    /// report's indexes stand for.
     pub fields: Vec<String>,
-    /// The date columns that are grouped.
+    /// The columns of dates or numbers that are grouped.
     pub groups: Vec<DateGroup>,
+    pub calcs: Vec<CalcField>,
     pub report: PivotReport,
     /// Words a file has in another language or a person changed: over the rows, over the columns, on the grand totals.
     pub row_words: Option<String>,
@@ -130,8 +135,18 @@ fn iso(serial: f64, date1904: bool) -> String {
     )
 }
 
+/// What a cache definition says about its fields, in the file's order.
+struct Read {
+    source: PivotSource,
+    names: Vec<String>,
+    groups: Vec<DateGroup>,
+    calcs: Vec<CalcField>,
+    /// Each field of the file, in the order this engine lists them ([`PivotDef::fields`]).
+    listed: Vec<usize>,
+}
+
 /// The fields and the source of a cache definition.
-fn read_source(cache: &Element) -> Result<(PivotSource, Vec<String>, Vec<DateGroup>), String> {
+fn read_source(cache: &Element) -> Result<Read, String> {
     let source = x_first(Some(cache), "cacheSource");
     let sheet_source = x_first(source, "worksheetSource")
         .filter(|_| att(source, "type") == Some("worksheet"))
@@ -152,69 +167,112 @@ fn read_source(cache: &Element) -> Result<(PivotSource, Vec<String>, Vec<DateGro
     let fields = x_first(Some(cache), "cacheFields")
         .map(|f| x_children(f, "cacheField"))
         .unwrap_or_default();
-    if fields.iter().any(|f| att(Some(f), "formula").is_some())
-        || x_first(Some(cache), "calculatedItems").is_some()
-    {
-        return Err("it has a calculated field or item".to_owned());
+    if x_first(Some(cache), "calculatedItems").is_some() {
+        return Err("it has a calculated item".to_owned());
     }
     let names: Vec<String> = fields
         .iter()
         .map(|f| crate::xml_util::decode_escapes(att(Some(f), "name").unwrap_or_default()))
         .collect();
-    let groups = read_groups(&fields, &names)?;
-    Ok((source, names, groups))
+    let (groups, larger) = read_groups(&fields, &names)?;
+    let formula = |f: usize| att(Some(fields[f]), "formula").map(crate::xml_util::decode_escapes);
+    let calcs: Vec<(usize, CalcField)> = (0..fields.len())
+        .filter_map(|f| {
+            let formula = formula(f)?.trim_start_matches('=').to_owned();
+            let name = names[f].clone();
+            Some((f, CalcField { name, formula }))
+        })
+        .collect();
+    // A file lists the fields in the order they were made, so one with a formula can stand before a group of years.
+    let made = |f: &usize| larger.contains(f) || calcs.iter().any(|c| c.0 == *f);
+    let mut listed: Vec<usize> = (0..fields.len()).filter(|f| !made(f)).collect();
+    listed.extend(&larger);
+    listed.extend(calcs.iter().map(|c| c.0));
+    Ok(Read {
+        source,
+        names,
+        groups,
+        calcs: calcs.into_iter().map(|c| c.1).collect(),
+        listed,
+    })
 }
 
-/// The unit a field's dates are grouped by.
-fn unit_of(field: &Element) -> Result<Option<DateUnit>, String> {
+/// How a field's dates or numbers are grouped.
+fn grouped_by(field: &Element) -> Result<Option<GroupedBy>, String> {
     let Some(group) = x_first(Some(field), "fieldGroup") else {
         return Ok(None);
     };
     let range = x_first(Some(group), "rangePr").ok_or("it has groups made by hand")?;
     let own = |name: &str| !bool_attr_or(Some(range), name, true);
+    let by = att(Some(range), "groupBy").unwrap_or("range");
+    if by == "range" {
+        let number = |name: &str| att(Some(range), name).and_then(|n| n.parse::<f64>().ok());
+        let end = |auto: &str, name: &str| own(auto).then(|| number(name)).flatten();
+        return Ok(Some(GroupedBy::Steps(NumberGroup {
+            start: end("autoStart", "startNum"),
+            end: end("autoEnd", "endNum"),
+            by: number("groupInterval").unwrap_or(1.0),
+        })));
+    }
     if own("autoStart")
         || own("autoEnd")
         || att(Some(range), "groupInterval").is_some_and(|n| n != "1")
     {
         return Err("its groups start, end or step at a set value".to_owned());
     }
-    match att(Some(range), "groupBy").unwrap_or("range") {
-        "range" => Err("it groups numbers".to_owned()),
-        by => DateUnit::parse(by)
-            .map(Some)
-            .ok_or_else(|| format!("it groups dates by {by}")),
-    }
+    DateUnit::parse(by)
+        .map(|unit| Some(GroupedBy::Unit(unit)))
+        .ok_or_else(|| format!("it groups dates by {by}"))
 }
 
-/// The groups of dates of a cache: in the column itself, and in the fields after the columns.
-fn read_groups(fields: &[&Element], names: &[String]) -> Result<Vec<DateGroup>, String> {
+/// The groups of a cache: in the column itself, and in the fields after the columns, whose places in the file come second,
+/// as this engine lists them: those of each column together, smallest unit first.
+fn read_groups(
+    fields: &[&Element],
+    names: &[String],
+) -> Result<(Vec<DateGroup>, Vec<usize>), String> {
     let odd = || "its groups can't be read".to_owned();
     let mut out: Vec<(usize, DateGroup)> = Vec::new();
+    let mut larger: Vec<(usize, DateUnit, usize)> = Vec::new();
     for (f, field) in fields.iter().enumerate() {
-        let Some(unit) = unit_of(field)? else {
-            if !bool_attr_or(Some(field), "databaseField", true) {
+        let of_data = bool_attr_or(Some(field), "databaseField", true);
+        let Some(by) = grouped_by(field)? else {
+            if !of_data && att(Some(field), "formula").is_none() {
                 return Err(odd());
             }
             continue;
         };
-        if bool_attr_or(Some(field), "databaseField", true) {
-            if !out.iter().all(|(_, g)| g.units.len() == 1) {
-                return Err(odd());
+        let name = names[f].clone();
+        match by {
+            GroupedBy::Unit(unit) if of_data => {
+                let units = vec![(unit, name.clone())];
+                let group = DateGroup {
+                    base: name,
+                    units,
+                    steps: None,
+                };
+                out.push((f, group));
             }
-            let units = vec![(unit, names[f].clone())];
-            let base = names[f].clone();
-            out.push((f, DateGroup { base, units }));
-        } else {
-            let base = index(att(x_first(Some(field), "fieldGroup"), "base"))?;
-            let group = out.iter_mut().find(|(b, _)| *b == base).ok_or_else(odd)?;
-            // They stand as this engine lists them: the columns of the source, then the groups of each, smallest first.
-            if group.1.units.last().is_none_or(|last| last.0 >= unit) {
-                return Err(odd());
+            GroupedBy::Steps(steps) if of_data => {
+                out.push((f, DateGroup::of_numbers(&name, steps)))
             }
-            group.1.units.push((unit, names[f].clone()));
+            GroupedBy::Unit(unit) => {
+                let base = index(att(x_first(Some(field), "fieldGroup"), "base"))?;
+                larger.push((base, unit, f));
+            }
+            GroupedBy::Steps(_) => return Err(odd()),
         }
     }
-    Ok(out.into_iter().map(|g| g.1).collect())
+    larger.small_sort_by_key(|l| (l.0, l.1));
+    for (base, unit, f) in &larger {
+        let group = out.iter_mut().find(|(b, _)| b == base).ok_or_else(odd)?;
+        if group.1.units.last().is_none_or(|last| last.0 >= *unit) {
+            return Err(odd());
+        }
+        group.1.units.push((*unit, names[*f].clone()));
+    }
+    let places = larger.into_iter().map(|l| l.2).collect();
+    Ok((out.into_iter().map(|g| g.1).collect(), places))
 }
 
 /// The field indexes of `rowFields` or `colFields`; `-2` (the values) only where `values_last` lets it stand: at the end.
@@ -234,6 +292,10 @@ fn axis_fields(root: &Element, list: &str, values_last: bool) -> Result<Vec<usiz
     Ok(out)
 }
 
+/// `dataField/@baseItem` for the item before or after the one a number stands at.
+const PREVIOUS_ITEM: usize = 1_048_828;
+const NEXT_ITEM: usize = 1_048_829;
+
 /// Read a definition and its cache. The error says, after "because", what keeps the engine from working it out.
 ///
 /// `custom` holds the workbook's own number formats by id ([`custom_formats`]); `sliced` names the fields its slicers
@@ -246,7 +308,13 @@ pub fn read_def(
     custom: &BTreeMap<u32, String>,
     sliced: &[String],
 ) -> Result<PivotDef, String> {
-    let (source, names, groups) = read_source(cache)?;
+    let Read {
+        source,
+        names,
+        groups,
+        calcs,
+        listed: canonical,
+    } = read_source(cache)?;
     let fields: Vec<&Element> = x_first(Some(root), "pivotFields")
         .map(|f| x_children(f, "pivotField"))
         .unwrap_or_default();
@@ -272,6 +340,23 @@ pub fn read_def(
     let cache_fields = x_first(Some(cache), "cacheFields")
         .map(|f| x_children(f, "cacheField"))
         .unwrap_or_default();
+
+    // The values a field of the file lists: its groups, or what is in its column.
+    let shared_of = |f: usize| -> Vec<&Element> {
+        let own = cache_fields.get(f).copied();
+        x_first(x_first(own, "fieldGroup"), "groupItems")
+            .or_else(|| x_first(own, "sharedItems"))
+            .map(|s| elements(s).collect())
+            .unwrap_or_default()
+    };
+    let nth_item = |f: usize, at: usize| -> Result<PivotValue, String> {
+        let list = x_first(fields.get(f).copied(), "items").map(|l| x_children(l, "item"));
+        let item = list.as_ref().and_then(|l| l.get(at)).copied();
+        let place = index(att(item, "x"))?;
+        let shared = shared_of(f);
+        let value = item.and_then(|_| item_value(shared.get(place)?, date1904));
+        value.ok_or_else(|| "a number is compared with an item it doesn't have".to_owned())
+    };
 
     let mut single: Vec<(usize, usize)> = Vec::new();
     if let Some(pages) = x_first(Some(root), "pageFields") {
@@ -336,10 +421,7 @@ pub fn read_def(
             subtotals = Some(shows);
         }
         let own = cache_fields.get(f).copied();
-        let shared: Vec<&Element> = x_first(x_first(own, "fieldGroup"), "groupItems")
-            .or_else(|| x_first(own, "sharedItems"))
-            .map(|s| elements(s).collect())
-            .unwrap_or_default();
+        let shared = shared_of(f);
         let grouped = x_first(own, "fieldGroup").is_some();
         let mut places = Vec::new();
         let list = x_first(Some(e), "items")
@@ -408,17 +490,29 @@ pub fn read_def(
         for d in x_children(data, "dataField") {
             let show = ShowAs::parse(att(Some(d), "showDataAs").unwrap_or("normal"))
                 .filter(|_| x_first(Some(d), "extLst").is_none())
-                .ok_or("it shows values as a running total, a rank or a difference")?;
+                .ok_or("it shows values as a rank, an index or a share of a parent's total")?;
             let field = index(att(Some(d), "fld"))?;
             let agg = Agg::parse(att(Some(d), "subtotal").unwrap_or("sum"))
                 .ok_or("its parts can't be read")?;
-            if field >= names.len() {
+            let base = show.has_base().then(|| {
+                let field = index(att(Some(d), "baseField"))?;
+                let at = index(att(Some(d), "baseItem"))?;
+                let item = match at {
+                    _ if !show.has_item() || at == PREVIOUS_ITEM => BaseItem::Previous,
+                    NEXT_ITEM => BaseItem::Next,
+                    _ => BaseItem::Item(nth_item(field, at)?),
+                };
+                Ok::<_, String>(ShowBase { field, item })
+            });
+            let base = base.transpose()?;
+            if field >= names.len() || base.as_ref().is_some_and(|b| b.field >= names.len()) {
                 return Err("its parts can't be read".to_owned());
             }
             report.values.push(ValueField {
                 field,
                 agg,
                 show,
+                base,
                 name: att(Some(d), "name").map_or_else(
                     || format!("{} of {}", agg.word(), names[field]),
                     crate::xml_util::decode_escapes,
@@ -441,10 +535,16 @@ pub fn read_def(
         .filter(|(name, _)| matches!(name.as_str(), "chartFormats" | "extLst"))
         .collect();
     let words = |name: &str| att(Some(root), name).map(crate::xml_util::decode_escapes);
+    let first_calc = canonical.len() - calcs.len();
+    let report = report.moved(&|f| canonical.iter().position(|c| *c == f));
+    if (first_calc..canonical.len()).any(|f| report.lists(f)) {
+        return Err("its parts can't be read".to_owned());
+    }
     Ok(PivotDef {
         source,
-        fields: names,
+        fields: canonical.iter().map(|f| names[*f].clone()).collect(),
         groups,
+        calcs,
         report,
         row_words: words("rowHeaderCaption"),
         col_words: words("colHeaderCaption"),
@@ -480,9 +580,9 @@ pub fn listed_items(
             .collect()
     };
     let items = values(list);
-    // The groups the dates of the column fall in.
+    // The groups the dates or numbers of the column fall in.
     let at = || {
-        let unit = unit_of(field).ok()??;
+        let by = grouped_by(field).ok()??;
         let own = bool_attr_or(Some(field), "databaseField", true);
         let base = index(att(x_first(Some(field), "fieldGroup"), "base")).ok();
         let base = if own {
@@ -500,7 +600,11 @@ pub fn listed_items(
             fields: vec![days],
             ..PivotCache::default()
         };
-        let mut all = days.grouped(&[DateGroup::new("", vec![unit])], date1904);
+        let group = match by {
+            GroupedBy::Unit(unit) => DateGroup::new("", vec![unit]),
+            GroupedBy::Steps(steps) => DateGroup::of_numbers("", steps),
+        };
+        let mut all = days.grouped(&[group], date1904);
         let groups = all.fields.swap_remove(0);
         (groups.items.len() == items.len()).then_some(groups.at)
     };
@@ -609,6 +713,13 @@ fn pivot_field(
 ) -> String {
     let report = &def.report;
     let field = &cache.fields[f];
+    if cache.is_calc(f) {
+        let used = report.values.iter().any(|v| v.field == f);
+        return format!(
+            "<pivotField{} dragToRow=\"0\" dragToCol=\"0\" dragToPage=\"0\" showAll=\"0\" defaultSubtotal=\"0\"/>",
+            if used { " dataField=\"1\"" } else { "" }
+        );
+    }
     let axis = if report.rows.contains(&f) {
         Some("axisRow")
     } else if report.cols.contains(&f) {
@@ -775,8 +886,21 @@ pub fn definition_xml(
             let agg = (v.agg != Agg::Sum).then(|| v.agg.name());
             let fmt = format_id(&v.num_fmt, ids)
                 .map_or_else(String::new, |id| format!(" numFmtId=\"{id}\""));
+            let base = v.base.as_ref().filter(|_| v.show.has_base());
+            let base_field = base.map_or(0, |b| b.field);
+            let base_item = base
+                .filter(|_| v.show.has_item())
+                .map_or(0, |b| match &b.item {
+                    BaseItem::Previous => PREVIOUS_ITEM,
+                    BaseItem::Next => NEXT_ITEM,
+                    BaseItem::Item(item) => {
+                        let items = grid.items.get(&b.field).map_or(&[][..], Vec::as_slice);
+                        let same = |x: &u32| cache.fields[b.field].items[*x as usize].same(item);
+                        items.iter().position(same).unwrap_or(0)
+                    }
+                });
             out.push_str(&format!(
-                "<dataField{} fld=\"{}\"{}{} baseField=\"0\" baseItem=\"0\"{fmt}/>",
+                "<dataField{} fld=\"{}\"{}{} baseField=\"{base_field}\" baseItem=\"{base_item}\"{fmt}/>",
                 attr_str("name", Some(&v.name)),
                 v.field,
                 attr_str("subtotal", agg),
@@ -903,17 +1027,30 @@ fn lists(cache: &PivotCache, axes: &BTreeSet<usize>, f: usize) -> bool {
     cache.raw.contains_key(&f) || shared(&cache.fields[f], axes.contains(&f))
 }
 
-/// `fieldGroup`: the groups of a field of dates. `par` is the field of the largest unit, on the column itself.
+/// `fieldGroup`: the groups of a field. `par` is the field of the largest unit, on the column itself.
 fn group_xml(cache: &PivotCache, g: &GroupedField, par: Option<usize>, date1904: bool) -> String {
     let par = par.map_or_else(String::new, |p| format!(" par=\"{p}\""));
     let items = &cache.fields[g.field].items;
     let list: String = items.iter().map(|v| value_xml(v, date1904)).collect();
+    let range = match g.by {
+        GroupedBy::Unit(unit) => format!(
+            "groupBy=\"{}\" startDate=\"{}\" endDate=\"{}\"",
+            unit.name(),
+            iso(g.from, date1904),
+            iso(g.to, date1904)
+        ),
+        GroupedBy::Steps(steps) => format!(
+            "{}{}startNum=\"{}\" endNum=\"{}\" groupInterval=\"{}\"",
+            steps.start.map_or("", |_| "autoStart=\"0\" "),
+            steps.end.map_or("", |_| "autoEnd=\"0\" "),
+            num(g.from),
+            num(g.to),
+            num(steps.by)
+        ),
+    };
     format!(
-        "<fieldGroup{par} base=\"{}\"><rangePr groupBy=\"{}\" startDate=\"{}\" endDate=\"{}\"/><groupItems count=\"{}\">{list}</groupItems></fieldGroup>",
+        "<fieldGroup{par} base=\"{}\"><rangePr {range}/><groupItems count=\"{}\">{list}</groupItems></fieldGroup>",
         g.base,
-        g.unit.name(),
-        iso(g.from, date1904),
-        iso(g.to, date1904),
         items.len(),
     )
 }
@@ -944,6 +1081,14 @@ pub fn cache_xml(
         cache.fields.len(),
     );
     for (f, field) in cache.fields.iter().enumerate() {
+        if cache.is_calc(f) {
+            out.push_str(&format!(
+                "<cacheField name=\"{}\" numFmtId=\"0\" formula=\"{}\" databaseField=\"0\"/>",
+                escape_attr(&field.name),
+                escape_attr(&cache.calcs[f - cache.first_calc()].formula),
+            ));
+            continue;
+        }
         let group = cache.groups.iter().find(|g| g.field == f);
         if let Some(g) = group.filter(|g| g.field != g.base) {
             out.push_str(&format!(

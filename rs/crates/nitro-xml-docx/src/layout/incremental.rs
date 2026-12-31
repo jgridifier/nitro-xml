@@ -5,6 +5,7 @@
 //! from the first page that contains a dirty block. Must match eager
 //! [`super::layout::layout_document`] for the same input and measurer.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::body::DocumentModel;
@@ -166,7 +167,7 @@ fn enumerate_blocks_on_page(page: &LayoutPageBox, page_index: usize) -> Vec<Bloc
             });
         }
     }
-    out.sort_by(|a, b| {
+    out.small_sort_by(|a, b| {
         a.column_index
             .cmp(&b.column_index)
             .then(a.y_px.total_cmp(&b.y_px))
@@ -377,6 +378,7 @@ mod tests {
             margin_right_px: 72.0,
             margin_bottom_px: 72.0,
             margin_left_px: 72.0,
+            chrome: None,
         }
     }
 
@@ -401,6 +403,9 @@ mod tests {
             endnote_num_fmt: None,
             even_and_odd_headers: host.even_and_odd_headers,
             auto_hyphenation: false,
+            paragraph_spacing: Default::default(),
+            show_hidden: false,
+            page_background: None,
             comments: None,
             track_changes: None,
             track_formatting: None,

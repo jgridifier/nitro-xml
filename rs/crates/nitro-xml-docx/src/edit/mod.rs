@@ -4,22 +4,30 @@
 //! Package XML writers land with the save path; this module owns model mutations
 //! for edit/undo parity against the TS oracle.
 
+pub mod clip;
 pub mod comment_ops;
 pub mod comments;
+pub mod delete_range;
 pub mod drawing;
+pub mod drop_cap;
 pub mod equation;
 pub mod find;
 pub mod format;
 pub mod header_footer;
+pub mod home;
 pub mod host;
+pub mod insert;
+pub mod multilevel;
 pub mod numbering;
 pub mod paste;
 pub mod range_format;
+pub mod references;
 pub mod restore_format;
 pub mod revisions;
 pub mod section;
 pub mod snapshot;
 pub mod table;
+pub mod table_format;
 pub mod table_ops;
 pub mod text;
 
@@ -32,9 +40,10 @@ pub use numbering::{
 pub use table::register_table_commands;
 pub use text::{join_paragraph, register_text_commands, set_paragraph_text, split_paragraph};
 
+pub use nitro_xml_opc::edit::EditError;
 use nitro_xml_opc::edit::{
-    parse_edit_script, replay_script, CommandRegistry, EditError, EditHistory, EditScript,
-    EditSession, ReplayReport,
+    parse_edit_script, replay_script, CommandRegistry, EditHistory, EditScript, EditSession,
+    ReplayReport,
 };
 use serde_json::Value;
 

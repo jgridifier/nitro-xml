@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/layout/flow-paragraph.ts; changes listed in PROVENANCE.md.
 
-use super::input::LayoutParagraph;
+use super::input::{LayoutParagraph, SpacingRule};
 use super::keep_rules::{adjust_for_widow_orphan, widow_control_enabled};
-use super::measure::TextMeasurer;
 use super::page_cursor::PageCursor;
-use super::paragraph_layout::{layout_paragraph, ParagraphLayoutResult};
+use super::paragraph_layout::ParagraphLayoutResult;
 use super::result::{LayoutBlockBox, LayoutParagraphBox};
 use super::util::expect_defined;
 
@@ -15,10 +14,13 @@ pub fn place_paragraph(
     mut layout: ParagraphLayoutResult,
     spacing_before_px: f64,
     required_together_px: f64,
-    measurer: &dyn TextMeasurer,
+    wraps: bool,
+    relayout: &dyn Fn(&PageCursor, usize) -> ParagraphLayoutResult,
     note: &mut dyn FnMut(&str),
 ) {
     let mut width = cursor.column_width_px();
+    // With pictures beside the text a line is as long as its place on the page leaves it: elsewhere it is broken again.
+    let mut place = cursor.place_key();
     if paragraph.page_break_before.unwrap_or(false) && cursor.has_page_content() {
         cursor.new_page();
     }
@@ -33,39 +35,45 @@ pub fn place_paragraph(
     let mut line_cursor = 0usize;
     let mut next_token = 0usize;
     let mut first_segment = true;
+    // The space before, and how much of it lies above the paragraph (none of it in the reference).
+    let word = paragraph.spacing_rule != SpacingRule::Reference;
+    let before = |cursor: &PageCursor, layout: &ParagraphLayoutResult| {
+        if word && cursor.at_column_top() {
+            layout.spacing_before_px
+        } else {
+            spacing_before_px
+        }
+    };
+    let lead = |before_px: f64| if word { before_px } else { 0.0 };
     if layout.lines.is_empty() {
+        let before_px = before(cursor, &layout);
         cursor.place(
             LayoutBlockBox::Paragraph(LayoutParagraphBox {
                 kind: "paragraph".into(),
                 block_id: paragraph.id.clone(),
-                y_px: 0.0,
+                y_px: lead(before_px),
                 height_px: 0.0,
                 lines: Vec::new(),
                 frame: None,
+                cap: None,
             }),
-            spacing_before_px + layout.spacing_after_px,
+            before_px + layout.spacing_after_px,
         );
         return;
     }
     while line_cursor < layout.lines.len() {
-        if cursor.column_width_px() != width {
-            layout = layout_paragraph(
-                paragraph,
-                cursor.column_width_px(),
-                measurer,
-                note,
-                None,
-                next_token,
-            );
+        if cursor.column_width_px() != width || (wraps && cursor.place_key() != place) {
+            layout = relayout(cursor, next_token);
             line_cursor = 0;
             width = cursor.column_width_px();
+            place = cursor.place_key();
         }
-        let budget = cursor.remaining_height_px()
-            - if first_segment {
-                spacing_before_px
-            } else {
-                0.0
-            };
+        let before_px = if first_segment {
+            before(cursor, &layout)
+        } else {
+            0.0
+        };
+        let budget = cursor.remaining_height_px() - before_px;
         let mut cumulative = 0.0;
         let mut end = line_cursor;
         let mut forced: Option<&str> = None;
@@ -132,11 +140,8 @@ pub fn place_paragraph(
             } else {
                 0.0
             };
-        let advance = (if first_segment {
-            spacing_before_px
-        } else {
-            0.0
-        }) + segment_height
+        let advance = before_px
+            + segment_height
             + if is_final {
                 layout.spacing_after_px
             } else {
@@ -146,10 +151,11 @@ pub fn place_paragraph(
             LayoutBlockBox::Paragraph(LayoutParagraphBox {
                 kind: "paragraph".into(),
                 block_id: paragraph.id.clone(),
-                y_px: 0.0,
+                y_px: lead(before_px),
                 height_px: segment_height,
                 lines: segment_lines,
                 frame: layout.frame.clone(),
+                cap: None,
             }),
             advance,
         );

@@ -1491,3 +1491,24 @@ fn array_to_text(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
         .join(";");
     Ok(Value::Scalar(Scalar::Text(format!("{{{body}}}"))))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_a_unicode_class_a_user_pattern_needs_left_out_of_the_build() {
+        // Catches: trimming the `regex` features (Cargo.toml) until REGEXTEST answers #VALUE! for a class Excel knows.
+        for (pattern, text) in [
+            (r"^\p{L}+$", "Åre"),
+            (r"^\p{Lu}\p{Ll}+$", "Écu"),
+            (r"\p{Greek}", "αβ"),
+            (r"^\p{Alphabetic}+$", "日本"),
+            (r"^\w+\s\d$", "naïve 7"),
+            (r"(?i)^ÅRE$", "åre"),
+        ] {
+            let regex = compile_regex(pattern, 0.0).unwrap_or_else(|_| panic!("{pattern}"));
+            assert!(regex.is_match(text), "{pattern} on {text}");
+        }
+    }
+}

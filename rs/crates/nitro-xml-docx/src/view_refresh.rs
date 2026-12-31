@@ -34,6 +34,7 @@ const PLAIN_NAMES: &[&str] = &[
     "pPr",
     "pStyle",
     "keepNext",
+    "framePr",
     "keepLines",
     "pageBreakBefore",
     "widowControl",
@@ -374,6 +375,35 @@ pub fn picture_runs(block: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Whether the view's picture runs `shown` are the ones the model has. A picture put in this session is known by the
+/// part its bytes are saved in and the size it was given.
+pub fn same_pictures(shown: &[&Value], model: &[&Value]) -> bool {
+    let same = |a: &Value, b: &Value| {
+        let (Some(was), Some(now)) = (a.get("image"), b.get("image")) else {
+            return false;
+        };
+        if now.get("inserted").is_none() {
+            return a == b;
+        }
+        let px = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64).map(f64::round);
+        let look = |run: &Value| {
+            let mut run = run.clone();
+            if let Some(run) = run.as_object_mut() {
+                run.remove("image");
+            }
+            run
+        };
+        ["partName", "altText", "anchored", "placement", "look"]
+            .iter()
+            .all(|k| was.get(*k) == now.get(*k))
+            && ["widthPx", "heightPx"]
+                .iter()
+                .all(|k| px(was, k) == px(now, k))
+            && look(a) == look(b)
+    };
+    shown.len() == model.len() && shown.iter().zip(model).all(|(a, b)| same(a, b))
+}
+
 /// The text a picture run is swapped for while its paragraph is parsed on its own (a private-use
 /// character: a document that really holds a run of just this one declines).
 const PICTURE_STAND_IN: &str = "\u{F0E1}";
@@ -583,14 +613,15 @@ impl SourceBlocks {
 
     /// The paragraph block `view_id` as the view would show it after saving `host_block` (a
     /// paragraph of `host`, from the file or made in this session). `None` when the paragraph is not
-    /// a plain one. Its pictures and link addresses come from `host_block`: the caller has checked that
-    /// the view shows the same ones.
+    /// a plain one. `pictures` are the picture runs the view shows for it and the link addresses come from `host_block`: the
+    /// caller has checked that they are the same ones ([`same_pictures`]).
     pub fn view_paragraph(
         &self,
         host: &DocxHost,
         host_block: &Value,
         view_id: &str,
         numbering_part_exists: bool,
+        pictures: &[&Value],
     ) -> Result<Option<Value>, String> {
         if host_block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
             return Ok(None);
@@ -612,7 +643,6 @@ impl SourceBlocks {
             }
             None => return Ok(None),
         };
-        let pictures = picture_runs(host_block);
         let (element, masked) = {
             let (e, n) = without_pictures(&element);
             (e.into_owned(), n)
@@ -663,7 +693,7 @@ impl SourceBlocks {
         let saved = roundtrip_body_block(&element)?;
         let mut view = parse_isolated_paragraph(&saved, view_id.to_owned());
         Ok(
-            (restore_pictures(&mut view, &pictures) && restore_links(&mut view, host_block))
+            (restore_pictures(&mut view, pictures) && restore_links(&mut view, host_block))
                 .then_some(view),
         )
     }

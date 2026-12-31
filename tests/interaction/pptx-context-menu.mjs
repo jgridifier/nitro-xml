@@ -117,7 +117,7 @@ export async function runPptxContextMenuChecks() {
 		m = await rightClick(title);
 		check(!!m && m.label === 'Shape', `right-click on a shape: menu ${JSON.stringify(m)}`);
 		check((await selCount(page)) === 1, `right-click on an unselected shape left ${await selCount(page)} selected`);
-		const want = ['Cut', 'Copy', 'Paste', 'Edit Text', 'Bring to Front', 'Send to Back', 'Duplicate', 'Delete'];
+		const want = ['Cut', 'Copy', 'Paste', 'Edit Text', 'Bring to Front', 'Send to Back', 'Duplicate', 'Delete', 'Format Shape'];
 		check(m && JSON.stringify(m.rows.map((x) => x.label)) === JSON.stringify(want), `shape menu rows: ${m && m.rows.map((x) => x.label)}`);
 		check(m && m.rows.every((x) => !x.disabled), `shape menu has a disabled row: ${m && JSON.stringify(m.rows.filter((x) => x.disabled))}`);
 		check(m && m.focusRow === 'Cut', `focus is not on the first row: ${m && m.focusRow}`);
@@ -136,6 +136,25 @@ export async function runPptxContextMenuChecks() {
 		check((await selCount(page)) === 2, `right-click on a selected shape changed the selection to ${await selCount(page)} shapes`);
 		await page.keyboard.press('Escape');
 		await until(page, async () => !(await menuState(page)));
+
+		// ---- the first right-click on a text box just drawn and typed into is on the box, not the slide ----
+		await page.locator('.ox [role=tab][data-t="Insert"]').click();
+		await page.locator('.ox .rbn [data-testid="ribbon-command-insert.text-box"]').click();
+		const box = { x: r.x + r.w * 0.55, y: r.y + r.h * 0.72 };
+		await page.mouse.move(box.x, box.y);
+		await page.mouse.down();
+		await page.mouse.move(box.x + 200, box.y + 80, { steps: 4 });
+		await page.mouse.up();
+		await page.waitForFunction(() => document.querySelector('nitro-pptx')._nxPptxEditing(), null, { timeout: 10_000 });
+		await page.keyboard.type('New box');
+		await until(page, async () => (await shapes(page)).includes('New box'));
+		await page.keyboard.press('Escape');
+		await until(page, () => page.evaluate(() => !document.querySelector('nitro-pptx')._nxPptxEditing()));
+		m = await rightClick({ x: box.x + 150, y: box.y + 50 });
+		check(!!m && m.label === 'Shape', `first right-click on a new text box: menu ${JSON.stringify(m)}`);
+		check((await selCount(page)) === 1, `first right-click on a new text box left ${await selCount(page)} selected`);
+		await pick(page, 'Delete');
+		check(await until(page, async () => (await shapes(page)).length === n0), 'the new text box was not deleted from its menu');
 
 		// ---- Cut, then Paste from the empty-area menu; Bring to Front; Delete ----
 		await page.mouse.click(empty.x, empty.y);

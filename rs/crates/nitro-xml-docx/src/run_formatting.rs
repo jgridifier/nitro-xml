@@ -45,16 +45,27 @@ pub struct RunFormattingContext {
 }
 
 pub fn resolve_run_formatting(run: &Value, context: RunFormattingContext) -> Value {
-    let run_catalog = context.run_catalog.as_ref();
+    resolve_run_formatting_in(
+        run,
+        context.paragraph_style_id.as_deref(),
+        context.paragraph_catalog.as_ref(),
+        context.run_catalog.as_ref(),
+    )
+}
+
+/// [`resolve_run_formatting`] over borrowed style catalogs (a selection resolves every run it touches).
+pub fn resolve_run_formatting_in(
+    run: &Value,
+    paragraph_style_id: Option<&str>,
+    paragraph_catalog: Option<&Value>,
+    run_catalog: Option<&Value>,
+) -> Value {
     let doc_defaults = run_catalog
         .and_then(|c| c.get("docDefaults"))
         .cloned()
         .unwrap_or(json!({}));
-    let paragraph_chain = paragraph_style_run_chain(
-        context.paragraph_style_id.as_deref(),
-        context.paragraph_catalog.as_ref(),
-        run_catalog,
-    );
+    let paragraph_chain =
+        paragraph_style_run_chain(paragraph_style_id, paragraph_catalog, run_catalog);
     let character_chain =
         character_style_chain(run.get("style").and_then(|v| v.as_str()), run_catalog);
     let levels: Vec<Value> = std::iter::once(doc_defaults.clone())
@@ -88,6 +99,36 @@ pub fn resolve_run_formatting(run: &Value, context: RunFormattingContext) -> Val
         }
     }
     Value::Object(result)
+}
+
+/// Give `run` what its table's style says and neither the run nor its styles do: a table style lies over the document
+/// defaults and under every other style.
+pub fn fill_from_table_style(
+    run: &mut Value,
+    look: &Map<String, Value>,
+    paragraph_style_id: Option<&str>,
+    paragraph_catalog: Option<&Value>,
+    run_catalog: Option<&Value>,
+) {
+    let paragraph = paragraph_style_run_chain(paragraph_style_id, paragraph_catalog, run_catalog);
+    let character = character_style_chain(run.get("style").and_then(|v| v.as_str()), run_catalog);
+    let said = |run: &Value, key: &str| {
+        run.get(key).is_some()
+            || paragraph
+                .iter()
+                .chain(&character)
+                .any(|l| l.get(key).is_some())
+    };
+    for (key, value) in look {
+        // A colour is one thing in two keys.
+        let taken = match key.as_str() {
+            "color" | "colorTheme" => said(run, "color") || said(run, "colorTheme"),
+            _ => said(run, key),
+        };
+        if !taken {
+            run[key] = value.clone();
+        }
+    }
 }
 
 fn chain_value(chain: &[Value], key: &str) -> bool {

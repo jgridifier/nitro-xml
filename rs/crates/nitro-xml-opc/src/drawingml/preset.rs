@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/geometry/preset-shape-evaluator.ts and
 // preset-text-rect-table.ts; changes listed in PROVENANCE.md.
 
+use crate::small_sort::SmallSort;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -153,7 +154,7 @@ pub struct TextRect {
 
 pub fn list_preset_names() -> Vec<String> {
     let mut names: Vec<String> = PRESET_TABLE.keys().cloned().collect();
-    names.sort();
+    names.small_sort();
     names
 }
 

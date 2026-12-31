@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/drawing.ts and diagram.ts (host side);
 // changes listed in PROVENANCE.md.
 
+use crate::picture_look::PictureLook;
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
@@ -293,6 +294,13 @@ fn parse_modern_drawing(node: &Element, context: &DrawingContext) -> Value {
                 if let Some(anchor_el) = anchor_only {
                     obj.insert("placement".into(), parse_placement(anchor_el));
                 }
+            }
+            let look = graphic_data
+                .and_then(|g| g.element_children().into_iter().find(|c| c.local == "pic"))
+                .map(PictureLook::read)
+                .filter(|look| !look.is_plain());
+            if let Some(look) = look {
+                obj.insert("look".into(), json!(look));
             }
             if let Some(svg_part) = svg.and_then(|s| s.get("partName").cloned()) {
                 obj.insert("svgPartName".into(), svg_part);

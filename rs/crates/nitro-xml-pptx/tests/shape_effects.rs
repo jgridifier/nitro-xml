@@ -319,3 +319,39 @@ fn catches_picture_fill_without_its_image_part_or_left_behind_by_a_colour() {
         .expect_err("not an image");
     assert!(!err.to_string().is_empty());
 }
+
+#[test]
+fn catches_typed_shadow_numbers_or_line_transparency_not_saved_as_powerpoint_writes_them() {
+    // Catches: the Format Shape pane's shadow saved with a number in EMU or degrees left unconverted, its theme colour
+    // written as a hex colour, or a line's transparency lost because only the shape's style draws the line.
+    let mut ed = two_shapes();
+    run(
+        &mut ed,
+        "format.shadow",
+        json!({ "blur": 10, "distance": 5, "angle": 135, "size": 102, "transparency": 30, "scheme": "accent2", "lumMod": 75000 }),
+    );
+    run(
+        &mut ed,
+        "format.line-transparency",
+        json!({ "value": "60" }),
+    );
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        assert!(
+            shape.contains(r#"<a:outerShdw blurRad="127000" dist="63500" dir="8100000" sx="102000" sy="102000" algn="tr" rotWithShape="0"><a:schemeClr val="accent2"><a:lumMod val="75000"/><a:alpha val="70000"/></a:schemeClr></a:outerShdw>"#),
+            "{shape}"
+        );
+        let ln = &shape[shape.find("<a:ln").expect("ln")..shape.find("</a:ln>").expect("ln end")];
+        assert!(ln.contains(r#"<a:alpha val="40000"/>"#), "{shape}");
+    }
+    for bad in [
+        json!({ "blur": -1 }),
+        json!({ "angle": 400 }),
+        json!({ "transparency": "x" }),
+        json!({ "type": "sideways" }),
+        json!({ "color": "red" }),
+    ] {
+        assert!(ed.dispatch_command("format.shadow", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(slide1(&mut ed), xml, "a refused shadow changed the slide");
+}

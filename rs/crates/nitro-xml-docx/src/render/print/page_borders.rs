@@ -89,13 +89,15 @@ fn css_border_side(side: &PageBorderSide) -> Option<String> {
         Some(eighths) if eighths > 0.0 => ((eighths / 8.0) * POINT).round().max(1.0),
         _ => 1.0,
     };
+    // Two lines and the gap between them: under 3px a browser draws one line.
+    let line = css_border_style(Some(style));
+    let width_px = if line == "double" {
+        width_px.max(3.0)
+    } else {
+        width_px
+    };
     let color = side.color.as_deref().unwrap_or("#000000");
-    Some(format!(
-        "{}px {} {}",
-        js_num(width_px),
-        css_border_style(Some(style)),
-        color
-    ))
+    Some(format!("{}px {} {}", js_num(width_px), line, color))
 }
 
 fn space_px(side: &Option<PageBorderSide>) -> f64 {
@@ -182,4 +184,21 @@ pub fn paint_page_border_box<I: StringIntern>(
 
 fn css_border_side_opt(side: &Option<PageBorderSide>) -> Option<String> {
     side.as_ref().and_then(css_border_side)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_a_double_border_drawn_as_one_line() {
+        // Catches: a thin double page border painted under 3px wide, where a browser shows a single line.
+        let section = serde_json::json!({ "pageBorders": { "top": {
+            "style": "double", "sizeEighthPoints": 6, "color": "#000000", "spacePoints": 24 } } });
+        let borders = page_borders_from_section(&section).expect("borders");
+        assert_eq!(
+            css_border_side_opt(&borders.top).as_deref(),
+            Some("3px double #000000")
+        );
+    }
 }

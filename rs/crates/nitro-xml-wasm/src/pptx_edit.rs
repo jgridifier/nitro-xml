@@ -277,6 +277,8 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.height-step",
         "format.width-step",
         "format.rotation",
+        "format.position",
+        "format.line-transparency",
         "home.align-text",
         "home.text-direction",
         "format.autofit",
@@ -1731,7 +1733,9 @@ impl PptxState {
             return Ok((false, false));
         };
         self.sync_editor_selection();
-        if self.selected_ids == [id.clone()] {
+        // The box is remembered by its session id; the viewer's selection has the painted one.
+        let selected = self.editor_ids(self.active, &self.selected_ids.clone(), true);
+        if selected == [id.clone()] {
             return Ok((false, true));
         }
         self.fresh_box = None;
@@ -1742,7 +1746,9 @@ impl PptxState {
         let gone = edit
             .discard_empty_text_box(&id)
             .map_err(|e| e.to_string())?;
-        self.pull_editor_selection();
+        if gone {
+            self.pull_editor_selection();
+        }
         Ok((gone, false))
     }
 
@@ -2319,8 +2325,225 @@ impl PptxState {
         }
     }
 
-    /// Printable keys and Backspace/Delete edit the selected shape's text.
+    /// One key: typing edits the selected shape's text, corrected as it is typed when AutoCorrect is on.
     pub fn type_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        meta: bool,
+        alt: bool,
+        shift: bool,
+    ) -> Result<bool, String> {
+        let typing = !(ctrl || meta || alt);
+        if self.autocorrect.is_none() || !typing {
+            return self.type_plain_key(key, ctrl, meta, alt, shift);
+        }
+        // Characters folded into one key land as if typed one by one: each one that could ask for a correction ends a
+        // piece, so the correction is made before what was typed after it.
+        if let Some(run) = key.strip_prefix("text:").filter(|r| r.chars().count() > 1) {
+            let mut piece = String::from("text:");
+            let last = run.chars().count() - 1;
+            for (i, c) in run.chars().enumerate() {
+                piece.push(c);
+                if i == last || c.is_whitespace() || c.is_ascii_punctuation() {
+                    if !self.type_plain_key(&piece, false, false, false, shift)? {
+                        return Ok(false);
+                    }
+                    self.autocorrect_typed()?;
+                    piece.truncate("text:".len());
+                }
+            }
+            return Ok(true);
+        }
+        let handled = self.type_plain_key(key, ctrl, meta, alt, shift)?;
+        if handled && (key == "Enter" || key.chars().count() == 1 || key.starts_with("text:")) {
+            self.autocorrect_typed()?;
+        }
+        Ok(handled)
+    }
+
+    /// Correct what the character just typed ended: the word before it, a straight quote, a list marker at the start of the
+    /// paragraph. The correction is an undo step of its own, so one Ctrl+Z takes it back and keeps the typing. Returns
+    /// whether something was corrected.
+    pub(crate) fn autocorrect_typed(&mut self) -> Result<bool, String> {
+        use nitro_xml_pptx::autocorrect::{correct, list_start};
+        let Some((opts, slide, id, caret, text)) = self.autocorrect_place() else {
+            return Ok(false);
+        };
+        if let Some(list) = list_start(&text, caret, &opts) {
+            if self.start_list(slide, &id, &text, &list)? {
+                return Ok(true);
+            }
+        }
+        match correct(&text, caret, &opts) {
+            Some(fix) => self.make_fix(slide, &id, caret, &text, &fix).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Tab leaves a table cell: the word at its caret is done, though nothing was typed after it.
+    fn autocorrect_cell_end(&mut self) -> Result<(), String> {
+        let Some((opts, slide, id, caret, text)) = self.autocorrect_place() else {
+            return Ok(());
+        };
+        // Only the text just typed: Tab through a finished table corrects nothing.
+        let typed = self.typing.as_ref().is_some_and(|t| {
+            t.kind == "ins"
+                && t.shape_id == id
+                && t.offset == caret
+                && Some(t.done_len) == self.done_len()
+        });
+        match nitro_xml_pptx::autocorrect::correct_at_end(&text, caret, &opts) {
+            Some(fix) if typed => self.make_fix(slide, &id, caret, &text, &fix),
+            _ => Ok(()),
+        }
+    }
+
+    /// The settings, slide, shape (or cell), caret and text AutoCorrect looks at; `None` when it is off or there is no
+    /// text caret, and in an equation, whose text is not prose.
+    #[allow(clippy::type_complexity)]
+    fn autocorrect_place(
+        &self,
+    ) -> Option<(
+        nitro_xml_pptx::autocorrect::Options,
+        u32,
+        String,
+        usize,
+        Vec<char>,
+    )> {
+        let opts = self.autocorrect.clone()?;
+        let caret = self.text_caret.as_ref()?;
+        let edit = self.edit.as_ref()?;
+        let slide = edit.selection.slide_index;
+        let equation = edit.session.host.slide(slide).ok().is_some_and(|s| {
+            s.elements
+                .iter()
+                .any(|e| e.id == caret.shape_id && e.equation.is_some())
+        });
+        if equation {
+            return None;
+        }
+        let text = self.shape_text_on_slide(slide, &caret.shape_id)?;
+        Some((
+            opts,
+            slide,
+            caret.shape_id.clone(),
+            caret.offset,
+            text.chars().collect(),
+        ))
+    }
+
+    fn make_fix(
+        &mut self,
+        slide: u32,
+        id: &str,
+        caret: usize,
+        text: &[char],
+        fix: &nitro_xml_pptx::autocorrect::Fix,
+    ) -> Result<(), String> {
+        let with = fix.with.chars();
+        let new_text: String = text[..fix.from]
+            .iter()
+            .copied()
+            .chain(with.clone())
+            .chain(text[fix.to..].iter().copied())
+            .collect();
+        let after = caret - (fix.to - fix.from) + with.count();
+        self.write_text(slide, id, &new_text)?;
+        self.autocorrected(id, caret, after, "AutoCorrect");
+        Ok(())
+    }
+
+    /// The last step is a correction made at caret `before`, which left the caret at `after`.
+    fn autocorrected(&mut self, id: &str, before: usize, after: usize, label: &str) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.session.history.relabel_last(label);
+            // A format held for the next typed text (Ctrl+B with no word at the caret) moves with the caret.
+            if edit.commands.pending_style_at(id, before).is_some() {
+                edit.commands.pending_follows_typing(after);
+            }
+        }
+        let place = |offset: usize| crate::pptx::PptxTextCaret {
+            shape_id: id.to_owned(),
+            offset,
+        };
+        self.typing = None;
+        self.mark_cell_edit(place(before), place(after), false);
+        self.text_caret = Some(place(after));
+    }
+
+    /// "* " or "1. " typed at the start of a paragraph: the characters go and the paragraph gets the marker, in one undo
+    /// step. `false`, with nothing changed, where the paragraph has such a marker already or takes none.
+    fn start_list(
+        &mut self,
+        slide: u32,
+        id: &str,
+        text: &[char],
+        list: &nitro_xml_pptx::autocorrect::ListStart,
+    ) -> Result<bool, String> {
+        use nitro_xml_pptx::autocorrect::Marker;
+        let paragraph = text[..list.at].iter().filter(|c| **c == '\n').count() as u32;
+        let (command, value, blocked): (_, _, &[&str]) = match list.marker {
+            Marker::Bullet(c) => ("home.bullets", c, &["home.bullets", "home.numbering"]),
+            Marker::Number(scheme) => ("home.numbering", scheme, &["home.numbering"]),
+        };
+        let cell = split_cell_id(id).map(|(_, row, col)| (row, col));
+        let has: Vec<&str> = match cell {
+            Some(_) => {
+                let (bullets, numbering) = self.cell_list_state().unwrap_or_default();
+                [("home.bullets", bullets), ("home.numbering", numbering)]
+                    .into_iter()
+                    .filter_map(|(name, on)| on.then_some(name))
+                    .collect()
+            }
+            None => self
+                .edit
+                .as_ref()
+                .map(|e| {
+                    nitro_xml_pptx::editor::pressed_commands_many(
+                        &e.session,
+                        slide,
+                        &[id],
+                        Some((paragraph, paragraph)),
+                    )
+                })
+                .unwrap_or_default(),
+        };
+        if blocked.iter().any(|b| has.contains(b)) {
+            return Ok(false);
+        }
+        let mut args = serde_json::json!({ "fromParagraph": paragraph, "toParagraph": paragraph });
+        match cell {
+            // A cell takes the plain marker of the button.
+            Some((row, col)) => {
+                args["cellRow"] = serde_json::json!(row);
+                args["cellCol"] = serde_json::json!(col);
+            }
+            None => args["value"] = serde_json::json!(value),
+        }
+        let before = self.done_len();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        // A paragraph that takes no marker keeps the typed characters.
+        if edit.dispatch_command(command, &args).is_err() || self.done_len() == before {
+            return Ok(false);
+        }
+        let rest: String = text[..list.at]
+            .iter()
+            .chain(&text[list.at + list.prefix..])
+            .collect();
+        self.write_text(slide, id, &rest)?;
+        if let Some(edit) = self.edit.as_mut() {
+            edit.session.history.merge_last_into_previous();
+        }
+        self.autocorrected(id, list.at + list.prefix, list.at, "AutoFormat");
+        Ok(true)
+    }
+
+    /// Printable keys and Backspace/Delete edit the selected shape's text.
+    fn type_plain_key(
         &mut self,
         key: &str,
         ctrl: bool,
@@ -4405,6 +4628,7 @@ impl PptxState {
     /// properties and height, as one undo step. Shift+Tab in the first cell stays there. Returns `[cell id, length of
     /// its text]` with the cell id as the viewer names it, so the viewer selects the whole text of the cell.
     pub(crate) fn move_cell(&mut self, back: bool) -> Result<serde_json::Value, String> {
+        self.autocorrect_cell_end()?;
         self.typing = None;
         self.sync_editor_selection();
         let slide = self
@@ -4787,6 +5011,37 @@ impl PptxState {
             }));
         }
         serde_json::json!({ "schema": 1, "slide": slide, "shapes": shapes })
+    }
+
+    /// What the Format Shape pane shows for the selected shapes: their frame, fill, line, shadow, text box and picture
+    /// settings, as `format_view` says them. Empty (`count: 0`) with nothing selected and outside an edit session.
+    pub fn format_json(&mut self) -> Value {
+        let ids = self.selected_ids.clone();
+        let hosts = self.selected_session_ids();
+        let active = self.active;
+        // The slide is painted already; this only makes sure it is parsed before it is read beside the session.
+        let _ = self.pres.slide(active);
+        let elements = self.edit.as_ref().and_then(|e| {
+            Some((
+                e.session.host.slide(active as u32).ok()?,
+                e.session.host.slide_px,
+            ))
+        });
+        let (shapes, slide_px) = match (elements, self.pres.slide_if_loaded(active)) {
+            (Some((slide, px)), Some(painted)) => (
+                hosts
+                    .iter()
+                    .zip(&ids)
+                    .filter_map(|(host, id)| {
+                        let el = slide.elements.iter().find(|e| e.id == *host)?;
+                        Some((el, painted.own_elements().find(|d| d.id == *id)?))
+                    })
+                    .collect::<Vec<_>>(),
+                px,
+            ),
+            _ => (Vec::new(), (0.0, 0.0)),
+        };
+        nitro_xml_pptx::editor::format_view::format_view(&shapes, slide_px)
     }
 
     /// The current slide's effects in play order, for the Animation Pane:
@@ -6669,6 +6924,197 @@ mod tests {
             .dispatch_chrome("tablelayout.row-below")
             .expect("insert in the merge");
         assert_eq!(caret(&state), (cell_id(&table, 1, 1), 0));
+    }
+
+    fn caret_of(state: &PptxState) -> (String, usize) {
+        let c = state.text_caret.as_ref().expect("a caret");
+        (c.shape_id.clone(), c.offset)
+    }
+
+    /// The pptxgenjs table with AutoCorrect on, and the table's id.
+    fn autocorrect_table() -> (PptxState, String) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.autocorrect = Some(Default::default());
+        let slide = state.edit.as_ref().expect("edit").session.host.slide(0);
+        let table = slide
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        (state, table)
+    }
+
+    #[test]
+    fn catches_a_press_in_a_new_text_box_dropping_it_or_its_selection() {
+        // Catches: the first press on a box just drawn (a right-click on it) losing the selection once it has text, or
+        // taking the box away while it is empty, because the painted deck names a new shape differently from the session.
+        for text in ["", "third box"] {
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+            let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
+            let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+            state.ensure_edit(&bytes).expect("ensure_edit");
+            state.dispatch_chrome("insert.text-box").expect("text box");
+            let id = state.selected_ids[0].clone();
+            state.write_text(0, &id, text).expect("text");
+            state.refresh_view(&bytes).expect("refresh");
+            let painted = state.selected_ids.clone();
+            assert_ne!(painted, [id], "the view renames a new shape");
+            let shapes = state.pres.slide(0).expect("slide").elements.len();
+            assert_eq!(state.discard_fresh_box(), Ok((false, true)), "{text:?}");
+            assert_eq!(state.selected_ids, painted, "{text:?}");
+            // A press on empty slide leaves the box: an empty one goes, one with text stays.
+            state.selected_ids.clear();
+            state.edit.as_mut().expect("edit").selection.clear();
+            assert_eq!(state.discard_fresh_box(), Ok((text.is_empty(), false)));
+            state.refresh_view(&bytes).expect("refresh");
+            let left = state.pres.slide(0).expect("slide").elements.len();
+            assert_eq!(left, shapes - usize::from(text.is_empty()), "{text:?}");
+        }
+    }
+
+    /// A new text box on the first slide of deck.pptx with the caret in it, AutoCorrect on.
+    fn autocorrect_box() -> (PptxState, String) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.autocorrect = Some(Default::default());
+        state.dispatch_chrome("insert.text-box").expect("text box");
+        let id = state.selected_ids[0].clone();
+        let all = state.shape_text_on_slide(0, &id).expect("text");
+        if !all.is_empty() {
+            state.write_text(0, &id, "").expect("empty it");
+        }
+        state.set_text_caret(&id, 0);
+        (state, id)
+    }
+
+    #[test]
+    fn catches_autocorrect_not_reaching_typed_text_or_its_undo_losing_the_typing() {
+        // Catches: AutoCorrect not running on keys the browser folds into one ("text:..."), the caret left short of the
+        // text it lengthened, or one Ctrl+Z taking back what was typed along with the correction.
+        for folded in [false, true] {
+            let (mut state, id) = autocorrect_box();
+            let typed = "teh plan. alot of \"it\" ";
+            if folded {
+                type_str(&mut state, &[&format!("text:{typed}")]);
+            } else {
+                for c in typed.chars() {
+                    type_str(&mut state, &[&c.to_string()]);
+                }
+            }
+            let text = |s: &PptxState| s.shape_text_on_slide(0, &id).expect("text");
+            assert_eq!(text(&state), "The plan. A lot of “it” ", "folded: {folded}");
+            assert_eq!(caret_of(&state).1, text(&state).chars().count());
+
+            type_str(&mut state, &["d", "o", "n", "t", " "]);
+            assert_eq!(text(&state), "The plan. A lot of “it” don’t ");
+            let end = caret_of(&state).1;
+            state.dispatch_chrome("edit.undo").expect("undo");
+            assert_eq!(text(&state), "The plan. A lot of “it” dont ");
+            assert_eq!(caret_of(&state).1, end - 1, "the caret after the undo");
+            type_str(&mut state, &["w"]);
+            assert_eq!(text(&state), "The plan. A lot of “it” dont w");
+        }
+    }
+
+    #[test]
+    fn catches_a_typed_list_marker_staying_text_or_needing_two_undos() {
+        // Catches: "* " or "1. " at the start of a paragraph staying characters, the marker landing on another paragraph,
+        // or one Ctrl+Z leaving the paragraph half changed; and a text box's list saved with no hanging indent, its
+        // marker touching the text in PowerPoint, or losing it a level in.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(path).expect("deck.pptx");
+        let (mut state, id) = autocorrect_box();
+        type_str(&mut state, &["O", "k", "Enter", "*", " "]);
+        let text = |s: &PptxState| s.shape_text_on_slide(0, &id).expect("text");
+        let pressed = |s: &PptxState, p: u32| {
+            nitro_xml_pptx::editor::pressed_commands_many(
+                &s.edit.as_ref().expect("edit").session,
+                0,
+                &[id.as_str()],
+                Some((p, p)),
+            )
+        };
+        assert_eq!(text(&state), "Ok\n");
+        assert_eq!(caret_of(&state).1, 3);
+        assert!(pressed(&state, 1).contains(&"home.bullets"));
+        assert!(!pressed(&state, 0).contains(&"home.bullets"));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(text(&state), "Ok\n* ");
+        assert!(!pressed(&state, 1).contains(&"home.bullets"));
+        assert_eq!(caret_of(&state).1, 5);
+        // The bullet back, then "1. " in a paragraph of its own is a number; in the bulleted one it stays text.
+        state.dispatch_chrome("edit.redo").expect("redo");
+        type_str(&mut state, &["1", ".", " "]);
+        assert_eq!(text(&state), "Ok\n");
+        assert!(pressed(&state, 1).contains(&"home.numbering"));
+        type_str(&mut state, &["1", ".", " "]);
+        assert_eq!(text(&state), "Ok\n1. ", "numbered already");
+        // Off again, then a bullet with text and the paragraph after it: both hang off their markers, one level in too.
+        state
+            .dispatch_chrome("home.numbering=none@at:3:3")
+            .expect("off");
+        type_str(
+            &mut state,
+            &[
+                "Backspace",
+                "Backspace",
+                "Backspace",
+                "*",
+                " ",
+                "a",
+                "Enter",
+                "b",
+            ],
+        );
+        state.dispatch_chrome("home.indent@at:5:5").expect("indent");
+        let xml = slide1_xml(&mut state, &original);
+        let body = &xml[xml.rfind("<p:txBody>").expect("text")..];
+        assert_eq!(body.matches(r#"marL="285750""#).count(), 1, "{body}");
+        assert_eq!(body.matches(r#"marL="742950""#).count(), 1, "{body}");
+        assert_eq!(body.matches(r#"indent="-285750""#).count(), 2, "{body}");
+    }
+
+    #[test]
+    fn catches_tab_leaving_a_table_cell_uncorrected_or_changing_a_finished_one() {
+        // Catches: a word typed in a cell and left with Tab keeping its small first letter (no space ends it), or Tab
+        // through cells nobody typed in rewriting them; and "- " in a cell not starting a list.
+        let (mut state, table) = autocorrect_table();
+        let text = |s: &PptxState, r, c| s.shape_text_on_slide(0, &cell_id(&table, r, c));
+        state.text_edit = true;
+        state.set_text_caret(&cell_id(&table, 1, 0), 0);
+        let len = text(&state, 1, 0).expect("cell").chars().count();
+        for _ in 0..len {
+            type_str(&mut state, &["Delete"]);
+        }
+        type_str(&mut state, &["t", "o", "t", "a", "l"]);
+        state.move_cell(false).expect("tab");
+        assert_eq!(text(&state, 1, 0).as_deref(), Some("Total"));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(text(&state, 1, 0).as_deref(), Some("total"));
+        state.set_text_caret(&cell_id(&table, 1, 0), 5);
+        state.move_cell(false).expect("tab");
+        assert_eq!(text(&state, 1, 0).as_deref(), Some("total"));
+
+        state.set_text_caret(&cell_id(&table, 1, 0), 5);
+        for _ in 0..5 {
+            type_str(&mut state, &["Backspace"]);
+        }
+        type_str(&mut state, &["-", " "]);
+        assert_eq!(text(&state, 1, 0).as_deref(), Some(""));
+        assert_eq!(state.cell_list_state(), Some((true, false)));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(text(&state, 1, 0).as_deref(), Some("- "));
     }
 
     #[test]

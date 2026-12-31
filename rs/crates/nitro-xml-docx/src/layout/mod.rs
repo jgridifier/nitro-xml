@@ -10,6 +10,7 @@ mod adapt_table;
 mod adapter;
 mod balance_columns;
 mod bidi;
+pub(crate) mod chrome;
 mod floats;
 mod flow_paragraph;
 mod flow_table;
@@ -45,7 +46,7 @@ pub(crate) use adapter::document_list_labels;
 pub use adapter::AdaptContext;
 pub use bidi::{apply_uax9_result, reorder_line_fragments_uax9};
 pub use incremental::{relayout_incremental, relayout_incremental_model, DirtyHint};
-pub use input::LayoutMath;
+pub use input::{LayoutLook, LayoutMath, SpacingRule};
 pub use layout::{
     layout_document, layout_document_model, layout_document_model_cached, layout_until_measured,
     prepare_layout_document_input_with_context, CachedLayout,
@@ -69,9 +70,8 @@ pub(crate) use input::{
     LayoutBorder, LayoutChart, LayoutDocumentInput, LayoutFloat, LayoutParagraphBorder,
 };
 pub(crate) use layout_ligatures::ligature_css;
-pub(crate) use page_fields::{
-    field_display_text, page_number_values, page_numbers, PageFieldContext,
-};
+pub(crate) use page_fields::{field_display_text, PageFieldContext};
+pub use page_fields::{page_number_values, page_numbers};
 pub(crate) use result::{
     LayoutBlockBox, LayoutCellGeometry, LayoutColumnBox, LayoutFragment, LayoutLine, LayoutPageBox,
     LayoutParagraphBox, LayoutParagraphFrame, LayoutTableBox, LayoutTableRowBox,

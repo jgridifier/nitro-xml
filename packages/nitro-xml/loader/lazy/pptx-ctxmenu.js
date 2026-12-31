@@ -2,8 +2,8 @@
 // PowerPoint right-click / Shift+F10 / Menu-key context menus on the slide (#557), lazy: off the eager budget.
 // A shape menu (Cut, Copy, Paste, Edit Text, Group, Ungroup, Bring to Front, Send to Back, Duplicate, Delete, each with its
 // shortcut), an empty-slide menu (Paste, Layout) and, while text is edited, a text menu (Cut, Copy, Paste on the text). Rows
-// that need something the engine does not have are left out rather than shown dead: Font and Paragraph (no such dialogs yet) and
-// Format Shape (no format pane yet). Every row sends the same `cmd` id as its ribbon button and is disabled when the chrome
+// that need something the engine does not have are left out rather than shown dead: Font and Paragraph (no such dialogs yet).
+// Format Shape opens the ribbon's Format Shape pane where there is one. Every row sends the same `cmd` id as its ribbon button and is disabled when the chrome
 // control for that id is. A right-click on a shape that is not selected selects it first, as a left click would; on a
 // selected shape it keeps the selection (several shapes stay selected). A right-click inside the shape whose text is edited
 // opens the text menu and leaves the caret and the selection alone; one anywhere else leaves the edit and opens that menu.
@@ -90,6 +90,7 @@ export function attach(el) {
       "-",
       cmd("Duplicate", "home.duplicate", "Ctrl+D"),
       cmd("Delete", "home.delete", "Del"),
+      ...(el._nxFormatPane ? ["-", { label: kinds.every((k) => k === "image" || k === "media") ? "Format Picture" : "Format Shape", id: "format.pane", run: () => el._nxFormatPane() }] : []),
     ];
   };
   /** The chrome strip carries each command's enabled state for the current selection, and the rows read it. A tick that

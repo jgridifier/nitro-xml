@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Dates of a PivotTable grouped into days, months, quarters and years (#1466), the way Excel's files hold them: the
 //! smallest unit takes the date column's place, and each larger one is a field of its own after the source's columns.
+//! Numbers are grouped into equal steps (`0-99`, `100-199`), which take the place of the column of numbers.
 //!
 //! The groups belong to the data ([`PivotCache`]), which every PivotTable made from it shares, as in Excel.
 
+use crate::number_format::js_number_string;
 use crate::numfmt::{serial_to_date, UtcDateTime};
+use crate::pivot_calc::CalcField;
 use crate::pivot_engine::{CacheField, PivotCache, PivotValue};
+use nitro_xml_opc::small_sort::SmallSort;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -77,13 +81,114 @@ impl DateUnit {
     }
 }
 
-/// How one date column is grouped.
+/// A column of numbers in equal steps. An end left out is the data's own, and follows it at a refresh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumberGroup {
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    pub by: f64,
+}
+
+/// The most steps a column is cut into.
+const MAX_STEPS: f64 = 10_000.0;
+
+/// `n` without the noise of adding tenths up.
+fn tidy(n: f64) -> f64 {
+    let scaled = (n * 1e9).round() / 1e9;
+    if (scaled - n).abs() <= n.abs() * 1e-12 {
+        scaled
+    } else {
+        n
+    }
+}
+
+impl NumberGroup {
+    /// The first and the last number of the groups over data from `min` to `max`, and how many there are; the reason
+    /// where there can't be any.
+    pub fn steps(&self, min: f64, max: f64) -> Result<(f64, f64, usize), &'static str> {
+        let (from, to) = (self.start.unwrap_or(min), self.end.unwrap_or(max));
+        if !(self.by > 0.0 && self.by.is_finite()) {
+            return Err("The step (By) must be a number above 0.");
+        }
+        if from > to {
+            return Err("The number to start at must be below the one to end at.");
+        }
+        let n = tidy((to - from) / self.by).ceil().max(1.0);
+        if n > MAX_STEPS {
+            return Err("That makes too many groups. Use a larger step.");
+        }
+        Ok((from, to, n as usize))
+    }
+
+    /// The groups between "before the first" and "after the last". Whole numbers are cut into `1-10`, `11-20`; others
+    /// into `0-0.5`, `0.5-1`. The last group takes the end itself, as in Excel.
+    fn labels(&self, from: f64, to: f64, n: usize, whole: bool) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                let first = tidy(from + self.by * i as f64);
+                let next = tidy(first + self.by);
+                let last = if whole && next != to {
+                    next - 1.0
+                } else {
+                    next
+                };
+                if whole && last == first {
+                    return js_number_string(first);
+                }
+                format!("{}-{}", js_number_string(first), js_number_string(last))
+            })
+            .collect()
+    }
+
+    /// Where a number stands: 0 before the first group, `n + 1` after the last.
+    fn place(&self, x: f64, from: f64, to: f64, n: usize) -> u32 {
+        if x < from {
+            return 0;
+        }
+        if x > to {
+            return n as u32 + 1;
+        }
+        let at = tidy((x - from) / self.by).floor() as usize;
+        at.min(n - 1) as u32 + 1
+    }
+}
+
+/// The least and the greatest of a column that holds nothing but numbers and gaps, and whether all are whole.
+fn range_of(field: &CacheField) -> Option<(f64, f64, bool)> {
+    let mut out: Option<(f64, f64, bool)> = None;
+    for item in &field.items {
+        let n = match item {
+            PivotValue::Number(n) => *n,
+            PivotValue::Blank => continue,
+            _ => return None,
+        };
+        let whole = n.fract() == 0.0;
+        out = Some(out.map_or((n, n, whole), |(a, b, w)| (a.min(n), b.max(n), w && whole)));
+    }
+    out
+}
+
+/// What Excel offers for a column of numbers: from its least to its greatest by a power of ten that makes about ten groups.
+pub fn natural_steps(field: &CacheField) -> Option<(f64, f64, f64)> {
+    let (min, max, _) = range_of(field)?;
+    let range = max - min;
+    let by = if range > 0.0 {
+        tidy(10f64.powf(tidy(range.log10()).ceil() - 1.0))
+    } else {
+        1.0
+    };
+    Some((min, max, by))
+}
+
+/// How one column of dates or numbers is grouped.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DateGroup {
     /// The column's name.
     pub base: String,
-    /// The units, smallest first. The first one's name is the column's.
+    /// The units of dates, smallest first. The first one's name is the column's.
     pub units: Vec<(DateUnit, String)>,
+    /// The steps of a column of numbers, which has no units.
+    pub steps: Option<NumberGroup>,
 }
 
 impl DateGroup {
@@ -101,19 +206,43 @@ impl DateGroup {
         Self {
             base: base.to_owned(),
             units: units.into_iter().enumerate().map(name).collect(),
+            steps: None,
+        }
+    }
+
+    pub fn of_numbers(base: &str, steps: NumberGroup) -> Self {
+        Self {
+            base: base.to_owned(),
+            units: Vec::new(),
+            steps: Some(steps),
         }
     }
 }
 
-/// A field of a cache that holds groups of dates.
+/// A field of a cache that holds groups.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupedField {
     pub field: usize,
     pub base: usize,
-    pub unit: DateUnit,
-    /// The first day of the data, and the day after the last.
+    pub by: GroupedBy,
+    /// The first day of the data and the day after the last; of numbers, where the groups start and end.
     pub from: f64,
     pub to: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GroupedBy {
+    Unit(DateUnit),
+    Steps(NumberGroup),
+}
+
+impl GroupedField {
+    pub fn unit(&self) -> Option<DateUnit> {
+        match self.by {
+            GroupedBy::Unit(unit) => Some(unit),
+            GroupedBy::Steps(_) => None,
+        }
+    }
 }
 
 /// The dates of a column that holds nothing but dates and gaps: its first day and its last.
@@ -150,10 +279,67 @@ pub fn natural_units(field: &CacheField, date1904: bool) -> Vec<DateUnit> {
     }
 }
 
+/// The column of numbers `raw` with its groups for items, and where they start and end.
+fn in_steps(raw: &CacheField, steps: NumberGroup) -> Option<(CacheField, f64, f64)> {
+    let (min, max, whole) = range_of(raw)?;
+    let (from, to, n) = steps.steps(min, max).ok()?;
+    let whole = whole && from.fract() == 0.0 && steps.by.fract() == 0.0;
+    let text = |s: String| PivotValue::Text(s.into());
+    let past = tidy(from + steps.by * n as f64);
+    let mut items = vec![text(format!("<{}", js_number_string(from)))];
+    items.extend(steps.labels(from, to, n, whole).into_iter().map(text));
+    items.push(text(format!(">{}", js_number_string(past))));
+    let place: Vec<u32> = raw
+        .items
+        .iter()
+        .map(|v| match v {
+            PivotValue::Number(x) => steps.place(*x, from, to, n),
+            // A gap stands with what is before the first group, as a missing date does.
+            _ => 0,
+        })
+        .collect();
+    let field = CacheField {
+        name: raw.name.clone(),
+        num_fmt: raw.num_fmt.clone(),
+        items,
+        at: raw.at.iter().map(|x| place[*x as usize]).collect(),
+        in_order: true,
+    };
+    Some((field, from, to))
+}
+
 impl PivotCache {
     /// The columns of the source, before the fields the groups add.
     pub fn columns(&self) -> usize {
-        self.fields.len() - self.groups.iter().filter(|g| g.field != g.base).count()
+        self.first_calc() - self.groups.iter().filter(|g| g.field != g.base).count()
+    }
+
+    /// Where the calculated fields start.
+    pub fn first_calc(&self) -> usize {
+        self.fields.len() - self.calcs.len()
+    }
+
+    pub fn is_calc(&self, field: usize) -> bool {
+        field >= self.first_calc()
+    }
+
+    /// The same data with these calculated fields and no others. One named like a column of the data is left out.
+    pub fn with_calcs(mut self, calcs: &[CalcField]) -> Self {
+        self.fields.truncate(self.first_calc());
+        self.calcs.clear();
+        for calc in calcs {
+            let name = calc.name.to_lowercase();
+            if self.fields.iter().any(|f| f.name.to_lowercase() == name) {
+                continue;
+            }
+            self.fields.push(CacheField {
+                name: calc.name.clone(),
+                num_fmt: "General".to_owned(),
+                ..CacheField::default()
+            });
+            self.calcs.push(calc.clone());
+        }
+        self
     }
 
     /// The column itself where `field` shows groups of its dates.
@@ -161,7 +347,7 @@ impl PivotCache {
         self.raw.get(&field).unwrap_or(&self.fields[field])
     }
 
-    /// The same data with no groups.
+    /// The same data with no groups and no calculated fields.
     pub fn ungrouped(&self) -> Self {
         let mut fields = self.fields[..self.columns()].to_vec();
         for (f, raw) in &self.raw {
@@ -179,20 +365,25 @@ impl PivotCache {
         self.raw
             .iter()
             .map(|(&base, raw)| {
-                let mut units: Vec<(DateUnit, String)> = (self.groups.iter())
-                    .filter(|g| g.base == base)
-                    .map(|g| (g.unit, self.fields[g.field].name.clone()))
+                let mine = || self.groups.iter().filter(|g| g.base == base);
+                let mut units: Vec<(DateUnit, String)> = mine()
+                    .filter_map(|g| Some((g.unit()?, self.fields[g.field].name.clone())))
                     .collect();
-                units.sort_unstable_by_key(|u| u.0);
+                units.small_sort_by_key(|u| u.0);
                 DateGroup {
                     base: raw.name.clone(),
                     units,
+                    steps: mine().find_map(|g| match g.by {
+                        GroupedBy::Steps(steps) => Some(steps),
+                        GroupedBy::Unit(_) => None,
+                    }),
                 }
             })
             .collect()
     }
 
-    /// The same data grouped by `groups`. A column that is gone, or that holds anything but dates, is left as it is.
+    /// The same data grouped by `groups`. A column that is gone, or that holds anything but dates (or numbers, where it is
+    /// cut into steps), is left as it is. The calculated fields go.
     pub fn grouped(&self, groups: &[DateGroup], date1904: bool) -> Self {
         let mut out = self.ungrouped();
         for group in groups {
@@ -201,6 +392,20 @@ impl PivotCache {
                 continue;
             };
             let raw = out.fields[base].clone();
+            if let Some(steps) = group.steps {
+                if let Some((field, from, to)) = in_steps(&raw, steps) {
+                    out.fields[base] = field;
+                    out.groups.push(GroupedField {
+                        field: base,
+                        base,
+                        by: GroupedBy::Steps(steps),
+                        from,
+                        to,
+                    });
+                    out.raw.insert(base, raw);
+                }
+                continue;
+            }
             let Some((from, last)) = span(&raw).filter(|_| !group.units.is_empty()) else {
                 continue;
             };
@@ -252,7 +457,7 @@ impl PivotCache {
                 out.groups.push(GroupedField {
                     field: at,
                     base,
-                    unit: *unit,
+                    by: GroupedBy::Unit(*unit),
                     from,
                     to,
                 });

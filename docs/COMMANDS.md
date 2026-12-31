@@ -56,8 +56,10 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | format.gradient | Gradient Fill | — | no |
 | format.height | Shape Height | — | no |
 | format.height-step | Step Shape Height | — | no |
+| format.line-transparency | Line Transparency | — | no |
 | format.lock-aspect | Lock Aspect Ratio | — | no |
 | format.picture-fill | Picture Fill | — | no |
+| format.position | Move Object | — | no |
 | format.rotation | Shape Rotation | — | no |
 | format.shadow | Shadow | — | no |
 | format.shape-style | Shape Styles | — | no |
@@ -250,7 +252,6 @@ Source: `rs/crates/nitro-xml-docx/src/editor/commands.rs`. Args: the tables decl
 | indent | Increase Indent | — | no |
 | indent-right | Increase Right Indent | — | no |
 | insert.page-break | Page Break | — | no |
-| insert.picture | Picture | — | no |
 | insert.table | Table | — | no |
 | italic | Italic | — | no |
 | landscape | Landscape | — | no |
@@ -468,11 +469,17 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | home.number-settings | Number Format Settings | — | no |
 | home.orientation | Orientation | — | no |
 | home.paste | Paste | — | no |
+| home.paste-column-widths | Paste and Keep Source Column Widths | — | no |
 | home.paste-formatting | Paste Formatting | — | no |
 | home.paste-formulas | Paste Formulas | — | no |
+| home.paste-formulas-number | Paste Formulas and Number Formatting | — | no |
+| home.paste-link | Paste Link | — | no |
+| home.paste-no-borders | Paste with No Borders | — | no |
 | home.paste-special | Paste Special... | — | no |
 | home.paste-transpose | Transpose | — | no |
 | home.paste-values | Paste Values | — | no |
+| home.paste-values-number | Paste Values and Number Formatting | — | no |
+| home.paste-values-source | Paste Values and Source Formatting | — | no |
 | home.percent | Percent Style | — | no |
 | home.replace | Replace... | — | no |
 | home.select-comments | Notes | — | yes |
@@ -500,6 +507,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | insert.table | Create a table | — | no |
 | pivot.banded-columns | Banded Columns | — | no |
 | pivot.banded-rows | Banded Rows | — | no |
+| pivot.calculated-field | Calculated Field... | — | no |
 | pivot.change-source | Change Data Source... | — | no |
 | pivot.clear | Clear PivotTable | — | no |
 | pivot.collapse | Collapse Field | — | no |

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/drawingml/drawing-color.ts; changes listed in PROVENANCE.md.
 
+use crate::small_sort::SmallSort;
 use serde::{Deserialize, Serialize};
 
 use super::color_linear::{linear_to_srgb255, srgb255_to_linear};
@@ -196,7 +197,7 @@ pub fn resolve_drawing_color(
     let rgb = hex_to_rgb_channels(&base)?;
     let unapplied = || {
         let mut names: Vec<String> = color.transforms.iter().map(|t| t.name.clone()).collect();
-        names.sort();
+        names.small_sort();
         names.dedup();
         names
             .into_iter()

@@ -2,8 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::{cell_paragraph, find_cell_paragraph, CellPath, DocxHost};
-use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have, step_font_range};
-use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
+use nitro_xml_docx::edit::{delete_range::delete_range, paragraph_list};
 use nitro_xml_docx::{is_run_hidden_for_review, save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -29,7 +28,7 @@ pub struct Typing {
 
 /// An edit error as text. A refusal keeps its leading `code: ` (`table_merge_ambiguous: ...`) so
 /// the wasm layer can hand the code to the loader instead of a generic `edit_failed`.
-fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
+pub(crate) fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
     match e {
         nitro_xml::opc::edit::EditError::Rollback {
             cause,
@@ -111,47 +110,25 @@ impl DocxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        if let Some(r) = self.marks_command(id) {
+            return r;
+        }
+        if id == "home.select-all" {
+            // The page selects, over its painted lines, before a command comes here (lazy/docx-caret.js).
+            return Err(
+                "select_all_unavailable: Select All needs the page of an open document".into(),
+            );
+        }
+        if let Some(r) = self.story_command(id) {
+            return r;
+        }
         self.typing = None;
         self.stamp_track_date();
         if let Some(r) = self.dispatch_review(id) {
             return r;
         }
-        // Quick-style gallery (#928): `home.style-apply=<styleId>` carries the style as `{styleId}`.
-        if let Some(style_id) = id.strip_prefix("home.style-apply=") {
-            let args = serde_json::json!({ "styleId": style_id });
-            let edit = self
-                .edit
-                .as_mut()
-                .ok_or_else(|| "no edit session".to_string())?;
-            edit.dispatch_command("style-apply", &args)
-                .map_err(edit_err)?;
-            return Ok(OfficeEffect::Applied);
-        }
-        // The Font box and its list: `home.font-name=<name>` sets that font on the caret's run.
-        if let Some(name) = id.strip_prefix("home.font-name=") {
-            let name = font_name_arg(name)?;
-            let args = serde_json::json!({ "fontFamily": name });
-            let edit = self
-                .edit
-                .as_mut()
-                .ok_or_else(|| "no edit session".to_string())?;
-            edit.dispatch_command("font-name", &args)
-                .map_err(edit_err)?;
-            return Ok(OfficeEffect::Applied);
-        }
-        // The Font Size box and its list (#544).
-        if let Some(size) = id.strip_prefix("home.font-size=") {
-            let args = serde_json::json!({ "fontSize": font_size_arg(size)? });
-            let edit = self
-                .edit
-                .as_mut()
-                .ok_or_else(|| "no edit session".to_string())?;
-            edit.dispatch_command("font-size", &args)
-                .map_err(edit_err)?;
-            return Ok(OfficeEffect::Applied);
-        }
-        if let Some(op) = id.strip_prefix("tablelayout.") {
-            return self.table_layout_command(op);
+        if let Some(r) = self.ribbon_command(id) {
+            return r;
         }
         if let Some(arg) = id.strip_prefix("insert.equation=") {
             return self.equation_command("insertEquation", arg);
@@ -170,7 +147,58 @@ impl DocxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        if matches!(id, "edit.undo" | "edit.redo") {
+            self.story_stepped = self.story.is_some() && self.story_step(id == "edit.redo");
+            return self.step_history(id);
+        }
         edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
+        Ok(OfficeEffect::Applied)
+    }
+
+    /// Undo or redo. A caret whose paragraph the step takes away (the last line of a paste) goes to where the step
+    /// began, as in Word: the nearest paragraph above that stays, right behind the text both versions share.
+    fn step_history(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let id_of = |b: &Value| b.get("id").and_then(Value::as_str).map(str::to_owned);
+        let caret = edit.print.caret.clone();
+        let above: Vec<(String, String)> = edit
+            .session
+            .host
+            .blocks
+            .iter()
+            .take(caret.block_index.saturating_add(1))
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("paragraph"))
+            .filter_map(|b| Some((id_of(b)?, paragraph_text(b))))
+            .collect();
+        edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
+        if above.last().is_none_or(|(id, _)| *id != caret.block_id) {
+            return Ok(OfficeEffect::Applied); // in a table cell, or not placed yet
+        }
+        let blocks = &edit.session.host.blocks;
+        let kept: std::collections::HashMap<&str, usize> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| Some((b.get("id")?.as_str()?, i)))
+            .collect();
+        if kept.contains_key(caret.block_id.as_str()) {
+            return Ok(OfficeEffect::Applied);
+        }
+        let place = above.iter().rev().find_map(|(id, was)| {
+            let at = *kept.get(id.as_str())?;
+            let shared = was
+                .chars()
+                .zip(paragraph_text(&blocks[at]).chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum::<usize>();
+            Some((at, shared))
+        });
+        if let Some((at, shared)) = place {
+            edit.set_caret_block(at, shared);
+        }
         Ok(OfficeEffect::Applied)
     }
 
@@ -193,6 +221,9 @@ impl DocxState {
     /// The equation beside the caret (`{linear, display}`, or `null`) and the gallery's equations, for the Equation
     /// dialog.
     pub fn equation_json(&mut self) -> Value {
+        if let Some(story) = self.story_mut() {
+            return story.equation_json();
+        }
         let selected = self.caret_paragraph().and_then(|(bi, off, _)| {
             let host = &self.edit.as_ref()?.session.host;
             nitro_xml_docx::edit::equation::equation_at(host, bi, off)
@@ -208,101 +239,8 @@ impl DocxState {
         })
     }
 
-    /// The Table Layout tab: insert / delete a row, column or the whole table at the caret's cell.
-    /// Each is one command, so one undo step; the caret stays in the cell it was in (Word), or
-    /// moves to the nearest surviving cell after a delete.
-    fn table_layout_command(&mut self, op: &str) -> Result<OfficeEffect, String> {
-        let (bi, _, _) = self
-            .caret_paragraph()
-            .ok_or_else(|| "table_cell_not_found: no caret".to_string())?;
-        let path = self
-            .edit
-            .as_ref()
-            .and_then(|e| e.session.host.cell_path(bi))
-            .ok_or_else(|| "table_cell_not_found: the caret is not in a table".to_string())?;
-        let (command, extra, after): (&str, serde_json::Value, Option<CellPath>) = match op {
-            // The caret goes into the new row or column (the same column or row it was in), as Word
-            // selects what it inserted: typing straight after Insert fills it in.
-            "row-above" => (
-                "tableInsertRow",
-                serde_json::json!({ "below": false }),
-                Some(path),
-            ),
-            "row-below" => (
-                "tableInsertRow",
-                serde_json::json!({ "below": true }),
-                Some(CellPath {
-                    row: path.row + 1,
-                    ..path
-                }),
-            ),
-            "col-left" => (
-                "tableInsertColumn",
-                serde_json::json!({ "right": false }),
-                Some(path),
-            ),
-            "col-right" => (
-                "tableInsertColumn",
-                serde_json::json!({ "right": true }),
-                Some(CellPath {
-                    col: path.col + 1,
-                    ..path
-                }),
-            ),
-            "delete-row" => ("tableDeleteRow", serde_json::json!({}), None),
-            "delete-column" => ("tableDeleteColumn", serde_json::json!({}), None),
-            "delete-table" => ("tableDelete", serde_json::json!({}), None),
-            other => return Err(format!("unknown table command tablelayout.{other}")),
-        };
-        let mut spec = serde_json::json!({
-            "command": command,
-            "blockIndex": path.block,
-            "row": path.row,
-            "col": path.col,
-        });
-        if let (Some(o), Some(e)) = (spec.as_object_mut(), extra.as_object()) {
-            o.extend(e.clone());
-        }
-        let effect = self.apply_edit_spec(&spec.to_string())?;
-        let target = match (op, after) {
-            (_, Some(p)) => self.cell_ends(p).map(|(first, _)| (first, 0)),
-            ("delete-row", None) => self.nearest_cell(path, true),
-            ("delete-column", None) => self.nearest_cell(path, false),
-            _ => self.beside_table(path.block),
-        };
-        if let Some((i, off)) = target {
-            self.set_caret(i, off);
-        }
-        Ok(effect)
-    }
-
-    /// Start of the cell where the caret was after a row (`by_row`) or column delete: the same
-    /// position, else the one before it.
-    fn nearest_cell(&self, was: CellPath, by_row: bool) -> Option<(usize, usize)> {
-        let rows = self
-            .edit
-            .as_ref()?
-            .session
-            .host
-            .blocks
-            .get(was.block)?
-            .get("rows")?
-            .as_array()?;
-        let row = was.row.min(rows.len().checked_sub(1)?);
-        let width = rows.get(row)?.as_array()?.len();
-        let col = was.col.min(width.checked_sub(1)?);
-        let _ = by_row;
-        let (first, _) = self.cell_ends(CellPath {
-            block: was.block,
-            row,
-            col,
-            para: 0,
-        })?;
-        Some((first, 0))
-    }
-
     /// The paragraph where a deleted table was (the one after it, else before it).
-    fn beside_table(&self, block: usize) -> Option<(usize, usize)> {
+    pub(crate) fn beside_table(&self, block: usize) -> Option<(usize, usize)> {
         let n = self.edit.as_ref()?.session.host.blocks.len();
         (block < n && self.is_paragraph(block))
             .then_some((block, 0))
@@ -370,7 +308,15 @@ impl DocxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
+        if spec.contains("insert.picture") {
+            if let Some(story) = self.story_mut() {
+                return story.apply_raw_edit(spec);
+            }
+        }
         self.typing = None;
+        if let Some(done) = self.insert_spec(spec) {
+            return done;
+        }
         self.apply_edit_spec(spec)
     }
 
@@ -404,7 +350,7 @@ impl DocxState {
     }
 
     /// Undo the newest step and forget it, so Redo cannot bring the refused edit back.
-    fn take_back_last_step(&mut self) {
+    pub(crate) fn take_back_last_step(&mut self) {
         if let Some(edit) = self.edit.as_mut() {
             if edit.session.undo().is_ok_and(|label| label.is_some()) {
                 edit.session.history.drop_last_undone();
@@ -437,6 +383,9 @@ impl DocxState {
         alt: bool,
         shift: bool,
     ) -> Result<KeyOutcome, String> {
+        if let Some(story) = self.story_mut() {
+            return story.type_key(key, ctrl, meta, alt, shift);
+        }
         self.stamp_track_date();
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         // Word: Ctrl+Left/Right move by word, Ctrl+Up/Down by paragraph (the handle maps Option on
@@ -499,7 +448,23 @@ impl DocxState {
                 })),
                 (bi, off),
             ),
+            // Headers are lined up with tabs. In the text the key goes to the next control.
+            "Tab" if !shift && !self.id_prefix.is_empty() => (
+                "ins",
+                Some(serde_json::json!({
+                    "command": "insertText", "blockIndex": bi, "offset": off, "text": "\t",
+                })),
+                (bi, off + 1),
+            ),
             "Tab" => return Ok(KeyOutcome::Ignored),
+            // Word: a new line of the same paragraph, with no number of its own in a list.
+            "Enter" if shift => (
+                "ins",
+                Some(serde_json::json!({
+                    "command": "insertText", "blockIndex": bi, "offset": off, "text": "\n",
+                })),
+                (bi, off + 1),
+            ),
             // Enter on an empty list item ends the list (one level up when nested).
             "Enter" if in_list && text.is_empty() => (
                 "",
@@ -597,13 +562,37 @@ impl DocxState {
                     && t.offset == off
                     && Some(t.done_len) == self.done_len()
             });
+        let held = self
+            .edit
+            .as_mut()
+            .filter(|_| kind == "ins")
+            .map(|e| e.take_held())
+            .unwrap_or_default();
         self.apply_edit_spec(&spec.to_string())?;
+        if let Some(edit) = self
+            .edit
+            .as_mut()
+            .filter(|_| !held.is_empty() && key != "Enter")
+        {
+            // A format chosen with nothing selected goes on the text typed there, in the same undo step.
+            edit.session
+                .batch("typing", |host: &mut DocxHost| {
+                    nitro_xml_docx::edit::home::format_typed(host, bi, off, off + key.len(), &held)
+                })
+                .map_err(edit_err)?;
+            edit.session.history.merge_last_into_previous();
+        }
         if continues {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
             }
         }
         self.set_caret(caret.0, caret.1);
+        if key == "Enter" {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.hold_formats(held);
+            }
+        }
         self.typing = (!kind.is_empty()).then(|| Typing {
             kind,
             block_id: self.block_id(caret.0),
@@ -949,6 +938,10 @@ impl DocxState {
     /// which re-numbers blocks (`p7` instead of `p6-s1`), so view lookups use
     /// `session.model.blocks` when it matches `host.blocks` in length.
     pub(crate) fn view_block_id(&self, bi: usize) -> String {
+        format!("{}{}", self.id_prefix, self.own_block_id(bi))
+    }
+
+    fn own_block_id(&self, bi: usize) -> String {
         let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
         if edit_len == Some(self.session.model.blocks.len()) {
             if let Some(path) = self
@@ -978,6 +971,7 @@ impl DocxState {
     }
 
     pub(crate) fn block_index_from_view(&self, bid: &str) -> Option<usize> {
+        let bid = bid.strip_prefix(&self.id_prefix)?;
         let edit = self.edit.as_ref()?;
         let host = &edit.session.host;
         let is_para = |b: &Value| b.get("type").and_then(|t| t.as_str()) == Some("paragraph");
@@ -1011,6 +1005,9 @@ impl DocxState {
 
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.caret_json();
+        }
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
             self.view_block_id(bi),
@@ -1019,8 +1016,19 @@ impl DocxState {
         ]))
     }
 
+    /// Where the selection a key made starts (see [`Self::key_anchor`]); taken once.
+    pub(crate) fn take_key_anchor(&mut self) -> Option<serde_json::Value> {
+        match self.story_mut() {
+            Some(story) => story.take_key_anchor(),
+            None => self.key_anchor.take(),
+        }
+    }
+
     /// Code-point length of each run in the caret's paragraph (`getSelection()` run mapping).
     pub fn caret_runs_json(&mut self) -> Option<Vec<usize>> {
+        if let Some(story) = self.story_mut() {
+            return story.caret_runs_json();
+        }
         let (bi, _, _) = self.caret_paragraph()?;
         let edit = self.edit.as_ref()?;
         let block = edit.session.host.block_at(bi)?;
@@ -1036,6 +1044,13 @@ impl DocxState {
         shown_before: usize,
         shown_total: usize,
     ) -> bool {
+        if self.in_story(block_id) {
+            let story = self.story_mut();
+            return story
+                .is_some_and(|s| s.set_caret_from_view(block_id, shown_before, shown_total));
+        }
+        // A place in the document's own text.
+        self.close_story();
         let Some(bi) = self.block_index_from_view(block_id) else {
             return false;
         };
@@ -1087,220 +1102,40 @@ impl DocxState {
         start: (&str, usize, usize),
         end: (&str, usize, usize),
     ) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.delete_range(start, end);
+        }
         self.stamp_track_date();
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
-        // Normalise direction: from < to
-        let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
-            (bi1, off1, bi2, off2)
-        } else {
-            (bi2, off2, bi1, off1)
-        };
-        if bi_from == bi_to && off_from == off_to {
-            return self.caret_json(); // collapsed — nothing to delete
-        }
-        self.typing = None;
-        let blocks = self.edit.as_ref()?.session.host.blocks.len();
-        if bi_from != bi_to && bi_to >= blocks {
-            // A selection that ends inside a table cell: joining across the cell edge is not
-            // modelled, so nothing is deleted rather than half of it.
-            return None;
-        }
-        if bi_from == bi_to {
-            // Single paragraph: one deleteText step.
-            let spec = serde_json::json!({
-                "command": "deleteText",
-                "blockIndex": bi_from,
-                "start": off_from,
-                "end": off_to,
-            });
-            self.apply_edit_spec(&spec.to_string()).ok()?;
-        } else {
-            // Multi-paragraph: use a batch so the whole deletion is one undo step.
-            let edit = self.edit.as_mut()?;
-            edit.session
-                .batch("deleteRange", |host: &mut DocxHost| {
-                    // 1. Delete prefix of last paragraph [0, off_to).
-                    let len_to = paragraph_text(&host.blocks[bi_to]).len();
-                    let off_to_c = off_to.min(len_to);
-                    if off_to_c > 0 {
-                        delete_text(host, bi_to, 0, off_to_c)?;
-                    }
-                    // 2. Delete suffix of first paragraph [off_from, len).
-                    let len_from = paragraph_text(&host.blocks[bi_from]).len();
-                    let off_from_c = off_from.min(len_from);
-                    if off_from_c < len_from {
-                        delete_text(host, bi_from, off_from_c, len_from)?;
-                    }
-                    // 3. For every block between bi_from+1 and bi_to (inclusive):
-                    //    clear its text, then join it into bi_from.
-                    for _ in bi_from..bi_to {
-                        let next = bi_from + 1;
-                        let len_next = paragraph_text(&host.blocks[next]).len();
-                        if len_next > 0 {
-                            delete_text(host, next, 0, len_next)?;
-                        }
-                        join_paragraph(host, bi_from)?;
-                    }
-                    Ok(())
-                })
-                .ok()?;
-            edit.set_caret_block(bi_from, off_from);
-            return self.caret_json();
-        }
-        self.set_caret(bi_from, off_from);
-        self.caret_json()
-    }
-
-    /// Toggle bold/italic/underline/strike on exactly the selected characters as one undo step
-    /// (#523). Positions are `(block_id, shown_before, shown_total)`. Returns the caret JSON, or
-    /// None when `cmd` is not a character toggle or the range is empty.
-    pub fn format_range(
-        &mut self,
-        cmd: &str,
-        start: (&str, usize, usize),
-        end: (&str, usize, usize),
-    ) -> Option<serde_json::Value> {
-        let change = RangeChange::of(cmd)?;
-        let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
-        let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
-        let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
-            (bi1, off1, bi2, off2)
-        } else {
-            (bi2, off2, bi1, off1)
-        };
-        if bi_from == bi_to && off_from == off_to {
-            return None;
+        if (bi1, off1) == (bi2, off2) {
+            return self.caret_json(); // collapsed: nothing to delete
         }
         self.typing = None;
         let edit = self.edit.as_mut()?;
-        if bi_from != bi_to && bi_to >= edit.session.host.blocks.len() {
-            return None; // a selection ending in a table cell: not modelled
+        let pictures = |b: &Value| {
+            let runs = b.get("runs").and_then(Value::as_array);
+            runs.is_some_and(|r| r.iter().any(|r| r.get("image").is_some()))
+        };
+        if bi1 == bi2 && !edit.session.host.block_at(bi1).is_some_and(pictures) {
+            // Text of one paragraph: a step that keeps that paragraph alone.
+            let (from, to) = (off1.min(off2), off1.max(off2));
+            let spec = serde_json::json!({
+                "command": "deleteText", "blockIndex": bi1, "start": from, "end": to,
+            });
+            self.apply_edit_spec(&spec.to_string()).ok()?;
+            self.set_caret(bi1, from);
+            return self.caret_json();
         }
-        edit.session
-            .batch(change.label(), |host: &mut DocxHost| {
-                // Slice of each paragraph inside the selection (non-paragraphs are skipped).
-                let mut slices = Vec::new();
-                let last = if bi_from == bi_to {
-                    bi_to
-                } else {
-                    bi_to.min(host.blocks.len().saturating_sub(1))
-                };
-                for bi in bi_from..=last {
-                    let Some(block) = host.block_at(bi) else {
-                        continue;
-                    };
-                    if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
-                        continue;
-                    }
-                    let len = paragraph_text(block).len();
-                    let a = if bi == bi_from { off_from.min(len) } else { 0 };
-                    let b = if bi == bi_to { off_to.min(len) } else { len };
-                    if a < b {
-                        slices.push((bi, a, b));
-                    }
-                }
-                let mut patch = serde_json::Map::new();
-                match &change {
-                    RangeChange::Font(name) => {
-                        patch.insert("fontFamily".into(), serde_json::json!(name));
-                    }
-                    RangeChange::Size(pt) => {
-                        patch.insert("fontSize".into(), serde_json::json!(pt));
-                    }
-                    RangeChange::Step(grow) => {
-                        for (bi, a, b) in slices {
-                            step_font_range(host, bi, a, b, *grow)?;
-                        }
-                        return Ok(());
-                    }
-                    RangeChange::Toggle(key) => {
-                        // Word: if the whole selection already has it, turn it off; otherwise on.
-                        let on = !slices
-                            .iter()
-                            .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
-                        patch.insert((*key).into(), serde_json::json!(on));
-                        if *key == "underline" {
-                            patch.insert("underlineStyle".into(), serde_json::json!(""));
-                        }
-                    }
-                }
-                for (bi, a, b) in slices {
-                    format_text_range(host, bi, a, b, &patch)?;
-                }
-                Ok(())
+        // One batch, so the whole deletion is one undo step.
+        let ((block, offset), _) = edit
+            .session
+            .batch("deleteRange", |host: &mut DocxHost| {
+                delete_range(host, (bi1, off1), (bi2, off2))
             })
             .ok()?;
-        // The runs were cut at the selection's edges: the font boxes show the run the caret is in now.
-        self.set_caret(bi2, off2);
+        self.set_caret(block, offset);
         self.caret_json()
-    }
-
-    /// Apply a paragraph style to every paragraph the selection touches, as one undo step (#928).
-    /// `cmd` is `home.style-apply=<styleId>` or one of the fixed `home.style-*` buttons. Returns the
-    /// caret JSON; `Ok(None)` when `cmd` is not a style command or the selection is not modelled;
-    /// `Err` for a style the document does not define.
-    pub fn style_range(
-        &mut self,
-        cmd: &str,
-        start: (&str, usize, usize),
-        end: (&str, usize, usize),
-    ) -> Result<Option<serde_json::Value>, String> {
-        let style_id = match cmd.strip_prefix("home.style-apply=") {
-            Some(id) => id,
-            None => match canonical_command(cmd) {
-                "style-normal" => "Normal",
-                "style-title" => "Title",
-                "style-heading-1" => "Heading1",
-                "style-heading-2" => "Heading2",
-                "style-heading-3" => "Heading3",
-                _ => return Ok(None),
-            },
-        };
-        let Some((bi1, _)) = self.view_to_block(start.0, start.1, start.2) else {
-            return Ok(None);
-        };
-        let Some((bi2, _)) = self.view_to_block(end.0, end.1, end.2) else {
-            return Ok(None);
-        };
-        let (bi_from, bi_to) = (bi1.min(bi2), bi1.max(bi2));
-        self.typing = None;
-        let Some(edit) = self.edit.as_mut() else {
-            return Ok(None);
-        };
-        if bi_from != bi_to && bi_to >= edit.session.host.blocks.len() {
-            return Ok(None); // a selection ending in a table cell: not modelled
-        }
-        // The gallery checks its own id; the fixed buttons predate the check and keep their behaviour.
-        if cmd.starts_with("home.style-apply=")
-            && !nitro_xml_docx::paragraph_style_defined(
-                edit.session.host.paragraph_styles.as_ref(),
-                style_id,
-            )
-        {
-            return Err(format!(
-                "paragraph style \"{style_id}\" is not defined in this document"
-            ));
-        }
-        let targets: Vec<usize> = (bi_from..=bi_to)
-            .filter(|&bi| {
-                edit.session.host.block_at(bi).is_some_and(|b| {
-                    b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-                        && b.get("style").and_then(|v| v.as_str()) != Some(style_id)
-                })
-            })
-            .collect();
-        if !targets.is_empty() {
-            edit.session
-                .batch(format!("style {style_id}"), |host: &mut DocxHost| {
-                    for &bi in &targets {
-                        nitro_xml_docx::edit::format::set_paragraph_style(host, bi, style_id)?;
-                    }
-                    Ok(())
-                })
-                .map_err(edit_err)?;
-        }
-        Ok(self.caret_json())
     }
 
     /// Delete the selected range and insert `key`, atomically as a single undo step (#561).
@@ -1311,6 +1146,9 @@ impl DocxState {
         end: (&str, usize, usize),
         key: &str,
     ) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.delete_range_and_type(start, end, key);
+        }
         let len_before = self
             .edit
             .as_ref()
@@ -1342,6 +1180,9 @@ impl DocxState {
         end: (&str, usize, usize),
         text: &str,
     ) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_mut() {
+            return story.replace_range_text(start, end, text);
+        }
         let len_before = self.edit.as_ref()?.session.history.done().len();
         self.delete_range(start, end)?;
         let (bi, off, _) = self.caret_paragraph()?;
@@ -1361,17 +1202,37 @@ impl DocxState {
         self.caret_json()
     }
 
-    /// Paste plain text at the caret, or over the selection `start..end` (view positions), as ONE
+    /// The text of the selection `a..b` (view positions) with its look, for the clipboard: `docx-copy`. `None` when
+    /// it has no text or crosses a table cell edge.
+    pub fn copy_rich(&self, a: ViewPos, b: ViewPos) -> Option<serde_json::Value> {
+        if let Some(story) = self.story_ref() {
+            return story.copy_rich(a, b);
+        }
+        let (a, b) = (
+            self.view_to_block(a.0, a.1, a.2)?,
+            self.view_to_block(b.0, b.1, b.2)?,
+        );
+        let host = &self.edit.as_ref()?.session.host;
+        nitro_xml_docx::edit::clip::capture(host, a, b)
+    }
+
+    /// Paste text at the caret, or over the selection `start..end` (view positions), as ONE
     /// `pasteText` command: line breaks become paragraph breaks, one undo step. The caller runs
     /// `refresh_view` once afterwards. Returns the caret JSON after the pasted text.
     pub fn paste_text(
         &mut self,
         sel: Option<(ViewPos, ViewPos)>,
         text: &str,
+        rich: Option<&serde_json::Value>,
     ) -> Result<(Option<serde_json::Value>, usize), String> {
+        if let Some(story) = self.story_mut() {
+            return story.paste_text(sel, text, rich);
+        }
         self.stamp_track_date();
         self.typing = None;
-        let pasted = nitro_xml_docx::edit::paste::paste_lines(text).map_err(edit_err)?;
+        // The look comes with its own text (`docx-copy`, or another program's HTML).
+        let own = rich.and_then(nitro_xml_docx::edit::clip::RichText::parse);
+        let rich = rich.filter(|_| own.is_some());
         let (from, to) = match sel {
             Some((a, b)) => {
                 let a = self.view_to_block(a.0, a.1, a.2).ok_or_else(|| {
@@ -1388,8 +1249,15 @@ impl DocxState {
                 ((bi, off), None)
             }
         };
+        let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
+        let own = own.map(|r| r.fit(host, from));
+        let pasted = match &own {
+            Some(own) => own.text(),
+            None => nitro_xml_docx::edit::paste::paste_lines(text),
+        }
+        .map_err(edit_err)?;
         let mut args = serde_json::json!({
-            "blockIndex": from.0, "offset": from.1, "text": text,
+            "blockIndex": from.0, "offset": from.1, "text": text, "rich": rich, "width": self.column_width(),
         });
         if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
             obj.insert("endBlockIndex".into(), to.0.into());
@@ -1404,7 +1272,10 @@ impl DocxState {
         };
         let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
         let land_cell = host.cell_path(land.0);
-        let from_end = host.blocks.len().saturating_sub(land.0 + 1);
+        let from_end = host
+            .blocks
+            .len()
+            .saturating_sub(to.map_or(land.0, |t| t.0) + 1);
         let tail = self.paragraph_len(land.0).saturating_sub(land.1);
         let edit = self.edit.as_mut().ok_or("no edit session")?;
         edit.dispatch_command("pasteText", &args)
@@ -1418,7 +1289,10 @@ impl DocxState {
                     ..p
                 })
                 .ok_or("the table cell lost a paragraph")?,
-            None if tracked_range => host.blocks.len().saturating_sub(from_end + 1),
+            // The tables of the paste stand before it, and add blocks too.
+            None if tracked_range || own.is_some_and(|o| !o.tables.is_empty()) => {
+                host.blocks.len().saturating_sub(from_end + 1)
+            }
             None => land.0 + n,
         };
         let last = pasted.tail_len();
@@ -1442,6 +1316,14 @@ impl DocxState {
 
     /// [`Self::refresh_view`], saying whether the incremental path did it.
     pub(crate) fn refresh_view_reporting(&mut self, original: &[u8]) -> Result<bool, String> {
+        if self.story.is_some() {
+            return self.refresh_story(original);
+        }
+        self.refresh_document(original)
+    }
+
+    /// The view of the document's own text.
+    pub(crate) fn refresh_document(&mut self, original: &[u8]) -> Result<bool, String> {
         let result = match self.refresh_view_incremental() {
             Ok(true) => Ok(true),
             Ok(false) => self.refresh_view_full(original).map(|()| false),
@@ -1464,9 +1346,11 @@ impl DocxState {
         // flush_pending_body is a no-op when body_truncated is already false.
         let mut next = Self::open(&bytes)?;
         next.flush_pending_body(&bytes)?;
+        next.session.set_marks(self.session.marks());
         if self.adopt_edited_paragraphs(&mut next)? {
             return Ok(());
         }
+        next.session.set_active_story(self.session.active_story());
         let active = self.active;
         let zoom = self.zoom;
         let review_mode = self.session.review_mode;
@@ -1488,7 +1372,13 @@ impl DocxState {
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
+        next.picked = self.picked.take();
+        next.toc_pending = self.toc_pending;
         next.review_author = author;
+        // A header's text is a document of its own that must stay known as one.
+        next.id_prefix = std::mem::take(&mut self.id_prefix);
+        next.shown_fields = self.shown_fields.take();
+        next.session.now = self.session.now;
         next.zoom = zoom;
         let n = next.page_count();
         if n > 0 {
@@ -1505,540 +1395,30 @@ impl DocxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
-        let pressed = edit.pressed_commands();
-        let strip = command_ribbon(
-            "Document",
-            &[
-                RibbonItem {
-                    id: "file.save",
-                    label: "Save",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "edit.undo",
-                    label: "Undo",
-                    enabled: edit.session.can_undo(),
-                },
-                RibbonItem {
-                    id: "edit.redo",
-                    label: "Redo",
-                    enabled: edit.session.can_redo(),
-                },
-                RibbonItem {
-                    id: "home.cut",
-                    label: "Cut",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.copy",
-                    label: "Copy",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.paste",
-                    label: "Paste",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bold",
-                    label: "Bold",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.italic",
-                    label: "Italic",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.underline",
-                    label: "Underline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.double-underline",
-                    label: "Double Underline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.caps",
-                    label: "All Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.small-caps",
-                    label: "Small Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.double-strike",
-                    label: "Double Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.hidden",
-                    label: "Hidden",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.expand-spacing",
-                    label: "Expand",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.condense-spacing",
-                    label: "Condense",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.scale-up",
-                    label: "Scale Up",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.scale-down",
-                    label: "Scale Down",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.strikethrough",
-                    label: "Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.highlight",
-                    label: "Highlight",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.subscript",
-                    label: "Subscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.superscript",
-                    label: "Superscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-name",
-                    label: "Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.indent",
-                    label: "Increase Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.outdent",
-                    label: "Decrease Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.indent-right",
-                    label: "Increase Right Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.outdent-right",
-                    label: "Decrease Right Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.line-spacing",
-                    label: "Line Spacing",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shading",
-                    label: "Shade",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-bottom",
-                    label: "Bottom Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-top",
-                    label: "Top Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-left",
-                    label: "Left Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-right",
-                    label: "Right Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-double",
-                    label: "Double Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-dash",
-                    label: "Dashed Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.border-dot",
-                    label: "Dotted Border",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.landscape",
-                    label: "Landscape",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.narrow-margins",
-                    label: "Narrow Margins",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.moderate-margins",
-                    label: "Moderate Margins",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.wide-margins",
-                    label: "Wide Margins",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.page-a4",
-                    label: "A4",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.page-legal",
-                    label: "Legal",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-all",
-                    label: "All Markup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-simple",
-                    label: "Simple Markup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-final",
-                    label: "No Markup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.view-original",
-                    label: "Original",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.accept",
-                    label: "Accept",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.reject",
-                    label: "Reject",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.prev",
-                    label: "Previous Change",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.next",
-                    label: "Next Change",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.accept-all",
-                    label: "Accept All",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "review.reject-all",
-                    label: "Reject All",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.page-break-before",
-                    label: "Page Break Before",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.space-before",
-                    label: "Space Before",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.space-after",
-                    label: "Space After",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.hanging-indent",
-                    label: "Hanging",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.first-line",
-                    label: "First Line",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bullets",
-                    label: "Bullets",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-left",
-                    label: "Align Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-center",
-                    label: "Center",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-right",
-                    label: "Align Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-justify",
-                    label: "Justify",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.numbering",
-                    label: "Numbering",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-normal",
-                    label: "Normal",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-title",
-                    label: "Title",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-heading-1",
-                    label: "Heading 1",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-heading-2",
-                    label: "Heading 2",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.style-heading-3",
-                    label: "Heading 3",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-size",
-                    label: "Font Size",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.grow-font",
-                    label: "Grow Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shrink-font",
-                    label: "Shrink Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-color",
-                    label: "Font Color",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-row",
-                    label: "Insert Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-row",
-                    label: "Delete Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-column",
-                    label: "Insert Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-column",
-                    label: "Delete Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.cell-text",
-                    label: "Cell Text",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.table",
-                    label: "Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.picture",
-                    label: "Picture",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.equation",
-                    label: "Equation",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.page-break",
-                    label: "Page Break",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete",
-                    label: "Delete Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.row-above",
-                    label: "Insert Above",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.row-below",
-                    label: "Insert Below",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.col-left",
-                    label: "Insert Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.col-right",
-                    label: "Insert Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-row",
-                    label: "Delete Rows",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-column",
-                    label: "Delete Columns",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-table",
-                    label: "Delete Table",
-                    enabled: true,
-                },
-            ],
-            &pressed,
-        );
+        // The controls show the text the caret is in: the header's while one is open.
+        let text = self.story_ref().unwrap_or(self);
+        let shown = text.edit.as_ref().unwrap_or(edit);
+        let pressed = shown.pressed_commands();
+        let item = |id, label, enabled| RibbonItem { id, label, enabled };
+        let mut items = vec![
+            item("file.save", "Save", true),
+            item("edit.undo", "Undo", edit.session.can_undo()),
+            item("edit.redo", "Redo", edit.session.can_redo()),
+        ];
+        items.extend(crate::docx_ribbon::items().map(|(id, label)| item(id, label, true)));
+        let strip = command_ribbon("Document", &items, &pressed);
         // The caret paragraph's style rides the same chrome refresh as the toggles above; the
         // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
         // The Font box shows the caret run's font from here (`data-pfont`, as PowerPoint and Excel do).
-        let (font, pt) = edit.caret_font();
+        let (font, pt) = shown.caret_font();
         format!(
-            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"></span>",
-            esc(&edit.caret_style_id()),
+            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"></span>{}",
+            esc(&shown.caret_style_id()),
             esc(&font),
-            pt
+            pt,
+            self.ribbon_state()
         )
     }
-}
-
-/// What a character command does to the selected text.
-enum RangeChange {
-    /// `home.font-name=<name>`: set, not toggled.
-    Font(String),
-    /// `home.font-size=<pt>`.
-    Size(f64),
-    /// Grow Font (`true`) and Shrink Font.
-    Step(bool),
-    /// Bold, italic, underline, strikethrough, by their run key.
-    Toggle(&'static str),
-}
-
-impl RangeChange {
-    fn of(cmd: &str) -> Option<Self> {
-        if let Some(name) = cmd.strip_prefix("home.font-name=") {
-            return font_name_arg(name).ok().map(Self::Font);
-        }
-        if let Some(size) = cmd.strip_prefix("home.font-size=") {
-            return font_size_arg(size).ok().map(Self::Size);
-        }
-        Some(match canonical_command(cmd) {
-            "grow-font" => Self::Step(true),
-            "shrink-font" => Self::Step(false),
-            "bold" => Self::Toggle("bold"),
-            "italic" => Self::Toggle("italic"),
-            "underline" => Self::Toggle("underline"),
-            "strike" => Self::Toggle("strike"),
-            _ => return None,
-        })
-    }
-
-    /// The name of the undo step.
-    fn label(&self) -> String {
-        match self {
-            Self::Font(name) => format!("font {name}"),
-            Self::Size(pt) => format!("font size {pt}"),
-            Self::Step(true) => "grow font".into(),
-            Self::Step(false) => "shrink font".into(),
-            Self::Toggle(key) => format!("toggle {key}"),
-        }
-    }
-}
-
-/// The size after `home.font-size=`, in points: 1 to 1638 as in Word, to the nearest half point (what `w:sz` holds).
-fn font_size_arg(raw: &str) -> Result<f64, String> {
-    raw.trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|n| (1.0..=1638.0).contains(n))
-        .map(|n| (n * 2.0).round() / 2.0)
-        .ok_or_else(|| {
-            format!(
-                "font_size_invalid: \"{}\" is not a size from 1 to 1638",
-                raw.trim()
-            )
-        })
-}
-
-/// The font name after `home.font-name=`: trimmed, not empty, at most 64 characters, and with
-/// no control characters (Word's own box takes any name the user types).
-fn font_name_arg(raw: &str) -> Result<String, String> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err("font_name_empty: name a font, for example home.font-name=Arial".into());
-    }
-    if name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(format!("font_name_invalid: \"{name}\" is not a font name"));
-    }
-    Ok(name.to_string())
 }
 
 /// Chrome and shortcut ids (`home.bold`) share the xlsx table. The docx editor
@@ -2047,7 +1427,7 @@ fn canonical_command(id: &str) -> &str {
     match id {
         "home.cut" => "cut",
         "home.copy" => "copy",
-        "home.paste" => "paste",
+        "home.paste" | "home.paste-text" => "paste",
         "home.bold" => "bold",
         "home.italic" => "italic",
         "home.underline" => "underline",
@@ -2198,6 +1578,25 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn undoing_a_paste_puts_the_caret_back_where_it_went_in() {
+        // Catches: undoing a paste of several lines leaving the caret in the document's first paragraph, a page away.
+        let mut state = doc_state();
+        let texts = para_texts(&state);
+        let at = (1..texts.len())
+            .find(|&i| state.is_paragraph(i) && texts[i].len() > 4 && texts[i].is_ascii())
+            .expect("a paragraph below the first");
+        state.set_caret(at, 3);
+        let lines: Vec<String> = (0..50).map(|i| format!("#{i}")).collect();
+        state
+            .paste_text(None, &lines.join("\n"), None)
+            .expect("paste");
+        assert_eq!(state.caret_paragraph().map(|(b, _, _)| b), Some(at + 49));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let (block, offset, text) = state.caret_paragraph().expect("caret");
+        assert_eq!((block, offset), (at, 3), "{text}");
     }
 
     #[test]
@@ -2479,7 +1878,10 @@ mod tests {
         let n = para_texts(&state)[0].chars().count();
         // "Page 1 seed=4": select "seed" (chars 7..11).
         let (a, b) = ((bid.as_str(), 7, n), (bid.as_str(), 11, n));
-        assert!(state.format_range("home.bold", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.bold", a, b),
+            Some(Ok(_))
+        ));
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         let bold: Vec<(&str, bool)> = runs
             .as_array()
@@ -2495,7 +1897,10 @@ mod tests {
         assert_eq!(bold, [("Page 1 ", false), ("seed", true), ("=4", false)]);
         assert_eq!(done_len(&state), 1);
         // Toggling again on the all-bold selection turns it off.
-        assert!(state.format_range("home.bold", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.bold", a, b),
+            Some(Ok(_))
+        ));
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         assert!(runs
             .as_array()
@@ -2523,9 +1928,10 @@ mod tests {
         let n = para_texts(&state)[0].chars().count();
         assert!(n > 4, "the first paragraph has text");
         let (a, b) = ((bid.as_str(), 0, n), (bid.as_str(), 4, n));
-        assert!(state
-            .format_range("home.font-name=Courier New", a, b)
-            .is_some());
+        assert!(matches!(
+            state.format_selection("home.font-name=Courier New", a, b),
+            Some(Ok(_))
+        ));
         assert_eq!(done_len(&state), 1, "one undo step");
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         let runs = runs.as_array().unwrap();
@@ -2535,11 +1941,11 @@ mod tests {
             runs[1..].iter().all(|r| r["fontFamily"] != "Courier New"),
             "only the selection changes: {runs:?}"
         );
-        // The caret's run (no selection) takes a name too, and the Font box reports it.
-        state.set_caret(0, 0);
+        // The word the caret is in (no selection) takes a name too, and the Font box reports it.
+        state.set_caret(0, 2);
         state
             .dispatch_chrome("home.font-name=Segoe UI")
-            .expect("named font on the caret run");
+            .expect("named font on the caret's word");
         let html = state.ribbon_html();
         assert!(html.contains("data-pfont=\"Segoe UI\""), "{html}");
         let saved = state.save_bytes(&bytes).expect("save");
@@ -2552,7 +1958,10 @@ mod tests {
         // An empty name is refused and changes nothing.
         let before = done_len(&state);
         assert!(state.dispatch_chrome("home.font-name=  ").is_err());
-        assert!(state.format_range("home.font-name=", a, b).is_none());
+        assert!(matches!(
+            state.format_selection("home.font-name=", a, b),
+            Some(Err(_))
+        ));
         assert_eq!(done_len(&state), before);
     }
 
@@ -2566,7 +1975,10 @@ mod tests {
             .to_owned();
         let n = para_texts(&state)[0].chars().count();
         let (a, b) = ((bid.as_str(), 0, n), (bid.as_str(), 4, n));
-        assert!(state.format_range("home.font-size=10.5", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.font-size=10.5", a, b),
+            Some(Ok(_))
+        ));
         assert_eq!(done_len(&state), 1, "one undo step");
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         assert_eq!(runs[0]["fontSize"], 10.5);
@@ -2574,13 +1986,20 @@ mod tests {
         assert!(state.ribbon_html().contains("data-psize=\"10.5\""));
         // A selection from the middle: the box shows its size, not that of the run it was cut from.
         let c = (bid.as_str(), 6, n);
-        assert!(state.format_range("home.font-size=40", b, c).is_some());
+        assert!(matches!(
+            state.format_selection("home.font-size=40", b, c),
+            Some(Ok(_))
+        ));
         assert!(state.ribbon_html().contains("data-psize=\"40\""));
-        assert!(state.format_range("home.grow-font", a, b).is_some());
+        assert!(matches!(
+            state.format_selection("home.grow-font", a, b),
+            Some(Ok(_))
+        ));
         assert!(state.ribbon_html().contains("data-psize=\"11\""));
+        state.set_caret(0, 2);
         state
             .dispatch_chrome("home.font-size=30")
-            .expect("caret run");
+            .expect("the caret's word");
         assert!(state.ribbon_html().contains("data-psize=\"30\""));
         let saved = state.save_bytes(&bytes).expect("save");
         let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
@@ -2590,7 +2009,10 @@ mod tests {
         for bad in ["", "abc", "NaN", "0", "-3", "1639", "inf"] {
             let cmd = format!("home.font-size={bad}");
             assert!(state.dispatch_chrome(&cmd).is_err(), "{bad}");
-            assert!(state.format_range(&cmd, a, b).is_none(), "{bad}");
+            assert!(
+                matches!(state.format_selection(&cmd, a, b), Some(Err(_))),
+                "{bad}"
+            );
         }
         assert_eq!(done_len(&state), before);
     }
@@ -2631,6 +2053,22 @@ mod tests {
         state.dispatch_chrome("edit.redo").expect("redo");
         assert_eq!(&para_texts(&state)[..3], ["Page 1 a", "b", "cseed=4"]);
         assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
+    fn shift_enter_breaks_the_line_and_keeps_the_paragraph() {
+        // Catches: Shift+Enter starting a new paragraph (and a new number in a list) as Enter does.
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        state
+            .type_key("Enter", false, false, false, true)
+            .expect("shift+enter");
+        type_keys(&mut state, &["a"]);
+        let now = para_texts(&state);
+        assert_eq!(now.len(), before.len());
+        assert_eq!(now[0], "Page 1 \naseed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
     }
 
     #[test]
@@ -2698,35 +2136,33 @@ mod tests {
                 .unwrap_or("")
                 .to_owned()
         };
-        // Selection from inside the first paragraph to the start of the third.
-        let (a, b) = ((id0.as_str(), n0.min(2), n0), (id2.as_str(), 0, n2));
-        let err = state
-            .style_range("home.style-apply=NoSuchStyle", a, b)
-            .unwrap_err();
-        assert!(err.contains("NoSuchStyle"), "{err}");
+        // Selection from inside the first paragraph into the third.
+        let (a, b) = ((id0.as_str(), n0.min(2), n0), (id2.as_str(), 1, n2));
+        let refused = state.format_selection("home.style-apply=NoSuchStyle", a, b);
+        assert!(
+            matches!(&refused, Some(Err(e)) if e.contains("NoSuchStyle")),
+            "a style the document does not have"
+        );
         assert_eq!(done_len(&state), 0);
 
-        assert!(state
-            .style_range("home.style-apply=Quote", a, b)
-            .expect("apply")
-            .is_some());
+        assert!(matches!(
+            state.format_selection("home.style-apply=Quote", a, b),
+            Some(Ok(_))
+        ));
         for &i in &paras {
             assert_eq!(style(&state, i), "Quote", "paragraph {i}");
         }
         assert_eq!(done_len(&state), 1, "one undo step");
         // A fixed button takes the same path.
-        assert!(state
-            .style_range("home.style-heading-2", b, a)
-            .expect("heading 2")
-            .is_some());
+        assert!(matches!(
+            state.format_selection("home.style-heading-2", b, a),
+            Some(Ok(_))
+        ));
         for &i in &paras {
             assert_eq!(style(&state, i), "Heading2", "paragraph {i}");
         }
-        // Not a style command: left to the caret path.
-        assert!(state
-            .style_range("home.bold", a, b)
-            .expect("bold")
-            .is_none());
+        // Not a Home command: left to the caret path.
+        assert!(state.format_selection("insert.page-break", a, b).is_none());
 
         let saved = state.save_bytes(&bytes).expect("save");
         let mut reopened = DocxState::open(&saved).expect("reopen");
@@ -2739,6 +2175,50 @@ mod tests {
         for &i in &paras {
             assert_ne!(style(&state, i), "Quote", "undone paragraph {i}");
         }
+    }
+
+    #[test]
+    fn bold_with_nothing_selected_waits_for_the_typed_text_or_takes_the_word() {
+        // Catches: Ctrl+B with only a caret making the whole paragraph bold (Word bolds the word the caret is in, and at
+        // a word's edge the text typed next), or the typed text needing two presses of Undo.
+        let mut state = doc_state();
+        let text = para_texts(&state)[0].clone();
+        assert!(text.len() > 4, "{text}");
+        let bold = |state: &DocxState| -> String {
+            let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+            let runs = runs.as_array().unwrap().iter();
+            runs.filter(|r| r["bold"] == true)
+                .map(|r| r["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        state.set_caret(0, text.len());
+        state.dispatch_chrome("home.bold").expect("held");
+        assert_eq!(done_len(&state), 0, "nothing changed yet");
+        assert!(state
+            .edit
+            .as_ref()
+            .unwrap()
+            .pressed_commands()
+            .contains(&"home.bold"));
+        type_keys(&mut state, &["n", "e", "w"]);
+        assert_eq!(bold(&state), "new");
+        assert_eq!(done_len(&state), 1, "typing is one undo step");
+        state.dispatch_chrome("home.bold").expect("released");
+        type_keys(&mut state, &[" ", "o"]);
+        assert_eq!(bold(&state), "new", "pressed again, the next text is plain");
+        // Moving away lets go of a format that was only held.
+        state.dispatch_chrome("home.italic").expect("held");
+        state.set_caret(0, 0);
+        assert!(!state
+            .edit
+            .as_ref()
+            .unwrap()
+            .pressed_commands()
+            .contains(&"home.italic"));
+        let word = text.split(' ').next().unwrap();
+        state.set_caret(0, 1);
+        state.dispatch_chrome("home.bold").expect("the word");
+        assert_eq!(bold(&state), format!("{word}new"));
     }
 
     fn paged_state() -> (Vec<u8>, DocxState) {
@@ -2903,7 +2383,7 @@ mod tests {
         state.edit.as_mut().unwrap().session.host.blocks[0]["align"] = serde_json::json!("center");
         let saved_before = state.save_bytes(&bytes).unwrap();
         let before = para_texts(&state);
-        state.paste_text(None, "a\tb\r\nc\rd\n").unwrap();
+        state.paste_text(None, "a\tb\r\nc\rd\n", None).unwrap();
         let after = para_texts(&state);
         assert_eq!(&after[..4], ["Page 1 a\tb", "c", "d", "seed=4"]);
         assert_eq!(after.len(), before.len() + 3);
@@ -2922,6 +2402,258 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_selection_takes_the_tables_and_pictures_in_it() {
+        // Catches: Ctrl+A, Delete doing nothing in a document with a table, pictures left behind, more than one undo step,
+        // cells that cannot be emptied, and Track Changes striking only the first of the selected paragraphs.
+        const NOTES: &[u8] = include_bytes!("../../../../demo/samples/notes.docx");
+        let files: [&[u8]; 4] = [
+            NOTES,
+            include_bytes!("../../../../fixtures/real/docx/python-docx-having-images.docx"),
+            include_bytes!("../../../../fixtures/real/docx/python-docx-blk-paras-and-tables.docx"),
+            include_bytes!("../../../../fixtures/product-test/docx/services_agreement.docx"),
+        ];
+        type End = (String, usize);
+        // A paragraph as the page names it, and its length.
+        let end = |s: &DocxState, bi: usize| -> End {
+            let host = &s.edit.as_ref().unwrap().session.host;
+            let chars = paragraph_text(host.block_at(bi).unwrap()).chars().count();
+            (s.view_block_id(bi), chars)
+        };
+        let open = |bytes: &[u8]| {
+            let mut s = DocxState::open(bytes).expect("open");
+            s.ensure_edit(bytes).expect("edit");
+            s
+        };
+        let delete = |s: &mut DocxState, bytes: &[u8], from: End, to: End| {
+            let caret = s.delete_range((&from.0, 0, from.1), (&to.0, to.1, to.1));
+            assert!(caret.is_some(), "nothing deleted");
+            s.refresh_view(bytes).expect("refresh");
+            DocxState::open(&s.save_bytes(bytes).expect("save")).expect("again")
+        };
+        for (n, bytes) in files.into_iter().enumerate() {
+            let mut s = open(bytes);
+            let count = s.edit.as_ref().unwrap().session.host.blocks.len();
+            let is_table = |at: usize| s.session.model.blocks[at]["type"] == "table";
+            let cells = (count..).take_while(|i| {
+                let host = &s.edit.as_ref().unwrap().session.host;
+                host.cell_path(*i).is_some()
+            });
+            let first = if is_table(0) { count } else { 0 };
+            let last = cells.last().filter(|_| is_table(count - 1));
+            let (from, to) = (end(&s, first), end(&s, last.unwrap_or(count - 1)));
+            let again = delete(&mut s, bytes, from, to);
+            let left = &again.session.model.blocks;
+            assert_eq!(left.len(), 1, "file {n}");
+            assert_eq!(paragraph_text(&left[0]), "", "file {n}");
+            assert!(!left[0].to_string().contains("image"), "file {n}");
+            let history = s.edit.as_mut().unwrap();
+            history.session.undo().expect("undo");
+            assert!(!history.session.can_undo(), "file {n}: one step");
+            assert_eq!(history.session.host.blocks.len(), count, "file {n}");
+        }
+        // Two cells beside each other: they are emptied and the table stays.
+        let mut s = open(NOTES);
+        let (table, _) = table_cells(&s);
+        let cell = |s: &DocxState, row, col| {
+            let path = CellPath {
+                block: table,
+                row,
+                col,
+                para: 0,
+            };
+            let host = &s.edit.as_ref().unwrap().session.host;
+            host.cell_index(path).expect("cell")
+        };
+        let (from, to) = (cell(&s, 1, 1), cell(&s, 2, 2));
+        let (from, to) = (end(&s, from), end(&s, to));
+        let again = delete(&mut s, NOTES, from, to);
+        let rows = &again.session.model.blocks[table]["rows"];
+        for (r, c, empty) in [(1, 1, true), (2, 2, true), (1, 0, false), (3, 1, false)] {
+            let text = paragraph_text(&rows[r][c]["paragraphs"][0]);
+            assert_eq!(text.is_empty(), empty, "row {r}, cell {c}: {text}");
+        }
+        // Tracked: all of it is struck and nothing is gone.
+        let mut s = open(NOTES);
+        s.dispatch_chrome("review.track-on").expect("track");
+        let count = s.edit.as_ref().unwrap().session.host.blocks.len();
+        let (from, to) = (end(&s, 0), end(&s, count - 1));
+        let again = delete(&mut s, NOTES, from, to);
+        let blocks = &again.session.model.blocks;
+        assert_eq!(blocks.len(), count);
+        for block in blocks {
+            let runs = block["runs"].as_array().into_iter().flatten();
+            let kept = runs.filter(|r| r["text"] != "" && r["revision"]["kind"] != "delete");
+            assert_eq!(kept.count(), 0, "{block}");
+        }
+    }
+
+    #[test]
+    fn cells_copied_from_a_table_paste_as_a_table() {
+        // Catches: a selection across table cells copying as plain text, a table inside the selection lost, and a pasted
+        // table without the borders, shading, widths or merged cells of the one it was copied from.
+        let bytes = include_bytes!("../../../../demo/samples/notes.docx").as_slice();
+        let mut state = DocxState::open(bytes).expect("open");
+        state.ensure_edit(bytes).expect("edit");
+        let table_at = |s: &DocxState, from: usize| {
+            let blocks = &s.session.model.blocks;
+            let is_table = |i: &usize| blocks[*i]["type"] == "table";
+            (from..blocks.len()).find(is_table).expect("a table")
+        };
+        // What the page shows of a table, without its names.
+        fn bare(v: &Value) -> Value {
+            match v {
+                Value::Object(o) => o
+                    .iter()
+                    .filter(|(k, _)| !["id", "paraId"].contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), bare(v)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into(),
+                Value::Array(a) => a.iter().map(bare).collect(),
+                other => other.clone(),
+            }
+        }
+        let at = table_at(&state, 0);
+        let paragraph = |s: &DocxState, r: usize, c: usize| {
+            let p = &s.session.model.blocks[at]["rows"][r][c]["paragraphs"][0];
+            let runs = p["runs"].as_array().unwrap().iter();
+            let text: String = runs.filter_map(|r| r["text"].as_str()).collect();
+            (p["id"].as_str().unwrap().to_owned(), text.chars().count())
+        };
+        let rows = state.session.model.blocks[at]["rows"].clone();
+        let (last_row, last_col) = (
+            rows.as_array().unwrap().len() - 1,
+            rows[0].as_array().unwrap().len() - 1,
+        );
+        assert!(last_row >= 2 && last_col >= 1);
+        // The first two cells of the second row become one.
+        let (a, b) = (paragraph(&state, 1, 0), paragraph(&state, 1, 1));
+        let merged = state.format_selection("tablelayout.merge", (&a.0, 0, a.1), (&b.0, b.1, b.1));
+        assert!(merged.expect("merge").is_ok());
+        state.refresh_view(bytes).expect("refresh");
+        let (a, b) = (
+            paragraph(&state, 0, 0),
+            paragraph(&state, last_row, last_col),
+        );
+        let rich = state
+            .copy_rich((&a.0, 0, a.1), (&b.0, b.1, b.1))
+            .expect("rich");
+        assert_eq!(rich["lines"].as_array().map(Vec::len), Some(1));
+        let last = state.session.model.blocks.len() - 1;
+        state.set_caret(last, 0);
+        state.paste_text(None, "", Some(&rich)).expect("paste");
+        state.refresh_view(bytes).expect("refresh");
+        let (from, to) = (&state.session.model.blocks[at], table_at(&state, at + 1));
+        let to = &state.session.model.blocks[to];
+        assert_eq!(bare(&from["rows"]), bare(&to["rows"]));
+        for key in [
+            "style",
+            "borders",
+            "grid",
+            "look",
+            "rowProperties",
+            "widthTwips",
+        ] {
+            assert_eq!(from[key], to[key], "{key}");
+        }
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.refresh_view(bytes).expect("refresh");
+        // One column of two rows; and text before the table brings whole rows with it.
+        let (a, b) = (paragraph(&state, 0, 1), paragraph(&state, 2, 1));
+        let column = state
+            .copy_rich((&a.0, 0, a.1), (&b.0, b.1, b.1))
+            .expect("rich");
+        let cells = |rich: &Value, n: usize| {
+            let rows = rich["lines"][n]["table"]["rows"].as_array().cloned();
+            rows.map(|r| {
+                r.iter()
+                    .map(|r| r.as_array().map_or(0, Vec::len))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(cells(&column, 0), Some(vec![1, 1, 1]));
+        let before = state.session.model.blocks[at - 1]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let both = state
+            .copy_rich((&before, 0, 9), (&a.0, a.1, a.1))
+            .expect("rich");
+        assert!(both["lines"][0]["runs"].is_array());
+        assert_eq!(cells(&both, 1), Some(vec![last_col + 1]));
+    }
+
+    #[test]
+    fn copy_and_paste_keep_the_look_in_the_saved_file_as_one_undo_step() {
+        // Catches: Ctrl+C and Ctrl+V in a document losing bold (the clipboard carried plain text), the look counted as a
+        // second undo step, or an undo that leaves the saved file changed.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let saved = state.save_bytes(&bytes).unwrap();
+        let (id0, id1) = (block_id_at(&state, 0), block_id_at(&state, 1));
+        let t0 = para_texts(&state)[0].chars().count();
+        state
+            .format_selection("home.bold", (&id0, 0, t0), (&id0, 4, t0))
+            .unwrap()
+            .unwrap();
+        let rich = state.copy_rich((&id0, 0, t0), (&id0, 6, t0)).expect("rich");
+        assert_eq!(rich["lines"][0]["runs"][0]["text"], "Page");
+        let t1 = para_texts(&state)[1].chars().count();
+        let steps = done_len(&state);
+        state
+            .paste_text(Some(((&id1, t1, t1), (&id1, t1, t1))), "", Some(&rich))
+            .unwrap();
+        assert_eq!(done_len(&state), steps + 1);
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[1]["runs"].clone();
+        let bold: Vec<_> = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["bold"] == true)
+            .collect();
+        assert_eq!(
+            (bold.len(), &bold[0]["text"]),
+            (1, &serde_json::json!("Page"))
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_pasted_table_is_saved_and_the_caret_lands_after_it() {
+        // Catches: cells copied in Excel missing from the saved file, the caret left inside or before the new table so that
+        // the next key goes to the wrong place, or more than one undo step for the paste.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let saved = state.save_bytes(&bytes).unwrap();
+        let id0 = block_id_at(&state, 0);
+        let before = para_texts(&state);
+        let t0 = before[0].chars().count();
+        let had = state.edit.as_ref().unwrap().session.host.blocks.len();
+        let cell =
+            |t: &str| serde_json::json!([{ "runs": [{ "text": t, "look": { "bold": true } }] }]);
+        let rich = serde_json::json!({ "lines": [{ "table": { "rows": [[cell("Q1"), cell("Q2")], [cell("1"), cell("2")]] } }] });
+        state
+            .paste_text(Some(((&id0, 4, t0), (&id0, 4, t0))), "Q1\tQ2", Some(&rich))
+            .unwrap();
+        assert_eq!(done_len(&state), 1);
+        let blocks = state.edit.as_ref().unwrap().session.host.blocks.clone();
+        assert_eq!(
+            (&blocks[1]["type"], blocks.len()),
+            (&serde_json::json!("table"), had + 2)
+        );
+        assert_eq!(caret_bid(&mut state), block_id_at(&state, 2));
+        assert_eq!(state.caret_json().unwrap()[1], 0);
+        state.refresh_view(&bytes).unwrap();
+        let again = state.save_bytes(&bytes).unwrap();
+        let mut pkg = nitro_xml::opc::opc::Package::open(&again).expect("reopen");
+        let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+        assert!(xml.contains("<w:tbl>") && xml.contains("Q2"), "{xml}");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved);
+    }
+
+    #[test]
     fn catches_paste_over_a_cross_paragraph_selection_keeping_the_old_text() {
         // Catches: pasting over a selection that spans paragraphs leaving part of the selected
         // text or joining the wrong paragraphs, or recording more than one undo step.
@@ -2934,7 +2666,7 @@ mod tests {
         let t2 = before[2].chars().count();
         // From after "Page 1 " in paragraph 0 to 2 chars into paragraph 2.
         let sel = Some(((id0.as_str(), 7, t0), (id2.as_str(), 2, t2)));
-        state.paste_text(sel, "X\nY").unwrap();
+        state.paste_text(sel, "X\nY", None).unwrap();
         let after = para_texts(&state);
         let tail: String = before[2].chars().skip(2).collect();
         assert_eq!(after[0], "Page 1 X");
@@ -2967,9 +2699,11 @@ mod tests {
         let id0 = block_id_at(&state, 0);
         let n = para_texts(&state)[0].chars().count();
         // Property change.
-        assert!(state
-            .format_range("home.bold", (id0.as_str(), 7, n), (id0.as_str(), 11, n))
-            .is_some());
+        let word = ((id0.as_str(), 7, n), (id0.as_str(), 11, n));
+        assert!(matches!(
+            state.format_selection("home.bold", word.0, word.1),
+            Some(Ok(_))
+        ));
         let saved = state.save_bytes(&bytes).unwrap();
         assert_ne!(saved, clean);
         let runs = reopen(&saved).edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
@@ -2996,7 +2730,7 @@ mod tests {
         // Tracked insertion, then its acceptance.
         state.dispatch_chrome("review.author=Ada").unwrap();
         state.dispatch_chrome("review.track-on").unwrap();
-        state.paste_text(None, "zzq").unwrap();
+        state.paste_text(None, "zzq", None).unwrap();
         let saved = state.save_bytes(&bytes).unwrap();
         assert!(
             zip_document_xml(&saved).contains("<w:ins "),
@@ -3027,7 +2761,7 @@ mod tests {
         let t0 = para_texts(&state)[0].chars().count();
         // Select "seed" in "Page 1 seed=4".
         let sel = Some(((id0.as_str(), 7, t0), (id0.as_str(), 11, t0)));
-        state.paste_text(sel, "one\ntwo").unwrap();
+        state.paste_text(sel, "one\ntwo", None).unwrap();
         assert_eq!(done_len(&state), 1);
         let saved = state.save_bytes(&bytes).unwrap();
         let reopened = DocxState::open(&saved).unwrap();
@@ -3082,7 +2816,7 @@ mod tests {
         // recording history instead of being refused with its code.
         let mut state = doc_state();
         for text in ["", "\u{0}\u{1b}"] {
-            let err = state.paste_text(None, text).unwrap_err();
+            let err = state.paste_text(None, text, None).unwrap_err();
             assert!(err.starts_with("paste_bad_argument: "), "{err}");
         }
         let edit = state.edit.as_mut().unwrap();
@@ -3107,7 +2841,7 @@ mod tests {
         let (id0, id1) = (block_id_at(&state, 0), block_id_at(&state, 1));
         let (t0, t1) = (before[0].chars().count(), before[1].chars().count());
         let sel = Some(((id0.as_str(), 7, t0), (id1.as_str(), 3, t1)));
-        state.paste_text(sel, "NEW").unwrap();
+        state.paste_text(sel, "NEW", None).unwrap();
         assert_eq!(done_len(&state), 1);
         let reopened = DocxState::open(&state.save_bytes(&bytes).unwrap()).unwrap();
         let runs: Vec<(String, String)> = reopened.session.model.blocks[0]["runs"]
@@ -3148,7 +2882,7 @@ mod tests {
         // a page break.
         let bytes = fixture_bytes();
         let mut state = doc_state();
-        let (_, removed) = state.paste_text(None, "a\u{B}b\u{C}c\0d").unwrap();
+        let (_, removed) = state.paste_text(None, "a\u{B}b\u{C}c\0d", None).unwrap();
         assert_eq!(removed, 1, "only the NUL is removed and counted");
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         let flat: Vec<(String, String)> = runs

@@ -8,12 +8,15 @@ pub(crate) mod document_xml;
 mod element;
 mod inline;
 pub(crate) mod numbering_part;
+pub mod package_ops;
 mod paragraph;
 pub(crate) mod picture;
+pub(crate) mod refs;
 pub mod revisions;
 mod run;
 mod settings_part;
 mod table;
+mod table_props;
 mod xml_escape;
 
 use nitro_xml_opc::write::PackageWriter;
@@ -26,7 +29,6 @@ use nitro_xml_opc::xml::parse_xml_str;
 use self::apply::apply_model;
 use self::document_xml::{build_document_xml, build_document_xml_from};
 use self::numbering_part::write_numbering;
-use self::picture::write_inline_pictures;
 use self::xml_escape::XML_HEADER;
 
 #[cfg(test)]
@@ -193,13 +195,17 @@ pub fn save_docx_with_options(
         build_document_xml_from(&doc.root, &host.source_document_xml)
     );
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
-    write_inline_pictures(&mut writer, original, host, &mut xml)?;
+    let mut wants = refs::resolve(&mut writer, original, host, &mut xml)?;
     writer.add_text("word/document.xml", xml, Some(CT_DOCUMENT));
-    let mut wants = Vec::new();
     let mut pkg = None;
     if comment_parts::changed(host, &plan) {
         let mut p = Package::open(original).map_err(|e| e.to_string())?;
-        wants = comment_parts::write_parts(&mut writer, &mut p, host, &plan)?;
+        wants.extend(comment_parts::write_parts(
+            &mut writer,
+            &mut p,
+            host,
+            &plan,
+        )?);
         pkg = Some(p);
     }
     settings_part::write_track_setting(&mut writer, original, host, &mut wants)?;
@@ -211,12 +217,23 @@ pub fn save_docx_with_options(
         numbering_part::add_rels(&mut writer, p, &wants)?;
     }
     ensure_gallery_styles(&mut writer, original, host)?;
-    writer.finish().map_err(|e| e.to_string())
+    let saved = writer.finish().map_err(|e| e.to_string())?;
+    package_ops::apply_all(host, saved)
 }
 
-const GALLERY_STYLES: &[&str] = &["Title", "Heading1", "Heading2", "Heading3"];
+const GALLERY_STYLES: &[&str] = &[
+    "Title",
+    "Heading1",
+    "Heading2",
+    "Heading3",
+    "TOCHeading",
+    "TOC1",
+    "TOC2",
+    "TOC3",
+    "Caption",
+];
 
-/// Append Title / Heading definitions the package does not already contain.
+/// Append the definitions of [`GALLERY_STYLES`] in use the package does not already contain.
 fn ensure_gallery_styles(
     writer: &mut PackageWriter<'_>,
     original: &[u8],
@@ -264,6 +281,32 @@ fn ensure_gallery_styles(
 /// drawings or other content the run writer does not model. Used to refuse an edit *before*
 /// the model changes, so nothing is left half-applied (#628).
 pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usize) -> bool {
+    let id_of = |b: &serde_json::Value| b.get("id").and_then(|v| v.as_str()).map(str::to_owned);
+    let Some(id) = host.blocks.get(block_index).and_then(id_of) else {
+        return true;
+    };
+    let Some(base_at) = host
+        .base_blocks
+        .iter()
+        .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+    else {
+        return true; // a new paragraph is written from the model
+    };
+    rewritable_flags(host).get(base_at).copied().unwrap_or(true)
+}
+
+/// Ids of the top-level paragraphs [`paragraph_rewritable`] says no to, for an edit over many paragraphs.
+pub fn unrewritable_ids(host: &crate::edit::host::DocxHost) -> std::collections::HashSet<String> {
+    rewritable_flags(host)
+        .iter()
+        .zip(host.base_blocks.iter())
+        .filter(|(ok, _)| !**ok)
+        .filter_map(|(_, b)| b.get("id").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect()
+}
+
+/// One flag per block of the open package: whether the writer can rewrite it.
+fn rewritable_flags(host: &crate::edit::host::DocxHost) -> std::sync::Arc<Vec<bool>> {
     use nitro_xml_opc::xml::{ns, Element, Node};
     fn body(e: &Element) -> Option<&Element> {
         if e.local == "body" && e.ns.as_deref() == Some(ns::W) {
@@ -274,23 +317,8 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
             _ => None,
         })
     }
-    let Some(id) = host
-        .blocks
-        .get(block_index)
-        .and_then(|b| b.get("id"))
-        .and_then(|v| v.as_str())
-    else {
-        return true;
-    };
-    let Some(base_at) = host
-        .base_blocks
-        .iter()
-        .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(id))
-    else {
-        return true; // a new paragraph is written from the model
-    };
     let source = &host.source_document_xml;
-    let flags = host.rewritable.get_or_build(source, || {
+    host.rewritable.get_or_build(source, || {
         let Ok(doc) = nitro_xml_opc::xml::parse_xml_str(source) else {
             return Vec::new();
         };
@@ -301,8 +329,7 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
             .into_iter()
             .map(|n| n.local != "p" || inline::collect_inline_slots(n).is_some())
             .collect()
-    });
-    flags.get(base_at).copied().unwrap_or(true)
+    })
 }
 
 /// Can the writer change this table's rows and columns without losing content? Looks at the
@@ -509,11 +536,18 @@ mod tests {
     #[test]
     fn catches_inline_picture_missing_from_document_and_media() {
         // Catches: insert picture saving without w:drawing or word/media, so reopen has no image.
-        use crate::edit::drawing::{append_inline_picture, INSERTED_PNG};
+        use crate::edit::drawing::{insert_picture, NewPicture};
         use nitro_xml_opc::opc::Package;
         let bytes = include_bytes!("../../../../../fixtures/generated/docx/pages_10.docx");
         let mut host = DocxHost::open(bytes.as_slice()).expect("open");
-        append_inline_picture(&mut host, 0).expect("picture");
+        const PNG: &[u8] = include_bytes!("../../../../../fixtures/agent-generated/sample.png");
+        insert_picture(
+            &mut host,
+            0,
+            0,
+            NewPicture::new(PNG.to_vec(), "png", 64.0, 48.0),
+        )
+        .expect("picture");
         let saved = save_docx(&host, bytes.as_slice()).expect("save");
         assert_ne!(saved.as_slice(), bytes.as_slice());
         let again = DocxHost::open(&saved).expect("reopen");
@@ -535,7 +569,7 @@ mod tests {
         );
         let mut pkg = Package::open(&saved).expect("pkg");
         let png = pkg.read(part).expect("read").expect("png bytes");
-        assert_eq!(png, INSERTED_PNG);
+        assert_eq!(png, PNG);
     }
 
     #[test]

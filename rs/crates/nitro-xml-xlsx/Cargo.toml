@@ -17,7 +17,9 @@ nitro-xml-opc.workspace = true
 nitro-xml-render.workspace = true
 quick-xml = "0.41"
 memchr = "2"
-regex = "1"
+# REGEXTEST and its kin take the user's pattern: every Unicode class Excel's own (PCRE2) knows stays. The Age and text
+# segmentation classes, which it does not have, are 60 KB of tables left out.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script"] }
 serde_json = "1"
 ryu = "1"
 # Protect Sheet: the password hash of `sheetProtection`.

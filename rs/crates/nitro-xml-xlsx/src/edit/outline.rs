@@ -5,6 +5,7 @@
 //! closed group (the line below or right of it, or above or left when `<outlinePr>` says so). There is no group record:
 //! a group at level N is a run of neighbours whose level is N or more.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::BTreeMap;
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
@@ -157,7 +158,7 @@ fn groups_in(lines: &Lines, axis: Axis, first: bool) -> Vec<Group> {
     if let Some(prev) = last {
         close(&mut open, 0, prev);
     }
-    out.sort_by_key(|g| (g.from, g.level));
+    out.small_sort_by_key(|g| (g.from, g.level));
     out
 }
 

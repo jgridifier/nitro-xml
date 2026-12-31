@@ -34,6 +34,7 @@
 //! validations.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Value};
 
 use crate::address::{parse_range, MAX_COL, MAX_ROW};
@@ -647,7 +648,7 @@ pub fn move_cell_block(
         let sheet = host.sheet_mut(to).map_err(sheet_err)?;
         let mut cells = std::mem::take(&mut sheet.cells);
         cells.extend(taken);
-        cells.sort_by_key(|c| (c.row, c.col));
+        cells.small_sort_by_key(|c| (c.row, c.col));
         sheet.replace_cells(cells);
     }
     // Merges inside the block go with it.

@@ -15,10 +15,11 @@
 //   nf Number format box: its face shows the active cell's format category · c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
 //   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style · gal: named style-gallery tile (label shown, previewed in that style)
 import { DEFAULT_FONT_NAMES } from "../font-names.js";
+import { docxContextTabs, docxTabs } from "./commands-docx.js";
 import { COLOR_SCHEMES, FONT_SCHEMES } from "./theme-variants.js";
-const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
+export const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
 
-const nav = (unit) => ({
+export const nav = (unit) => ({
   g: unit + "s",
   big: [
     { i: "prev", l: "Previous", t: `Previous ${unit.toLowerCase()}`, o: "nav-prev", n: -1 },
@@ -28,12 +29,10 @@ const nav = (unit) => ({
 });
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", a: "dialog", x: "find-close", p: 1 }] };
 /** Word's Home > Editing: Find is the find bar, Replace the Find and Replace dialog (`find-replace.js`). */
-const FIND_REPLACE = { ...find, big: [...find.big, { i: "replace", l: "Replace", t: "Replace: change text throughout the document (Ctrl+H)", tid: "home.replace", fr: "replace" }] };
-/** The chevron half of a split button: opens a menu of this-change / all-changes commands. */
-const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options`, o: `${id}-options`, t: `${l} options: this change or all changes`, m: items });
+export const FIND_REPLACE = { ...find, big: [...find.big, { i: "replace", l: "Replace", t: "Replace: change text throughout the document (Ctrl+H)", tid: "home.replace", fr: "replace" }] };
 /** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */
 const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked changes: show the Reviewing Pane", rc: 1 });
-const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
+export const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
 /** Insert > Symbols (#1434): the Symbol dialog (ribbon/symbol-dialog.js) puts the picked character at the caret. */
 const SYMBOLS = { g: "Symbols", big: [{ i: "symbol", l: "Symbol", t: "Symbol: insert a character that is not on the keyboard", dlg: "symbol" }] };
 /** PowerPoint's Insert > Symbols: Equation (#1441, ribbon/equation-dialog.js) types an equation, or edits the selected one. */
@@ -56,13 +55,13 @@ const shapesMenu = (l) => ({ ...menu("shape", l, [], l), c: "insert.shape", shg:
  * A big split button's lower half (PowerPoint's Paste, New Slide): the label and its arrow open a menu, the icon above
  * keeps the face command. The frame draws the two as one block (`split-main` over `split-arrow`).
  */
-const splitBig = (id, l, items) => ({ i: "chevDown", l, tid: `${id}-options`, o: `${id}-options`, t: `${l} options`, m: items, cls: "split-arrow" });
+export const splitBig = (id, l, items) => ({ i: "chevDown", l, tid: `${id}-options`, o: `${id}-options`, t: `${l} options`, m: items, cls: "split-arrow" });
 /** The names the font box lists when the host sets none (`fontNames`, font-names.js replaces them as the list opens). */
-const FONT_NAMES = DEFAULT_FONT_NAMES;
+export const FONT_NAMES = DEFAULT_FONT_NAMES;
 /** PowerPoint's size list, in points. */
-const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
+export const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
 /** An editable box with a list: the box types a value, the list picks one; both send `<command>=<value>`. */
-const fontBox = (c, i, l, t, box, lt, values) => it(c, i, l, t, { box, lt, m: values.map((v) => ({ c: `${c}=${v}`, i, l: String(v), t: `${t}: ${v}`, tx: 1 })) });
+export const fontBox = (c, i, l, t, box, lt, values) => it(c, i, l, t, { box, lt, m: values.map((v) => ({ c: `${c}=${v}`, i, l: String(v), t: `${t}: ${v}`, tx: 1 })) });
 /** Home > Arrange > Selection Pane (and Shape Format > Arrange): every shape on the slide, to select, hide or rename. */
 const SELECTION_PANE = { i: "selPane", l: "Selection Pane", t: "Selection Pane: list every shape on the slide to select, hide or rename it", sel: 1, p: 1, tid: "selection-pane" };
 /** PowerPoint's Arrange menu: z-order, group, then the Align entries; Duplicate and Delete stay here so the ribbon still reaches them. */
@@ -96,7 +95,7 @@ const ARRANGE_MENU = [
  * arrow opens the picker (color-menu.js). Both carry the command, so both follow its enabled state. `pick` names the
  * picker; `sub` are the picker's Weight and Dashes entries, each `c=<value>`.
  */
-const colorSplit = (c, i, l, pick, extra, sub) => [
+export const colorSplit = (c, i, l, pick, extra, sub) => [
   it(c, i, l, l, { pick, sp: "main", ...extra }),
   { c, i: "chevDown", l: `${l} options`, t: `${l} options`, pick, sp: "arrow", tid: `${c}-options`, ...(sub ? { m: sub } : {}) },
 ];
@@ -113,7 +112,7 @@ const OUTLINE_WEIGHTS = [
   ["6", "6 pt"],
 ].map(([v, l]) => it(`home.shape-outline=weight:${v}`, "outline", l, `Weight ${l}`, { grp: "weight" }));
 /** Shape Outline > Dashes: the preset dashes the renderer draws. `dash` keeps the old Dashed Outline test id. */
-const OUTLINE_DASHES = [
+export const OUTLINE_DASHES = [
   ["solid", "Solid"],
   ["sysDot", "Dot"],
   ["sysDash", "Short Dash"],
@@ -153,7 +152,7 @@ const GRADIENT_DIRECTIONS = [
   ["up", "Linear Up"],
   ["diagonal-bottom-right", "Linear Diagonal - Bottom Right to Top Left"],
 ];
-const FILL_GRADIENTS = [
+export const FILL_GRADIENTS = [
   it("format.gradient=none", "fill", "No Gradient", "No Gradient: a solid fill of the gradient's colour", { grp: "gradient" }),
   ...["light", "dark"].flatMap((v) =>
     GRADIENT_DIRECTIONS.map(([d, l]) => it(`format.gradient=${v}-${d}`, "fill", `${v === "light" ? "Light" : "Dark"}: ${l}`, `Gradient, ${v} variation: ${l}`, { grp: "gradient" })),
@@ -175,33 +174,15 @@ const pptxDrawing = {
     colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
   ],
 };
-const wordStyles = {
-  g: "Styles",
-  rows: [[
-    it("home.style-normal", "styleNormal", "Normal", "Normal", { gal: "normal" }),
-    it("home.style-title", "styleTitle", "Title", "Title", { gal: "title" }),
-    it("home.style-heading-1", "styleH1", "Heading 1", "Heading 1", { gal: "h1" }),
-    it("home.style-heading-2", "styleH2", "Heading 2", "Heading 2", { gal: "h2" }),
-    it("home.style-heading-3", "styleH3", "Heading 3", "Heading 3", { gal: "h3" }),
-  ]],
-};
 const copy = { i: "copy", l: "Copy", t: "Copy (Ctrl+C)", o: "copy" };
 /** Format Painter (#589): click paints once, double-click keeps painting; the ribbon owns the brush mode (`painter.js`). */
-const formatPainter = it(
+export const formatPainter = it(
   "home.format-painter",
   "formatPainter",
   "Format Painter",
   "Format Painter: click to paint once, double-click to keep painting, Esc to stop (Ctrl+Shift+C copies, Ctrl+Shift+V pastes formatting)",
   { p: 1 },
 );
-const editorClip = {
-  g: "Clipboard",
-  big: [
-    it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"),
-    it("home.copy", "copy", "Copy", "Copy (Ctrl+C)"),
-    it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
-  ],
-};
 
 /** PowerPoint Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
 const pptxClip = {
@@ -217,82 +198,12 @@ const pptxClip = {
   ],
 };
 
-// Word / PowerPoint Font: at most two rows (face/size, then emphasis).
-// Less-common effects go in a dropdown. Alignment is not a Font command.
-const wordFont = {
-  g: "Font",
-  rows: [
-    [
-      fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
-      fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
-      it("home.grow-font", "grow", "Grow font", "Increase the font size"),
-      it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
-    ],
-    [
-      it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
-      it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }),
-      it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }),
-      it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
-      it("home.subscript", "subscript", "Subscript", "Subscript", { p: 1 }),
-      it("home.superscript", "superscript", "Superscript", "Superscript", { p: 1 }),
-      it("home.font-color", "color", "Font color", "Set the font color"),
-      it("home.highlight", "highlight", "Highlight", "Text highlight"),
-      menu("smallCaps", "Effects", [
-        it("home.double-underline", "doubleUnderline", "Double underline", "Double underline"),
-        it("home.double-strike", "doubleStrike", "Double strikethrough", "Double strikethrough"),
-        it("home.caps", "caps", "All caps", "All caps"),
-        it("home.small-caps", "smallCaps", "Small caps", "Small caps"),
-        it("home.hidden", "hidden", "Hidden", "Hidden text"),
-        it("home.expand-spacing", "expandSpacing", "Expand", "Expand character spacing"),
-        it("home.condense-spacing", "condenseSpacing", "Condense", "Condense character spacing"),
-        it("home.scale-up", "scaleUp", "Scale up", "Increase character scale"),
-        it("home.scale-down", "scaleDown", "Scale down", "Decrease character scale"),
-      ], "Font effects"),
-    ],
-  ],
-};
-const wordParagraph = {
-  g: "Paragraph",
-  rows: [
-    [
-      it("home.bullets", "bullet", "Bullets", "Bulleted list", { p: 1 }),
-      it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
-      it("home.outdent", "outdent", "Decrease indent"),
-      it("home.indent", "indent", "Increase indent"),
-    ],
-    [
-      it("home.align-left", "left", "Align left", "Align left", { p: 1 }),
-      it("home.align-center", "center", "Center", "Center", { p: 1 }),
-      it("home.align-right", "right", "Align right", "Align right", { p: 1 }),
-      it("home.align-justify", "justify", "Justify", "Justify", { p: 1 }),
-      menu("spacing", "Spacing", [
-        it("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing"),
-        it("home.space-before", "spaceBefore", "Space before", "Add 12 pt space before the paragraph"),
-        it("home.space-after", "spaceAfter", "Space after", "Add 12 pt space after the paragraph"),
-        it("home.hanging-indent", "hanging", "Hanging", "Hanging indent, half an inch"),
-        it("home.first-line", "firstLine", "First line", "First line indent, half an inch"),
-        it("home.indent-right", "indentRight", "Increase right", "Increase the right indent by half an inch"),
-        it("home.outdent-right", "outdentRight", "Decrease right", "Decrease the right indent by half an inch"),
-      ], "Spacing and indents"),
-      menu("borderBottom", "Borders", [
-        it("home.shading", "shade", "Shade", "Shade the paragraph yellow"),
-        it("home.border-bottom", "borderBottom", "Bottom border", "Toggle the paragraph bottom border"),
-        it("home.border-top", "borderTop", "Top border", "Toggle the paragraph top border"),
-        it("home.border-left", "borderLeft", "Left border", "Toggle the paragraph left border"),
-        it("home.border-right", "borderRight", "Right border", "Toggle the paragraph right border"),
-        it("home.border-double", "borderDouble", "Double border", "Toggle a double paragraph bottom border"),
-        it("home.border-dash", "borderDash", "Dashed border", "Toggle a dashed paragraph bottom border"),
-        it("home.border-dot", "borderDot", "Dotted border", "Toggle a dotted paragraph bottom border"),
-      ], "Borders and shading"),
-    ],
-  ],
-};
 /**
  * Character Spacing's list, in points (`a:rPr/@spc` is hundredths): a pick is `home.char-spacing=<points>`. The check shows
  * the caret's or selection's own spacing (`data-pcharspacing` on the chrome; none for a mix). More Spacing opens a dialog
  * for a typed value (spacing-dialog.js).
  */
-const CHAR_SPACINGS = [
+export const CHAR_SPACINGS = [
   ["-3", "Very Tight"],
   ["-1.5", "Tight"],
   ["0", "Normal"],
@@ -300,7 +211,7 @@ const CHAR_SPACINGS = [
   ["6", "Very Loose"],
 ];
 /** Change Case's list: a pick is `home.change-case=<mode>`; the engine rewrites the characters and keeps the runs. */
-const CASE_MODES = [
+export const CASE_MODES = [
   ["sentence", "Sentence case."],
   ["lower", "lowercase"],
   ["upper", "UPPERCASE"],
@@ -364,7 +275,7 @@ const pptxFont = {
  * on the chrome; none when a paragraph inherits its spacing or the paragraphs differ). PowerPoint's last entry, Line Spacing
  * Options, opens its Paragraph dialog; there is no paragraph dialog here yet, so it is left out.
  */
-const LINE_SPACINGS = ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"];
+export const LINE_SPACINGS = ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"];
 /**
  * Align Text and Text Direction (#1423): `home.align-text=<top|middle|bottom>` writes `a:bodyPr/@anchor` on the selected
  * shapes, `home.text-direction=<...>` writes `@vert`. The checks read `data-panchor` / `data-pvert` off the chrome (blank
@@ -386,7 +297,7 @@ const TEXT_DIRECTIONS = [
  * and sets that marker on the paragraphs (never a toggle); None turns the list off. The last entry opens the Bullets
  * and Numbering dialog, which sends the same commands with a JSON answer (`size`, `color`, `startAt`).
  */
-const BULLET_GALLERY = [
+export const BULLET_GALLERY = [
   ["none", "None"],
   ["filled-round", "• Filled Round"],
   ["hollow-round", "o Hollow Round"],
@@ -405,7 +316,7 @@ const bulletsDialog = (v) => ({
   tid: `${v}-dialog`,
 });
 BULLET_GALLERY.push(bulletsDialog("bullets"));
-const NUMBER_GALLERY = [
+export const NUMBER_GALLERY = [
   ["none", "None"],
   ["arabicPeriod", "1. 2. 3."],
   ["arabicParenR", "1) 2) 3)"],
@@ -501,9 +412,11 @@ const pptxSlides = {
     ],
   ],
 };
+/** Home > Editing > Select, of PowerPoint and Word. */
+export const selectMenu = () => menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select");
 const pptxEditing = {
   g: "Editing",
-  big: [find.big[0], menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select")],
+  big: [find.big[0], selectMenu()],
 };
 
 /** Indexed `colorId`s Excel's gridline colour picker writes (`view.gridcolor:<id>`). */
@@ -844,20 +757,25 @@ const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the
 
 /** Excel's size list, in points. */
 const XLSX_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
-/**
- * Excel's Paste options the editor can do (xlsx-paste-modes.js). Paste Special and Paste Link are not here: the editor has
- * no dialog for the first and the model no link for the second.
- */
+/** Excel's Paste gallery as a list (xlsx-paste-modes.js). Its two pictures of cells are not here. */
 const XLSX_PASTE_MENU = [
   it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
-  it("home.paste-values", "paste", "Values", "Paste Values: the displayed text, never a formula"),
-  it("home.paste-formulas", "paste", "Formulas", "Paste Formulas: the copied formulas without a cut's move"),
-  it("home.paste-formatting", "paste", "Formatting", "Paste Formatting: only the formats, merges and conditional formats of the cells copied here"),
-  it("home.paste-transpose", "paste", "Transpose", "Paste Transpose: swap rows and columns of values"),
+  it("home.paste-formulas", "paste", "Formulas", "Paste the formulas; the cells keep their own look"),
+  it("home.paste-formulas-number", "paste", "Formulas & Number Formatting", "Paste the formulas with their number formats"),
+  it("home.paste-no-borders", "paste", "No Borders", "Paste everything except the borders"),
+  it("home.paste-column-widths", "paste", "Keep Source Column Widths", "Paste everything, and make the columns as wide as the copied ones"),
+  it("home.paste-transpose", "paste", "Transpose", "Paste the rows as columns and the columns as rows"),
+  it("home.paste-values", "paste", "Values", "Paste the results, not the formulas"),
+  it("home.paste-values-number", "paste", "Values & Number Formatting", "Paste the results with their number formats"),
+  it("home.paste-values-source", "paste", "Values & Source Formatting", "Paste the results with the whole look of the copied cells"),
+  it("home.paste-formatting", "paste", "Formatting", "Paste only the look of the copied cells"),
+  it("home.paste-link", "paste", "Paste Link", "Paste formulas that read the copied cells, so they follow every change"),
+  it("home.paste-special", "paste", "Paste Special…", "Paste Special: every option, operations and Skip blanks (Ctrl+Alt+V)"),
 ];
 /** Excel's Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
 const XLSX_CLIP = {
   g: "Clipboard",
+  co: 3,
   big: [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), splitBig("paste", "Paste", XLSX_PASTE_MENU)],
   rows: [[it("home.cut", "cut", "Cut", "Cut (Ctrl+X)", { lbl: 1 })], [{ ...copy, lbl: 1 }], [{ ...formatPainter, lbl: 1 }]],
 };
@@ -971,6 +889,7 @@ const XLSX_HOME = [
   },
   {
     g: "Styles",
+    co: 2,
     big: [
       { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_MENU, cfm: 1 },
       { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: tableStyles() },
@@ -978,6 +897,7 @@ const XLSX_HOME = [
   },
   {
     g: "Cells",
+    co: 1,
     big: [
       it("cells.insert", "rowAdd", "Insert", "Insert cells, or the selected rows or columns"),
       splitBig("insert", "Insert", INSERT_MENU),
@@ -988,6 +908,7 @@ const XLSX_HOME = [
   },
   {
     g: "Editing",
+    co: 0,
     big: [
       menu("sum", "AutoSum", [
         it("home.autosum", "sum", "Sum", "Sum (Alt+=)"),
@@ -1169,7 +1090,7 @@ const XLSX_DATA = [
 ];
 
 /** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
-const COMMENT_NAV = [
+export const COMMENT_NAV = [
   { i: "prevComment", l: "Previous", t: "Go to the previous comment", cs: -1 },
   { i: "nextComment", l: "Next", t: "Go to the next comment", cs: 1 },
   { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
@@ -1245,37 +1166,15 @@ export function officeCommandHidden(format, chromeReady, present) {
   return !present;
 }
 
-/** Word's Table Layout tab: rows and columns at the caret's cell. Ids are engine `tablelayout.*` commands. */
-const TABLE_LAYOUT = [
-  {
-    g: "Rows & Columns",
-    big: [
-      it("tablelayout.row-above", "rowAdd", "Insert Above", "Insert a row above the caret's row"),
-      it("tablelayout.row-below", "rowAdd", "Insert Below", "Insert a row below the caret's row"),
-      it("tablelayout.col-left", "colAdd", "Insert Left", "Insert a column to the left of the caret's column"),
-      it("tablelayout.col-right", "colAdd", "Insert Right", "Insert a column to the right of the caret's column"),
-    ],
-  },
-  {
-    g: "Delete",
-    big: [
-      it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the caret's row"),
-      it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the caret's column"),
-      it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table"),
-    ],
-  },
-];
-
-/** Design > Variants > Colors: a built-in scheme (checked against the chrome's `pthc`) with its swatch strip. */
 const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-const THEME_COLORS_MENU = [
+export const THEME_COLORS_MENU = [
   ...COLOR_SCHEMES.map(([name, ...hex]) =>
     it(`design.colors=${JSON.stringify({ scheme: name })}`, "fontColor", name, `Theme colours: ${name}`, { chk: "pthc", v: name, cs: hex, tid: `design.colors-${slug(name)}` }),
   ),
   it("design.colors", "fontColor", "Customize Colors…", "Pick each theme colour", { dlg: "themecolors", tid: "design.colors-custom" }),
 ];
 /** Design > Variants > Fonts: a built-in heading and body pair (checked against the chrome's `pthf`). */
-const THEME_FONTS_MENU = [
+export const THEME_FONTS_MENU = [
   ...FONT_SCHEMES.map(([name, major, minor]) =>
     it(`design.fonts=${JSON.stringify({ scheme: name })}`, "font", name, `Headings: ${major}. Body: ${minor}`, { chk: "pthf", v: name, tid: `design.fonts-${slug(name)}` }),
   ),
@@ -1300,7 +1199,7 @@ const THEMES = [
   ["Slipstream", "Slipstream", "Verdana"],
   ["Aspect", "Aspect", "Cambria"],
 ];
-const THEMES_MENU = THEMES.map(([name, colors, fonts]) =>
+export const THEMES_MENU = THEMES.map(([name, colors, fonts]) =>
   it(`design.theme=${JSON.stringify({ theme: name })}`, "fontColor", name, `Theme ${name}: ${colors} colours, ${fonts} fonts`, {
     cs: (COLOR_SCHEMES.find(([n]) => n === colors) || []).slice(1),
     tid: `design.theme-${slug(name)}`,
@@ -1552,7 +1451,7 @@ const PPTX_TABLE_LAYOUT = [
 ];
 
 /** An entry of the Arrange menu, for another menu to list too (a copy: each menu numbers its own entries). */
-const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
+export const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
 /**
  * A number box of the Size group: a typed value with spinner buttons (ribbon/size-box.js). `sz` names the box:
  * `height`, `width` (inches by default; "5 cm", "72 pt" and the like are read by the engine) or `rotation` (degrees).
@@ -1580,7 +1479,7 @@ const TEXT_BOX_MENU = [
  * its scale; exact sides in percent go through `picture.crop` with `left`/`top`/`right`/`bottom` from code. Reset Picture
  * removes the crop and brings the whole image back.
  */
-const CROP_MENU = [
+export const CROP_MENU = [
   ["1:1", "Square 1:1"],
   ["4:3", "Landscape 4:3"],
   ["3:2", "Landscape 3:2"],
@@ -1755,8 +1654,8 @@ const XLSX_PIVOT_ANALYZE = [
   {
     g: "Group",
     big: [
-      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years"),
-      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date of the column again"),
+      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years, or a column of numbers in steps"),
+      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date or number of the column again"),
     ],
   },
   { g: "Filter", big: [it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this PivotTable by a field", { tid: "pivot.insert-slicer" })] },
@@ -1767,6 +1666,7 @@ const XLSX_PIVOT_ANALYZE = [
       it("pivot.change-source", "pivotSource", "Change Data Source", "Change Data Source: pick other cells or another table for this PivotTable"),
     ],
   },
+  { g: "Calculations", big: [it("pivot.calculated-field", "insertFunction", "Calculated Field", "Calculated Field: a formula over the fields of this PivotTable, for example Profit/Sales")] },
   {
     g: "Actions",
     big: [
@@ -1846,7 +1746,7 @@ const SHAPE_STYLES = SHAPE_STYLE_ROWS.flatMap(([row, rl, look]) =>
   ),
 );
 /** Shape Effects > Shadow (#1285): No Shadow, then PowerPoint's Outer and Inner presets. */
-const SHADOW_PRESETS = [
+export const SHADOW_PRESETS = [
   ["none", "No Shadow", ""],
   ...[
     ["bottom-right", "Bottom Right"],
@@ -1969,11 +1869,14 @@ const arrangeGroup = () => ({
 const sizeGroup = () => ({
   // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
   g: "Size",
+  big: [formatPaneButton()],
   rows: [
     [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height"), sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")],
     [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width"), it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
   ],
 });
+/** Shape Format and Picture Format > Size > Format Pane: every number of the selected shapes in one pane (lazy/pptx-format-pane.js). */
+const formatPaneButton = () => ({ i: "sizeHeight", l: "Format Pane", t: "Format Pane: exact size and position, fill, line, shadow and text box of the selected shapes", fp: 1, p: 1, tid: "format-pane" });
 const altText = () => ({ ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" });
 const PPTX_SHAPE_FORMAT = [
   {
@@ -2018,6 +1921,7 @@ const PPTX_PICTURE_FORMAT = [
  * selected shape, or to the slide; Delete removes the current thread, this slide's or the whole deck's.
  */
 const PPTX_REVIEW = [
+  { g: "Proofing", big: [{ i: "caps", l: "AutoCorrect Options", t: "AutoCorrect Options: capitals, curly quotes and automatic lists as you type", dlg: "autocorrect", tid: "autocorrect-options" }] },
   {
     g: "Comments",
     big: [
@@ -2036,7 +1940,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Header & Footer": "story", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
 
 export function tabsFor(format, unit, edit) {
   // Excel moves between sheets with the tabs under the grid, so its ribbon has no Previous / Next.
@@ -2138,91 +2042,7 @@ export function tabsFor(format, unit, edit) {
             ],
           }
         : format === "docx" && edit
-          ? {
-              Home: [editorClip, wordFont, wordParagraph, wordStyles, FIND_REPLACE],
-              Insert: [
-                {
-                  g: "Pages",
-                  big: [it("insert.page-break", "pageBreak", "Page Break", "Insert a page break")],
-                },
-                {
-                  g: "Tables",
-                  big: [
-                    it("insert.table", "table", "Table", "Insert a table"),
-                    it("table.insert-row", "rowAdd", "Insert Row"),
-                    it("table.delete-row", "rowDel", "Delete Row"),
-                    it("table.insert-column", "colAdd", "Insert Column"),
-                    it("table.delete-column", "colDel", "Delete Column"),
-                    it("table.cell-text", "cellText", "Cell Text", "Set cell text"),
-                    it("table.delete", "tableDel", "Delete Table"),
-                  ],
-                },
-                {
-                  g: "Pictures",
-                  big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
-                },
-                DOC_SYMBOLS,
-              ],
-              Layout: [
-                {
-                  g: "Page Setup",
-                  big: [
-                    it("home.landscape", "landscape", "Landscape", "Toggle landscape page orientation"),
-                    it("home.narrow-margins", "narrowMargins", "Narrow margins", "Narrow the page margins to half an inch"),
-                    it("home.moderate-margins", "moderateMargins", "Moderate margins", "Set the side margins to three quarters of an inch"),
-                    it("home.wide-margins", "wideMargins", "Wide margins", "Widen the side margins to two inches"),
-                    it("home.page-a4", "pageA4", "A4", "Switch the page size to A4"),
-                    it("home.page-legal", "pageLegal", "Legal", "Switch the page size to US Legal"),
-                  ],
-                },
-                {
-                  g: "Breaks",
-                  big: [
-                    it("home.page-break-before", "pageBreakBefore", "Page break before", "Start this paragraph on a new page"),
-                  ],
-                },
-              ],
-              Review: [
-                {
-                  g: "Comments",
-                  big: [
-                    { i: "commentNew", l: "New Comment", t: "Add a comment on the selection (Ctrl+Alt+M)", cm: "new" },
-                    { i: "commentDel", l: "Delete", t: "Delete the current comment and its replies", cm: "delete" },
-                    { i: "commentDone", l: "Resolve", t: "Resolve or reopen the current comment", cm: "resolve" },
-                    ...COMMENT_NAV,
-                  ],
-                },
-                {
-                  g: "Tracking",
-                  big: [
-                    { i: "trackChanges", l: "Track Changes", t: "Record typing and deleting as tracked changes", tc: 1, p: 1 },
-                    { i: "reviewPane", l: "Reviewing Pane", t: "Show or hide the list of tracked changes", rp: 1, p: 1 },
-                    it("review.view-all", "markupAll", "All Markup", "Show insertions and deletions in each reviewer's colour"),
-                    it("review.view-simple", "markupSimple", "Simple Markup", "Show the final text with a bar beside changed lines"),
-                    it("review.view-final", "markupNone", "No Markup", "Show the final text with every change applied"),
-                    it("review.view-original", "markupOriginal", "Original", "Show the text as it was before the changes"),
-                  ],
-                },
-                {
-                  g: "Changes",
-                  big: [
-                    { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
-                    { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
-                    it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
-                    splitMenu("accept", "Accept", [
-                      it("review.accept", "accept", "Accept This Change", "Accept the change at the cursor, or the next one"),
-                      it("review.accept-all", "acceptAll", "Accept All Changes", "Accept every change in the document"),
-                    ]),
-                    it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
-                    splitMenu("reject", "Reject", [
-                      it("review.reject", "reject", "Reject This Change", "Reject the change at the cursor, or the next one"),
-                      it("review.reject-all", "rejectAll", "Reject All Changes", "Reject every change in the document"),
-                    ]),
-                    reviewCount(),
-                  ],
-                },
-              ],
-            }
+          ? docxTabs(DOC_SYMBOLS)
           : viewOnly;
   // Design (#1429): Customize > Slide Size and Format Background. PowerPoint puts it after Insert.
   if (format === "pptx" && edit)
@@ -2262,7 +2082,7 @@ export function tabsFor(format, unit, edit) {
   }
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
-  if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
+  if (format === "docx" && edit) Object.assign(tabs, docxContextTabs());
   if (format === "xlsx" && edit) {
     tabs["Table Design"] = xlsxTableDesign();
     tabs["Chart Design"] = XLSX_CHART_DESIGN;

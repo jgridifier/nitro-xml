@@ -15,7 +15,8 @@ const MAX_SIDE = 75;
 const DEFAULT_DIALOG = { cols: 5, rows: 2 };
 
 /**
- * @param {{ root: HTMLElement, el: any, touched: () => void, fail: (e: unknown) => void }} o
+ * @param {{ root: HTMLElement, el: any, touched: () => void, fail: (e: unknown) => void, insert?: (rows: number, cols: number) => Promise<unknown> }} o
+ *   `insert`: runs the insert where it is a ribbon command (Word)
  */
 export function attachTablePicker(o) {
   const pop = document.createElement("div");
@@ -72,6 +73,7 @@ export function attachTablePicker(o) {
   const refocus = () => (o.el._v || o.el).focus({ preventScroll: true });
   /** One undoable `insert.table` edit of the given size; the new table becomes the selection. */
   async function insertTable(r, c) {
+    if (o.insert) return void (await o.insert(r, c));
     const d = o.el._d;
     if (!d) throw Object.assign(new Error("no slide to insert a table on"), { name: "NitroError", code: "no_slide" });
     d._events && d._events.flushNow && d._events.flushNow();

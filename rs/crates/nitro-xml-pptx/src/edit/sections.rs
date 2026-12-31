@@ -6,6 +6,7 @@
 //! of its own (added, or moved this session) belongs to the section of the slide before it, the first section when it
 //! comes first, so sections stay runs of slides as PowerPoint requires.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde::{Deserialize, Serialize};
 
 use super::host::PptxHost;
@@ -249,7 +250,7 @@ impl PptxHost {
             }
         }
         // Slides follow their sections: a stable sort by section keeps each run's own order.
-        self.slides.sort_by_key(|s| s.section.unwrap_or(0));
+        self.slides.small_sort_by_key(|s| s.section.unwrap_or(0));
         self.sections_changed();
         Ok(())
     }

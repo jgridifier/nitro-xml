@@ -63,6 +63,18 @@ pub fn encode_escapes(text: &str) -> String {
 /// Escapes element text; characters XML cannot carry are dropped.
 pub fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    push_escaped_text(&mut out, text);
+    out
+}
+
+/// [`escape_text`] onto the end of `out`.
+pub fn push_escaped_text(out: &mut String, text: &str) {
+    // Most text has nothing to escape. U+FFFE and U+FFFF start with 0xEF.
+    let plain = |b: &u8| *b >= 0x20 && !matches!(b, b'&' | b'<' | b'>' | 0xEF);
+    if text.as_bytes().iter().all(plain) {
+        out.push_str(text);
+        return;
+    }
     for ch in text.chars() {
         if is_xml_invalid(ch) {
             continue;
@@ -74,7 +86,6 @@ pub fn escape_text(text: &str) -> String {
             _ => out.push(ch),
         }
     }
-    out
 }
 
 /// Escapes an attribute value, including newlines and tabs.
@@ -96,6 +107,37 @@ pub fn escape_attr(text: &str) -> String {
         }
     }
     out
+}
+
+/// A whole number in decimal onto the end of `out`.
+pub fn push_integer(out: &mut String, mut n: u64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend(digits[at..].iter().map(|d| char::from(*d)));
+}
+
+/// A finite number as [`js_number_string`](crate::number_format::js_number_string) writes it, onto the end of `out`.
+pub fn push_number(out: &mut String, n: f64) {
+    // Whole numbers below this are written digit by digit whichever way they are formatted.
+    const WHOLE: f64 = 1e15;
+    if n.fract() == 0.0 && n.abs() < WHOLE && (n != 0.0 || n.is_sign_positive()) {
+        if n < 0.0 {
+            out.push('-');
+        }
+        push_integer(out, n.abs() as u64);
+    } else if n.fract() == 0.0 {
+        out.push_str(&crate::number_format::js_number_string(n));
+    } else {
+        out.push_str(ryu::Buffer::new().format_finite(n));
+    }
 }
 
 /// A number as SpreadsheetML writes it (`String(n)` in JS, `-0` → `0`).
@@ -179,7 +221,7 @@ pub fn relative_target(from_part: &str, to_part: &str) -> String {
 
 #[cfg(test)]
 mod escape_tests {
-    use super::encode_escapes;
+    use super::{encode_escapes, escape_text, push_number};
     use crate::xml_util::decode_escapes;
 
     #[test]
@@ -191,5 +233,42 @@ mod escape_tests {
         assert_eq!(decode_escapes(&encode_escapes(text)), text);
         // Negative control: plain text passes through untouched.
         assert_eq!(encode_escapes("plain_text"), "plain_text");
+    }
+
+    #[test]
+    fn numbers_are_written_as_they_always_were() {
+        // Catches: the short way for whole numbers changing how some number is stored in a saved cell.
+        for n in [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            45_438.0,
+            1511.68,
+            -0.1,
+            1e-7,
+            1.5e-9,
+            999_999_999_999_999.0,
+            1e15,
+            1e16,
+            -1e20,
+            1e21,
+            1.7e308,
+            f64::MIN_POSITIVE,
+            0.1 + 0.2,
+            1_048_576.5,
+        ] {
+            let mut out = String::new();
+            push_number(&mut out, n);
+            assert_eq!(out, crate::number_format::js_number_string(n));
+        }
+    }
+
+    #[test]
+    fn text_with_nothing_to_escape_takes_the_short_way_and_the_rest_does_not() {
+        // Catches: a character XML cannot carry slipping through into a part (Excel refuses the file).
+        assert_eq!(escape_text("a & b < c > d"), "a &amp; b &lt; c &gt; d");
+        assert_eq!(escape_text("x\u{1}y\u{ffff}z\u{fffd}é\n"), "xyz\u{fffd}é\n");
+        assert_eq!(escape_text("plain é 日本"), "plain é 日本");
     }
 }

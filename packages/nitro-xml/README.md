@@ -68,8 +68,8 @@ with `<script type="importmap">` and no build step (see
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.6.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.6.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.7.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.7.0/styles/xlsx-grid-css.js"
   }
 }
 </script>
@@ -746,6 +746,17 @@ own menu instead sets `contextmenu="browser"` on the element (React and the othe
 `contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
 are left to the browser. Removing the attribute brings them back; it is read at each right-click.
 
+### PowerPoint: Format Shape pane and AutoCorrect
+
+Shape Format (or Picture Format) > Format Pane, or Format Shape on a shape's right-click menu, opens a pane with the exact
+size, position, fill, line, shadow, text box and picture settings of the selected shapes. From code the same settings are
+commands: `el.shellAction("cmd", 'format.position={"x":1.5,"y":"3 cm"}')`, `format.width=2.5`,
+`format.shadow={"blur":6,"distance":4,"angle":45,"transparency":60,"color":"C00000"}`, `format.line-transparency=40`.
+
+Typing in PowerPoint is corrected as in PowerPoint: capitals, curly quotes, common slips, and `* ` or `1. ` at the start of
+a paragraph starts a list. Ctrl+Z right after a correction takes it back. Users choose what is corrected in
+Review > AutoCorrect Options; a host turns it all off with `autocorrect="off"` on the element (it applies at once).
+
 ### Excel comments and notes
 
 Review > New Comment (Ctrl+Shift+F2) opens the Comments pane beside the grid with a draft for the active cell:
@@ -764,14 +775,30 @@ const { comments } = await el.getComments(); // every sheet; works in a read-onl
 `nitro-comment-change` tells the host of each change, and `applyEdit` takes the same as commands
 (`XlsxAddCommentEdit` and the ones beside it).
 
+### Excel Paste Special
+
+Home > Paste, the right-click menu and the Paste Options button have Excel's options: formulas, values and formats each on
+their own or together, No Borders, Keep Source Column Widths, Transpose (formulas too) and Paste Link. Ctrl+Alt+V opens the
+Paste Special dialog, which adds Comments and Notes, Validation, Column widths, Add / Subtract / Multiply / Divide, and Skip
+blanks. From code, one `applyEdit` (type: `XlsxPasteCellsEdit`) copies cells the same way, without the clipboard:
+
+```js
+await el.document.applyEdit(JSON.stringify({
+  command: "pasteCells", from: { sheet: 0, range: "A1:D20" }, sheet: 1, row: 0, col: 0, mode: "link",
+}));
+```
+
 ### Excel PivotTables
 
 Insert > PivotTable makes a report from the list around the active cell, on a new sheet or at a cell you
 name. The PivotTable Fields pane beside the grid is laid out as in Excel: tick a field, or drag it into
-Filters, Columns, Rows or Values; a value's menu has Value Field Settings (function, name, number format).
+Filters, Columns, Rows or Values; a value's menu has Value Field Settings (function, name, number format, and Show Values As: a share of a total, a running
+total, or the difference from or share of another item).
 The button on a field heading (Alt+Down on the keyboard) sorts and filters it, the boxes beside row items
 fold them, and the PivotTable Analyze and PivotTable Design tabs hold Refresh, Change Data Source, layouts,
-totals and the built-in styles. Every change is one undo step. As in Excel, editing the data changes nothing
+totals and the built-in styles. Group Field shows a column of dates by days, months, quarters or years, and a column of
+numbers in equal steps. Calculated Field adds a formula over the other fields, such as `Profit/Sales`, worked out on every
+line from the sums there, totals included. Every change is one undo step. As in Excel, editing the data changes nothing
 until Refresh or Data > Refresh All.
 
 The same from code, one `applyEdit` each (types: `XlsxCreatePivotTableEdit` and the ones beside it):
@@ -782,13 +809,19 @@ await el.document.applyEdit(JSON.stringify({
   rows: ["Region"], columns: ["Quarter"], values: [{ field: "Sales", function: "sum", numberFormat: "#,##0" }],
 }));
 await el.document.applyEdit(JSON.stringify({ command: "refreshPivotTables", sheet: 0, all: true }));
+// A margin, ages in tens, and a running total along them.
+await el.document.applyEdit(JSON.stringify({
+  command: "setPivotTable", sheet: 1, pivot: "PivotTable1",
+  calculated: { Margin: "Profit/Sales" }, group: { Age: { by: 10 } }, rows: ["Age"],
+  values: ["Margin", { field: "Sales", showAs: "runTotal", base: "Age", name: "Sales so far" }],
+}));
 ```
 
 `setPivotTable` changes fields, filters, layout and style, and `removePivotTable` takes a report off its
 sheet. A report that would cover other cells is refused with `pivot_would_overwrite` until `replace: true`.
 
 PivotTables that came with a file can be changed the same way. One that uses something Nitro does not work
-out (an outside data source, date groups, calculated fields, "show values as", a timeline) is shown as saved
+out (an outside data source, groups made by hand, calculated items, ranks, a timeline) is shown as saved
 and stays read-only, and the status bar says so. A report nobody changed keeps its parts byte for byte.
 The cells of a report cannot be typed over ("We can't change this part of the PivotTable.", a `nitro-error`
 with code `pivot_cell_read_only`). Inserting or deleting rows, columns or cells at or above a report's last

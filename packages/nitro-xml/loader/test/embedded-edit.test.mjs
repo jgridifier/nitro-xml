@@ -4,15 +4,17 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MANIFEST } from "../lazy/embedded/manifest.js";
+import { PPTX_SPEC } from "../lazy/ribbon/color-menu.js";
+import { DOCX_SPEC } from "../lazy/ribbon/color-spec-docx.js";
 
 const pptxRibbon = readFileSync(
   fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/pptx_edit.rs", import.meta.url)),
   "utf8",
 );
-const docxRibbon = readFileSync(
-  fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/docx_edit.rs", import.meta.url)),
-  "utf8",
-);
+const docxRibbon = ["mod", "home", "insert", "layout", "table", "picture", "references", "design"]
+  .map((name) => readFileSync(fileURLToPath(new URL(`../../../../rs/crates/nitro-xml-wasm/src/docx_ribbon/${name}.rs`, import.meta.url)), "utf8"))
+  .concat(readFileSync(fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/docx_edit.rs", import.meta.url)), "utf8"))
+  .join("\n");
 
 const cmds = (format) => MANIFEST[format].groups.flatMap((g) => g.items).map((it) => it.c).filter(Boolean);
 
@@ -40,7 +42,7 @@ describe("embedded pptx and docx toolbars", () => {
     // Catches: an embedded Word button for a slide command, or a table command the editor does not write.
     const bound = cmds("docx");
     assert.ok(bound.length >= 12);
-    for (const id of bound) assert.ok(docxRibbon.includes(`id: "${id}"`), `${id} is not on the docx ribbon`);
+    for (const id of bound) assert.ok(docxRibbon.includes(`("${id}", "`), `${id} is not on the docx ribbon`);
     for (const id of ["file.save", "edit.undo", "home.cut", "home.copy", "home.paste", "home.bold", "home.strikethrough", "home.highlight", "home.font-color", "home.font-name", "home.indent", "home.outdent", "home.line-spacing", "home.shading", "home.border-bottom", "home.border-top", "home.border-left", "home.border-right", "home.border-double", "home.border-dash", "home.border-dot", "home.landscape", "home.narrow-margins", "home.moderate-margins", "home.wide-margins", "home.page-a4", "home.page-legal", "home.page-break-before", "home.space-before", "home.space-after", "home.hanging-indent", "home.first-line", "home.indent-right", "home.outdent-right", "home.double-underline", "home.caps", "home.small-caps", "home.double-strike", "home.hidden", "home.expand-spacing", "home.condense-spacing", "home.scale-up", "home.scale-down", "home.grow-font", "home.shrink-font", "home.subscript", "home.superscript", "home.align-justify", "home.numbering", "home.bullets", "home.style-normal", "home.style-title", "home.style-heading-1", "home.style-heading-2", "home.style-heading-3", "insert.page-break", "insert.picture", "insert.table", "table.insert-row", "table.delete-row", "table.insert-column", "table.delete-column", "table.cell-text", "table.delete"]) {
       assert.ok(bound.includes(id), `missing embedded docx command ${id}`);
     }
@@ -73,6 +75,24 @@ describe("embedded pptx and docx toolbars", () => {
     assert.ok(!cmds("pptx").includes("home.scale-down"));
     assert.ok(!cmds("pptx").includes("home.shading"));
     assert.ok(!cmds("pptx").includes("home.page-break-before"));
+  });
+
+  it("puts Word's everyday tools before the ones that fold into More", () => {
+    // Catches: Bold sharing a group with forty rare commands, so no width can show it outside the More menu.
+    const ids = MANIFEST.docx.groups.map((g) => g.id);
+    assert.deepEqual(ids.slice(0, 6), ["File", "Clipboard", "Font", "Styles", "Lists", "Alignment"]);
+    assert.equal(ids.at(-1), "View");
+    for (const g of MANIFEST.docx.groups.slice(2, 6)) assert.ok(g.items.length <= 8, `${g.id} is too wide to stay on the bar`);
+    for (const id of ["Table", "More font", "Paragraph", "Borders", "Page setup"]) assert.ok(ids.indexOf(id) > ids.indexOf("Editing"), `${id} folds after Find`);
+  });
+
+  it("opens a colour menu that knows the command of the button", () => {
+    // Catches: Font color painting the text one fixed red with no way to choose, or a button that opens a kind of menu nobody defined.
+    for (const [format, spec] of [["docx", DOCX_SPEC], ["pptx", PPTX_SPEC]]) {
+      const picks = MANIFEST[format].groups.flatMap((g) => g.items).filter((it) => it.pick);
+      assert.ok(picks.some((it) => it.c === "home.font-color"), format);
+      for (const it of picks) assert.equal(spec.kinds[it.pick]?.cmd, it.c, `${format} ${it.c}`);
+    }
   });
 
   it("keeps a shell Copy for a read-only Word or PowerPoint toolbar", () => {

@@ -7,12 +7,14 @@
 //! index per row. Every row is added to its leaf cell once; subtotals and grand totals are the leaves joined together, so
 //! the time goes with the rows of the source and not with the levels of the report.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::fast_hash::FastMap;
 use crate::pivot::{ItemKind, PivotLayout};
+use crate::pivot_calc::{CalcField, Calculator};
 
 /// One distinct value of a source column.
 #[derive(Debug, Clone, PartialEq)]
@@ -149,11 +151,12 @@ pub struct CacheField {
 /// The rows a PivotTable was last worked out from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PivotCache {
-    /// The source's columns, then the fields that groups of dates add.
+    /// The source's columns, then the fields that groups of dates add, then the calculated ones (which have no items).
     pub fields: Vec<CacheField>,
     pub rows: usize,
+    pub calcs: Vec<CalcField>,
     pub groups: Vec<crate::pivot_dates::GroupedField>,
-    /// The dates themselves, for each column in `fields` that shows groups of them.
+    /// The dates or numbers themselves, for each column in `fields` that shows groups of them.
     pub raw: BTreeMap<usize, CacheField>,
 }
 
@@ -280,7 +283,7 @@ impl Agg {
     }
 }
 
-/// Show Values As: a number as it is, or as its share of a total.
+/// Show Values As: a number as it is, as its share of a total, or beside the other items of a base field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShowAs {
     #[default]
@@ -288,15 +291,27 @@ pub enum ShowAs {
     OfTotal,
     OfRow,
     OfColumn,
+    /// Added up along the items of the base field.
+    RunningTotal,
+    /// Less the base item's number.
+    Difference,
+    /// As a share of the base item's number.
+    OfItem,
+    /// The difference as a share of the base item's number.
+    DifferenceShare,
 }
 
 impl ShowAs {
     /// The name in the file (`dataField/@showDataAs`), which is also the name in a command.
-    pub const ALL: [(Self, &'static str); 4] = [
+    pub const ALL: [(Self, &'static str); 8] = [
         (Self::Normal, "normal"),
         (Self::OfTotal, "percentOfTotal"),
         (Self::OfRow, "percentOfRow"),
         (Self::OfColumn, "percentOfCol"),
+        (Self::RunningTotal, "runTotal"),
+        (Self::Difference, "difference"),
+        (Self::OfItem, "percent"),
+        (Self::DifferenceShare, "percentDiff"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -309,6 +324,40 @@ impl ShowAs {
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.iter().find(|a| a.1 == name).map(|a| a.0)
     }
+
+    /// Whether the number shown is a percentage.
+    pub fn is_share(self) -> bool {
+        !matches!(self, Self::Normal | Self::RunningTotal | Self::Difference)
+    }
+
+    /// Whether it is worked out along a base field.
+    pub fn has_base(self) -> bool {
+        matches!(
+            self,
+            Self::RunningTotal | Self::Difference | Self::OfItem | Self::DifferenceShare
+        )
+    }
+
+    /// Whether it is compared with one item of the base field.
+    pub fn has_item(self) -> bool {
+        self.has_base() && self != Self::RunningTotal
+    }
+}
+
+/// The item a number is compared with.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum BaseItem {
+    #[default]
+    Previous,
+    Next,
+    Item(PivotValue),
+}
+
+/// The base field of [`ShowAs`], and its base item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShowBase {
+    pub field: usize,
+    pub item: BaseItem,
 }
 
 /// A field in the Values area.
@@ -317,6 +366,8 @@ pub struct ValueField {
     pub field: usize,
     pub agg: Agg,
     pub show: ShowAs,
+    /// For the ways to show it that have one ([`ShowAs::has_base`]).
+    pub base: Option<ShowBase>,
     /// The caption (`Sum of Sales`).
     pub name: String,
     pub num_fmt: String,
@@ -382,6 +433,46 @@ impl PivotReport {
     /// Whether the report keeps the field's items: it is on an axis, or a slicer filters by it.
     pub fn lists(&self, field: usize) -> bool {
         self.on_axis(field) || self.sliced.contains(&field)
+    }
+
+    /// The same report where the fields have the places `at` gives them. A field with none leaves it, and a number shown
+    /// along one that left is shown as it is.
+    pub fn moved(&self, at: &dyn Fn(usize) -> Option<usize>) -> Self {
+        let list = |fields: &[usize]| fields.iter().filter_map(|f| at(*f)).collect::<Vec<_>>();
+        let items = |all: &BTreeMap<usize, Vec<PivotValue>>| {
+            all.iter()
+                .filter_map(|(f, v)| Some((at(*f)?, v.clone())))
+                .collect()
+        };
+        let value = |v: &ValueField| {
+            let mut v = ValueField {
+                field: at(v.field)?,
+                ..v.clone()
+            };
+            if let Some(base) = &mut v.base {
+                match at(base.field) {
+                    Some(f) => base.field = f,
+                    None => {
+                        v.base = None;
+                        v.show = ShowAs::Normal;
+                    }
+                }
+            }
+            Some(v)
+        };
+        Self {
+            rows: list(&self.rows),
+            cols: list(&self.cols),
+            filters: list(&self.filters),
+            values: self.values.iter().filter_map(value).collect(),
+            hidden: items(&self.hidden),
+            sliced: self.sliced.iter().filter_map(|f| at(*f)).collect(),
+            collapsed: items(&self.collapsed),
+            order: (self.order.iter())
+                .filter_map(|(f, v)| Some((at(*f)?, v.clone())))
+                .collect(),
+            ..self.clone()
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -574,7 +665,7 @@ impl Tree {
     fn sort(&mut self) {
         for i in 0..self.nodes.len() {
             let mut kids = std::mem::take(&mut self.nodes[i].2);
-            kids.sort_by_key(|k| self.nodes[*k].0);
+            kids.small_sort_by_key(|k| self.nodes[*k].0);
             self.nodes[i].2 = kids;
         }
     }
@@ -693,8 +784,8 @@ pub(crate) fn ordered(field: &CacheField, order: &ItemOrder) -> Vec<u32> {
         }
     };
     match order {
-        ItemOrder::Ascending => out.sort_by(by_value),
-        ItemOrder::Descending => out.sort_by(|a, b| {
+        ItemOrder::Ascending => out.small_sort_by(by_value),
+        ItemOrder::Descending => out.small_sort_by(|a, b| {
             // Blank stays last either way.
             let blank = |i: &u32| matches!(field.items[*i as usize], PivotValue::Blank);
             blank(a).cmp(&blank(b)).then_with(|| by_value(b, a))
@@ -706,7 +797,7 @@ pub(crate) fn ordered(field: &CacheField, order: &ItemOrder) -> Vec<u32> {
                 let found = place.get(&field.items[*i as usize].key());
                 found.copied().unwrap_or(usize::MAX)
             };
-            out.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| by_value(a, b)));
+            out.small_sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| by_value(a, b)));
         }
     }
     out
@@ -764,6 +855,156 @@ pub fn rows_behind(
     Some((0..cache.rows).filter(shown).collect())
 }
 
+/// What the lines of one run have in common: the node above the base field's item, and the items below it.
+type RunKey = (usize, Vec<usize>);
+
+/// A value field shown along a base field.
+enum Based {
+    /// The base field is on neither axis: every number is `#N/A`, as in Excel.
+    Nowhere,
+    /// By the nodes of the row and the column.
+    At(FastMap<(usize, usize), Out>),
+}
+
+/// The numbers of the value field `v` shown along its base field: a running total, or the difference from (or the share
+/// of) one item. `place` finds an item among those of its field; `number` gives the plain number where two nodes meet.
+///
+/// A line is compared with the ones that differ from it only in the base field's item, so a month's running total starts
+/// again in every year, and a line that says nothing of the base field (a total over it) shows nothing.
+fn based_on(
+    report: &PivotReport,
+    v: usize,
+    rows: (&Tree, &[AxisLine]),
+    cols: (&Tree, &[AxisLine]),
+    place: &dyn Fn(usize, &PivotValue) -> Option<usize>,
+    number: &dyn Fn(usize, usize) -> Option<Out>,
+) -> Based {
+    let value = &report.values[v];
+    let Some(base) = &value.base else {
+        return Based::Nowhere;
+    };
+    let level_in = |axis: &[usize]| axis.iter().position(|f| *f == base.field);
+    let (level, on_rows) = match (level_in(&report.rows), level_in(&report.cols)) {
+        (Some(level), _) => (level, true),
+        (_, Some(level)) => (level, false),
+        _ => return Based::Nowhere,
+    };
+    let ((tree, lines), (_, others)) = if on_rows { (rows, cols) } else { (cols, rows) };
+    let wanted = match &base.item {
+        BaseItem::Item(item) if value.show.has_item() => match place(base.field, item) {
+            Some(at) => Some(at),
+            None => return Based::Nowhere,
+        },
+        _ => None,
+    };
+    let nodes = |lines: &[AxisLine]| lines.iter().map(|l| l.node).collect::<BTreeSet<usize>>();
+    let (across, listed) = (nodes(others), nodes(lines));
+    // The lines that differ only in the base field's item: by what is above it and what is below.
+    let mut runs: BTreeMap<RunKey, Vec<(usize, usize)>> = BTreeMap::new();
+    for node in 1..tree.nodes.len() {
+        // From the outermost item to the node's own.
+        let mut path = tree.upward(node);
+        path.pop();
+        path.reverse();
+        let Some(&at) = path.get(level) else {
+            continue;
+        };
+        let below = path[level + 1..].iter().map(|n| tree.nodes[*n].0).collect();
+        let (position, above, _) = tree.nodes[at];
+        runs.entry((above, below))
+            .or_default()
+            .push((position, node));
+    }
+    let get = |node: usize, other: usize| {
+        let (row, col) = if on_rows {
+            (node, other)
+        } else {
+            (other, node)
+        };
+        number(row, col).unwrap_or(Out::Empty)
+    };
+    let mut all: FastMap<(usize, usize), Out> = FastMap::default();
+    for ((above, _), mut run) in runs {
+        run.small_sort_by_key(|r| r.0);
+        let kids: Vec<usize> = tree.nodes[above]
+            .2
+            .iter()
+            .map(|k| tree.nodes[*k].0)
+            .collect();
+        for &other in &across {
+            let mut total: Option<Out> = None;
+            for &(position, node) in &run {
+                let mine = get(node, other);
+                let shown = if value.show == ShowAs::RunningTotal {
+                    total = match (total.take(), mine) {
+                        (Some(Out::Error(e)), _) | (_, Out::Error(e)) => Some(Out::Error(e)),
+                        (Some(Out::Number(a, _)), Out::Number(b, _)) => Some(Out::Number(a + b, v)),
+                        (None, Out::Number(b, _)) => Some(Out::Number(b, v)),
+                        (was, _) => was,
+                    };
+                    total.clone().unwrap_or(Out::Empty)
+                } else {
+                    let at = kids.binary_search(&position).unwrap_or(0);
+                    let with = match base.item {
+                        BaseItem::Previous => at.checked_sub(1).map(|i| kids[i]),
+                        BaseItem::Next => kids.get(at + 1).copied(),
+                        BaseItem::Item(_) => wanted,
+                    };
+                    let Some(with) = with else {
+                        // The first line has none before it.
+                        continue;
+                    };
+                    let there = run
+                        .binary_search_by_key(&with, |r| r.0)
+                        .map_or(Out::Empty, |i| get(run[i].1, other));
+                    compared(value.show, mine, there, with == position, v)
+                };
+                if listed.contains(&node) {
+                    let key = if on_rows {
+                        (node, other)
+                    } else {
+                        (other, node)
+                    };
+                    all.insert(key, shown);
+                }
+            }
+        }
+    }
+    Based::At(all)
+}
+
+/// One number beside the base item's.
+fn compared(show: ShowAs, mine: Out, there: Out, itself: bool, v: usize) -> Out {
+    // The base item itself has no difference to show, only its share: all of it.
+    let blank = matches!(mine, Out::Empty) || matches!(there, Out::Empty);
+    if blank && show.is_share() && !itself {
+        // Excel's word for a share of, or in, a place with no data.
+        return Out::Error("#NULL!");
+    }
+    let (a, b) = match (&mine, &there) {
+        (Out::Error(e), _) | (_, Out::Error(e)) => return Out::Error(e),
+        (Out::Empty, Out::Empty) => return Out::Empty,
+        (Out::Number(a, _), Out::Number(b, _)) => (*a, *b),
+        (Out::Number(a, _), _) => (*a, 0.0),
+        (_, Out::Number(b, _)) => (0.0, *b),
+        _ => return Out::Empty,
+    };
+    let share = |n: f64| {
+        if b == 0.0 {
+            Out::Error("#DIV/0!")
+        } else {
+            Out::Number(n / b, v)
+        }
+    };
+    match show {
+        ShowAs::OfItem => share(a),
+        // The base item has no difference from itself.
+        _ if itself => Out::Empty,
+        ShowAs::DifferenceShare => share(a - b),
+        _ => Out::Number(a - b, v),
+    }
+}
+
 /// Work the report out. An error is a message for a person.
 pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, String> {
     // Each axis field's items in display order, the position of every item in it, and whether it is filtered out.
@@ -808,13 +1049,24 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
         });
     }
 
-    // What each item of each value field adds.
-    let pieces: Vec<Vec<Piece>> = report
-        .values
+    // What is added up in every cell: each value field, then the columns the calculated ones are worked out from.
+    let nv = report.values.len();
+    let names: Vec<String> = cache.fields.iter().map(|f| f.name.clone()).collect();
+    let calculator = Calculator::new(&names, cache.first_calc(), &cache.calcs);
+    let mut added: Vec<usize> = report.values.iter().map(|v| v.field).collect();
+    for v in report.values.iter().filter(|v| cache.is_calc(v.field)) {
+        for column in calculator.columns(v.field) {
+            if !added[nv..].contains(&column) {
+                added.push(column);
+            }
+        }
+    }
+    let width = added.len();
+    let pieces: Vec<Vec<Piece>> = added
         .iter()
-        .map(|v| {
+        .map(|f| {
             cache
-                .data(v.field)
+                .data(*f)
                 .items
                 .iter()
                 .map(|item| match item {
@@ -832,7 +1084,6 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
                 .collect()
         })
         .collect();
-    let nv = report.values.len();
 
     // Every row of the source to its leaf.
     let (mut down, mut across) = (Tree::new(), Tree::new());
@@ -845,6 +1096,8 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
             .collect()
     };
     let (row_cols, col_cols) = (columns(&report.rows), columns(&report.cols));
+    // A calculated field has no rows of its own.
+    let columns_of: Vec<&[u32]> = added.iter().map(|f| &cache.data(*f).at[..]).collect();
     for r in 0..cache.rows {
         if out_of
             .iter()
@@ -861,10 +1114,12 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
         let next = leaves.len();
         let base = *leaf_at.entry(key).or_insert(next);
         if base == next {
-            leaves.resize(next + nv.max(1), EMPTY);
+            leaves.resize(next + width.max(1), EMPTY);
         }
-        for (i, piece) in pieces.iter().enumerate() {
-            leaves[base + i].add(piece[cache.data(report.values[i].field).at[r] as usize]);
+        for (i, (piece, at)) in pieces.iter().zip(&columns_of).enumerate() {
+            if let Some(item) = at.get(r) {
+                leaves[base + i].add(piece[*item as usize]);
+            }
         }
     }
     down.sort();
@@ -913,7 +1168,7 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
     let mut sums: Vec<Acc> = Vec::new();
     // In a fixed order, so that a sum's last digits do not depend on the hash.
     let mut order: Vec<((usize, usize), usize)> = leaf_at.into_iter().collect();
-    order.sort_unstable_by_key(|(_, base)| *base);
+    order.small_sort_by_key(|(_, base)| *base);
     for ((r, c), base) in order {
         let ups = across.upward(c);
         for row in down.upward(r) {
@@ -921,15 +1176,52 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
                 let next = sums.len();
                 let at = *totals.entry((row, col)).or_insert(next);
                 if at == next {
-                    sums.resize(next + nv.max(1), EMPTY);
+                    sums.resize(next + width.max(1), EMPTY);
                 }
-                for i in 0..nv {
+                for i in 0..width {
                     let leaf = leaves[base + i];
                     sums[at + i].join(&leaf);
                 }
             }
         }
     }
+
+    // The number of a value field where two nodes meet; `None` where no row of the data is.
+    let number = |v: usize, row: usize, col: usize| -> Option<Out> {
+        let at = *totals.get(&(row, col))?;
+        let value = &report.values[v];
+        if !cache.is_calc(value.field) {
+            return Some(sums[at + v].finish(value.agg, v));
+        }
+        let sum = |column: usize| {
+            let i = added[nv..].iter().position(|f| *f == column);
+            i.map_or(Ok(0.0), |i| {
+                let acc = &sums[at + nv + i];
+                acc.error.map_or(Ok(acc.sum), Err)
+            })
+        };
+        Some(match calculator.value(value.field, &sum) {
+            Ok(n) => Out::Number(n, v),
+            Err(e) => Out::Error(e),
+        })
+    };
+    let based: Vec<Option<Based>> = (0..nv)
+        .map(|v| {
+            report.values[v].show.has_base().then(|| {
+                based_on(
+                    report,
+                    v,
+                    (&down, &row_lines),
+                    (&across, &col_lines),
+                    &|field, item| {
+                        let i = cache.fields[field].find(item)?;
+                        position.get(&field)?.get(i as usize).copied()
+                    },
+                    &|row, col| number(v, row, col),
+                )
+            })
+        })
+        .collect();
 
     // The header band and the labels.
     let label_cols = if report.rows.is_empty() {
@@ -947,14 +1239,14 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
     } else {
         col_lines.len()
     };
-    let width = label_cols + data_cols;
+    let across_width = label_cols + data_cols;
     // Columns only, with nothing to add up: the labels are the whole report.
     let body = if report.rows.is_empty() && nv == 0 {
         0
     } else {
         row_lines.len()
     };
-    let mut cells = vec![vec![Out::Empty; width]; header + body];
+    let mut cells = vec![vec![Out::Empty; across_width]; header + body];
     let caption = |v: usize| Out::Text(report.values[v].name.clone());
     let label = |f: usize, pos: usize| {
         let item = items[&f][pos] as usize;
@@ -1042,11 +1334,17 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
         }
         for (j, across) in col_lines.iter().enumerate() {
             let value = &report.values[across.value];
-            let at = |row: usize, col: usize| {
-                totals
-                    .get(&(row, col))
-                    .map(|at| sums[at + across.value].finish(value.agg, across.value))
-            };
+            let at = |row: usize, col: usize| number(across.value, row, col);
+            if let Some(based) = &based[across.value] {
+                row[label_cols + j] = match based {
+                    Based::Nowhere => Out::Error("#N/A"),
+                    Based::At(all) => all
+                        .get(&(line.node, across.node))
+                        .cloned()
+                        .unwrap_or(Out::Empty),
+                };
+                continue;
+            }
             // Node 0 is the total of its axis.
             let whole = match value.show {
                 ShowAs::Normal => {
@@ -1056,6 +1354,10 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
                     continue;
                 }
                 ShowAs::OfTotal => at(0, 0),
+                ShowAs::RunningTotal
+                | ShowAs::Difference
+                | ShowAs::OfItem
+                | ShowAs::DifferenceShare => continue,
                 ShowAs::OfRow => at(line.node, 0),
                 ShowAs::OfColumn => at(0, across.node),
             };

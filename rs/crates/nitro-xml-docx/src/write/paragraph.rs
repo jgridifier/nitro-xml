@@ -85,6 +85,29 @@ fn same_atom(was: &Value, now: &Value) -> bool {
     ATOM_CONTENT_KEYS.iter().all(|k| was.get(*k) == now.get(*k))
 }
 
+/// Indices of the base's picture runs that are not among `runs` any more, matched in order.
+fn deleted_pictures(base: &[Value], runs: &[Value]) -> Vec<usize> {
+    let mut next = 0;
+    (0..base.len())
+        .filter(|&j| {
+            // A shape or a chart has no picture file and is not one Delete takes away.
+            let part = base[j]
+                .get("image")
+                .and_then(|i| i.get("partName")?.as_str());
+            part.is_some_and(|p| !p.is_empty())
+        })
+        .filter(|&j| {
+            let found = (next..runs.len()).find(|&i| {
+                same_atom(&base[j], &runs[i]) || super::picture::is_edit_of(&base[j], &runs[i])
+            });
+            if let Some(i) = found {
+                next = i + 1;
+            }
+            found.is_none()
+        })
+        .collect()
+}
+
 /// When an edit split, added or removed runs: the file run each model run is written from. A run comes from
 /// the next file run that looks like it, else from the one before it (new text continues the text it
 /// follows; a word made bold is the run it was cut from plus bold). Without this a run past the
@@ -171,6 +194,9 @@ fn write_paragraph_content(
     if field_differs(paragraph, base, "pageBreakBefore") {
         sync_page_break_before(&mut out, paragraph);
     }
+    if field_differs(paragraph, base, "dropCap") {
+        sync_drop_cap(&mut out, paragraph);
+    }
 
     let runs = paragraph
         .get("runs")
@@ -182,12 +208,16 @@ fn write_paragraph_content(
         .filter(|b| b.len() != runs.len() && b.len() == slots.len())
         .and_then(|b| run_sources(runs, b, &slots));
     let mut new_runs: Vec<Element> = Vec::new();
-    // Which source `w:hyperlink` each new run goes back into (index into `slots`).
-    let mut link_slots: Vec<Option<usize>> = Vec::new();
+    // Which `w:hyperlink` each new run goes into.
+    let mut link_slots: Vec<Option<Link>> = Vec::new();
     // Runs the writer copies back as they were, in order. Each must reappear unchanged in the
     // model; one that an edit removed or changed refuses the paragraph rather than saving a
     // broken field or a lost footnote reference.
-    let opaque: Vec<usize> = (0..slots.len()).filter(|j| slots[*j].opaque).collect();
+    // A picture the edit deleted is the one kind that may go.
+    let deleted = base_runs.map_or_else(Vec::new, |b| deleted_pictures(b, runs));
+    let opaque: Vec<usize> = (0..slots.len())
+        .filter(|j| slots[*j].opaque && !deleted.contains(j))
+        .collect();
     let mut next_opaque = 0;
     // Later runs of a wrapper already written with its first run.
     let mut covered = 0usize;
@@ -239,6 +269,17 @@ fn write_paragraph_content(
                         _ => false,
                     },
                 );
+            // The same picture with another size, place, description or file.
+            let edited = base_runs
+                .and_then(|b| b.get(j))
+                .filter(|was| n == 1 && !same && super::picture::is_edit_of(was, run));
+            if let (Some(was), Some(mut el)) = (edited, slots[j].element.clone()) {
+                super::picture::edit_picture_run(&mut el, was, run);
+                new_runs.push(el);
+                link_slots.push(None);
+                next_opaque += 1;
+                continue;
+            }
             if same {
                 if let Some(el) = slots[j].element.clone() {
                     new_runs.push(el);
@@ -258,15 +299,13 @@ fn write_paragraph_content(
         let created = create_run(run, base_run, old);
         // Runs inside revision wrappers are regenerated with the model's id / author / date.
         new_runs.push(super::run::wrap_tracked_run(run, created));
-        link_slots.push(match run.get("link").filter(|l| !l.is_null()) {
-            None => None,
-            Some(link) => Some(link_source(link, i, &slots, base_runs).ok_or_else(|| {
-                format!(
-                    "Cannot edit paragraph {}: a link that is not in the file",
-                    paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
-                )
-            })?),
-        });
+        let link = run.get("link").filter(|l| !l.is_null());
+        link_slots.push(
+            link.map(|link| match link_source(link, i, &slots, base_runs) {
+                Some(slot) => Link::Source(slot),
+                None => Link::New(link),
+            }),
+        );
     }
 
     if next_opaque != opaque.len() {
@@ -304,10 +343,10 @@ fn write_paragraph_content(
             out.children.remove(*idx);
         }
         let mut laid_out: Vec<Node> = Vec::new();
-        let mut open: Option<(usize, Element)> = None;
+        let mut open: Option<(Link, Element)> = None;
         for (run_el, link) in new_runs.into_iter().zip(link_slots) {
-            if let Some((at_slot, wrapper)) = open.as_mut() {
-                if link == Some(*at_slot) {
+            if let Some((of, wrapper)) = open.as_mut() {
+                if link == Some(*of) {
                     wrapper.children.push(Node::Element(run_el));
                     continue;
                 }
@@ -315,10 +354,17 @@ fn write_paragraph_content(
             if let Some((_, wrapper)) = open.take() {
                 laid_out.push(Node::Element(wrapper));
             }
-            match link.and_then(|j| slots[j].link_wrapper.clone().map(|w| (j, w))) {
-                Some((j, mut wrapper)) => {
+            let wrapper = link.and_then(|l| {
+                let wrapper = match l {
+                    Link::Source(j) => slots[j].link_wrapper.clone(),
+                    Link::New(link) => Some(new_link(link)),
+                };
+                Some((l, wrapper?))
+            });
+            match wrapper {
+                Some((of, mut wrapper)) => {
                     wrapper.children.push(Node::Element(run_el));
-                    open = Some((j, wrapper));
+                    open = Some((of, wrapper));
                 }
                 None => laid_out.push(Node::Element(run_el)),
             }
@@ -345,6 +391,9 @@ fn write_paragraph_content(
         sync_p_style(&mut out, paragraph);
     }
 
+    if base.is_none_or(|b| b.get("tabStops") != paragraph.get("tabStops")) {
+        sync_tabs(&mut out, paragraph);
+    }
     sync_num_pr(&mut out, paragraph);
     if paragraph.get("markRevision").filter(|m| !m.is_null())
         != base
@@ -354,6 +403,7 @@ fn write_paragraph_content(
         sync_mark_revision(&mut out, paragraph);
     }
     if let Some(p_pr) = first_w_mut(&mut out, "pPr") {
+        order_properties(p_pr);
         if p_pr.children.is_empty() {
             out.children
                 .retain(|n| !matches!(n, Node::Element(e) if e.local == "pPr"));
@@ -361,6 +411,37 @@ fn write_paragraph_content(
     }
 
     Ok(out)
+}
+
+/// The `w:hyperlink` a run sits in: the one of a source slot, or one made for a link put in this session.
+#[derive(Clone, Copy, PartialEq)]
+enum Link<'a> {
+    Source(usize),
+    New(&'a Value),
+}
+
+/// `w:hyperlink` for a model link `{href?, anchor?, tooltip?}`; [`super::refs`] turns the address into a relationship.
+fn new_link(link: &Value) -> Element {
+    let text = |key: &str| {
+        link.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let mut wrapper = make_w("hyperlink");
+    if let Some(href) = text("href") {
+        wrapper.attrs.push(nitro_xml_opc::xml::Attr {
+            ns: Some(nitro_xml_opc::xml::ns::R.into()),
+            local: "id".to_owned(),
+            value: format!("{}{href}", super::refs::LINK),
+        });
+    }
+    for (key, attr) in [("anchor", "anchor"), ("tooltip", "tooltip")] {
+        if let Some(value) = text(key) {
+            set_w_attr(&mut wrapper, attr, value);
+        }
+    }
+    set_w_attr(&mut wrapper, "history", "1");
+    wrapper
 }
 
 /// The slot whose `w:hyperlink` a run with `link` belongs in: the first source run that had the
@@ -566,7 +647,7 @@ fn sync_borders(out: &mut Element, paragraph: &Value) {
     }
 }
 
-fn border_side_el(name: &str, side: &Value) -> Element {
+pub(super) fn border_side_el(name: &str, side: &Value) -> Element {
     let mut el = make_w(name);
     let style = side
         .get("style")
@@ -618,6 +699,90 @@ fn sync_page_break_before(out: &mut Element, paragraph: &Value) {
     p_pr.children.push(Node::Element(el));
 }
 
+/// `CT_PPr` children in schema order.
+const PARAGRAPH_ORDER: &[&str] = &[
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
+];
+
+/// Put the properties an edit added in their places. One the schema does not name stays behind its neighbour.
+fn order_properties(p_pr: &mut Element) {
+    let mut last = 0;
+    let mut ranked: Vec<(usize, Node)> = Vec::with_capacity(p_pr.children.len());
+    for node in std::mem::take(&mut p_pr.children) {
+        if let Node::Element(e) = &node {
+            let rank = PARAGRAPH_ORDER.iter().position(|name| *name == e.local);
+            last = rank.unwrap_or(last);
+        }
+        ranked.push((last, node));
+    }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    p_pr.children = ranked.into_iter().map(|(_, node)| node).collect();
+}
+
+/// `w:framePr` follows the block's `dropCap`. Word keeps the letter on the page of its text with `w:keepNext`.
+fn sync_drop_cap(out: &mut Element, paragraph: &Value) {
+    if first_w_mut(out, "pPr").is_none() {
+        out.children.insert(0, Node::Element(make_w("pPr")));
+    }
+    let Some(p_pr) = first_w_mut(out, "pPr") else {
+        return;
+    };
+    remove_w_children(p_pr, "framePr");
+    remove_w_children(p_pr, "keepNext");
+    let Some(cap) = paragraph.get("dropCap").filter(|c| c.is_object()) else {
+        return;
+    };
+    let kind = cap.get("kind").and_then(Value::as_str).unwrap_or("drop");
+    let lines = json_int(cap, "lines").unwrap_or(3).to_string();
+    let anchor = if kind == "margin" { "page" } else { "text" };
+    let mut frame = make_w("framePr");
+    set_w_attr(&mut frame, "dropCap", kind);
+    set_w_attr(&mut frame, "lines", &lines);
+    if let Some(distance) = json_int(cap, "distanceTwips").filter(|d| *d > 0) {
+        set_w_attr(&mut frame, "hSpace", &distance.to_string());
+    }
+    set_w_attr(&mut frame, "wrap", "around");
+    set_w_attr(&mut frame, "vAnchor", "text");
+    set_w_attr(&mut frame, "hAnchor", anchor);
+    p_pr.children.push(Node::Element(make_w("keepNext")));
+    p_pr.children.push(Node::Element(frame));
+}
+
 /// `w:pStyle` follows the block's `style` field. An empty style drops a stale `pStyle`.
 fn sync_p_style(out: &mut Element, paragraph: &Value) {
     if first_w_mut(out, "pPr").is_none() {
@@ -635,6 +800,36 @@ fn sync_p_style(out: &mut Element, paragraph: &Value) {
     let mut el = make_w("pStyle");
     set_w_attr(&mut el, "val", style);
     p_pr.children.insert(0, Node::Element(el));
+}
+
+/// `w:tabs` follows the block's `tabStops`.
+fn sync_tabs(out: &mut Element, paragraph: &Value) {
+    let stops = paragraph.get("tabStops").and_then(Value::as_array);
+    if stops.is_none_or(Vec::is_empty) && first_w_mut(out, "pPr").is_none() {
+        return;
+    }
+    if first_w_mut(out, "pPr").is_none() {
+        out.children.insert(0, Node::Element(make_w("pPr")));
+    }
+    let Some(p_pr) = first_w_mut(out, "pPr") else {
+        return;
+    };
+    remove_w_children(p_pr, "tabs");
+    let mut tabs = make_w("tabs");
+    for stop in stops.into_iter().flatten() {
+        let mut tab = make_w("tab");
+        for (key, attr) in [("align", "val"), ("leader", "leader")] {
+            if let Some(v) = stop.get(key).and_then(Value::as_str) {
+                set_w_attr(&mut tab, attr, v);
+            }
+        }
+        let at = stop.get("posTwips").and_then(Value::as_i64).unwrap_or(0);
+        set_w_attr(&mut tab, "pos", &at.to_string());
+        tabs.children.push(Node::Element(tab));
+    }
+    if !tabs.children.is_empty() {
+        p_pr.children.push(Node::Element(tabs));
+    }
 }
 
 /// `w:numPr` follows the block's `numbering` field. Absent numbering drops a stale `numPr`.

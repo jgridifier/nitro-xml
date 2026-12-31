@@ -5,6 +5,7 @@
 
 use nitro_xml::opc::drawingml::{parse_theme_xml, DrawingColor, DrawingColorKind};
 use nitro_xml::opc::opc::Package;
+use nitro_xml::opc::small_sort::SmallSort;
 use serde_json::{json, Map, Value};
 
 /// Slot order as Office lists them in Design > Colors.
@@ -47,7 +48,7 @@ fn theme_part(pkg: &mut Package) -> Option<String> {
         })
         .map(str::to_owned)
         .collect();
-    names.sort();
+    names.small_sort();
     names.into_iter().next()
 }
 

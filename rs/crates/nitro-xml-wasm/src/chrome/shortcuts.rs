@@ -770,6 +770,36 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
         "home.line-spacing-double",
     ),
     cmd(&["Mod+5"], "1.5 line spacing", "home.line-spacing-1-5"),
+    cmd(&["Mod+Alt+1"], "Heading 1", "home.style-heading-1"),
+    cmd(&["Mod+Alt+2"], "Heading 2", "home.style-heading-2"),
+    cmd(&["Mod+Alt+3"], "Heading 3", "home.style-heading-3"),
+    // Ctrl+Shift+V is the browser's paste without formatting, which is Word's Keep Text Only (lazy/input-proxy.js).
+    cmd(
+        &["Mod+Alt+C", "Mod+Shift+C"],
+        "Copy Formatting",
+        "home.format-copy",
+    ),
+    cmd(&["Mod+Alt+V"], "Paste Formatting", "home.format-paste"),
+    cmd(
+        &["Mod+Shift+>", "Mod+Shift+.", "Mod+]"],
+        "Increase Font Size",
+        "home.grow-font",
+    ),
+    cmd(
+        &["Mod+Shift+<", "Mod+Shift+,", "Mod+["],
+        "Decrease Font Size",
+        "home.shrink-font",
+    ),
+    cmd(&["Mod+ "], "Clear All Formatting", "home.clear-format"),
+    cmd(
+        &["Mod+Shift+*", "Mod+Shift+code:Digit8"],
+        "Show/Hide \u{b6}",
+        "home.marks",
+    ),
+    // The caret's own chunk (lazy/docx-caret.js) selects: a selection is made over the painted lines.
+    cmd(&["Mod+A"], "Select All", "home.select-all"),
+    cmd(&["Mod+K"], "Link", "insert.link"),
+    cmd(&["Mod+Enter"], "Page Break", "insert.page-break"),
 ];
 
 /// PowerPoint shortcuts; each id is the ribbon command of the same name.
@@ -892,11 +922,7 @@ mod tests {
         );
         assert_eq!(command_for("xlsx", "L", "KeyL", true), Some("data.filter"));
         for format in ["docx", "pptx"] {
-            for (key, code, shift) in [
-                ("t", "KeyT", false),
-                ("k", "KeyK", false),
-                ("5", "Digit5", true),
-            ] {
+            for (key, code, shift) in [("t", "KeyT", false), ("5", "Digit5", true)] {
                 assert_eq!(
                     command_for(format, key, code, shift),
                     None,
@@ -1012,11 +1038,14 @@ mod tests {
         assert_eq!(command_for("pptx", "g", "KeyG", false), Some("home.group"));
         assert_eq!(command_for("pptx", "G", "KeyG", true), Some("home.ungroup"));
         // No cross-talk: Excel keeps Ctrl+G as Go To and has no Select All key;
-        // Word binds neither key.
+        // Word has no Group key, and its Select All is the same command.
         assert_eq!(command_for("xlsx", "g", "KeyG", false), Some("home.go-to"));
         assert_eq!(command_for("xlsx", "a", "KeyA", false), None);
         assert_eq!(command_for("docx", "g", "KeyG", false), None);
-        assert_eq!(command_for("docx", "a", "KeyA", false), None);
+        assert_eq!(
+            command_for("docx", "a", "KeyA", false),
+            Some("home.select-all")
+        );
     }
 
     #[test]
@@ -1033,6 +1062,8 @@ mod tests {
             ("1", "Digit1", false, "home.line-spacing-single"),
             ("2", "Digit2", false, "home.line-spacing-double"),
             ("5", "Digit5", false, "home.line-spacing-1-5"),
+            ("k", "KeyK", false, "insert.link"),
+            ("Enter", "Enter", false, "insert.page-break"),
         ];
         for (key, code, shift, want) in table {
             assert_eq!(command_for("docx", key, code, shift), Some(want), "{key}");

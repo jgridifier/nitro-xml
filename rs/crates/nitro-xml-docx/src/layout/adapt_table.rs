@@ -4,6 +4,8 @@
 use serde_json::Value;
 
 use crate::body::DocumentModel;
+use crate::run_formatting::fill_from_table_style;
+use crate::styles::own_style_formatting;
 use crate::table_visuals::{resolve_cell_visuals, CellPlacement};
 use crate::theme_color::resolve_theme_color_reference;
 
@@ -54,6 +56,43 @@ pub fn border(side: Option<&Value>, theme: Option<&Value>) -> Option<LayoutBorde
         style: resolved_style.into(),
         color: themed.or(hex).unwrap_or_else(|| "#000000".into()),
     })
+}
+
+/// A cell paragraph with what the table's style gives it: the look lies over the document defaults and under the paragraph's
+/// own style, so it only fills in what neither the paragraph nor its styles say. `None` when that is nothing.
+fn in_table_style(paragraph: &Value, visuals: &Value, model: &DocumentModel) -> Option<Value> {
+    let run_look = visuals.get("run").and_then(|v| v.as_object());
+    let paragraph_look = visuals.get("paragraph").and_then(|v| v.as_object());
+    if run_look.is_none() && paragraph_look.is_none() {
+        return None;
+    }
+    let style = paragraph.get("style").and_then(|v| v.as_str());
+    let mut out = paragraph.clone();
+    if let Some(look) = paragraph_look {
+        let own = own_style_formatting(style, model.paragraph_styles.as_ref());
+        for (key, value) in look {
+            if own.get(key).is_none() && out.get(key).is_none() {
+                out[key] = value.clone();
+            }
+        }
+    }
+    if let Some(look) = run_look {
+        for run in out
+            .get_mut("runs")
+            .and_then(|v| v.as_array_mut())
+            .into_iter()
+            .flatten()
+        {
+            fill_from_table_style(
+                run,
+                look,
+                style,
+                model.paragraph_styles.as_ref(),
+                model.character_styles.as_ref(),
+            );
+        }
+    }
+    Some(out)
 }
 
 pub fn adapt_table(
@@ -238,7 +277,14 @@ pub fn adapt_table(
                                 paragraphs: cell
                                     .get("paragraphs")
                                     .and_then(|v| v.as_array())
-                                    .map(|ps| ps.iter().map(|p| adapt_paragraph(p)).collect())
+                                    .map(|ps| {
+                                        ps.iter()
+                                            .map(|p| match in_table_style(p, &visuals, model) {
+                                                Some(p) => adapt_paragraph(&p),
+                                                None => adapt_paragraph(p),
+                                            })
+                                            .collect()
+                                    })
                                     .unwrap_or_default(),
                                 width_px: width.or_else(|| {
                                     cell.get("widthTwips")

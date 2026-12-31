@@ -2,7 +2,7 @@
 
 **A Rust → WebAssembly engine that views and edits Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files entirely in the browser.** Bytes never leave the page. Its goal is to be the fastest, most efficient, highest-quality OOXML renderer and editor available, on every format, at every file size.
 
-**Status:** published on npm as `nitro-xml` with React, Vue, Angular, Svelte and Node packages (0.5.0 is the latest published; 0.6.0 is next). What each version adds is in the [CHANGELOG](CHANGELOG.md) and the [release notes](docs/releases/). Current roadmap: [#1332](https://github.com/jgridifier/nitro-xml/issues/1332).
+**Status:** published on npm as `nitro-xml` with React, Vue, Angular, Svelte and Node packages (0.6.0 is the latest published; 0.7.0 is next). What each version adds is in the [CHANGELOG](CHANGELOG.md) and the [release notes](docs/releases/). Current roadmap: [#1332](https://github.com/jgridifier/nitro-xml/issues/1332).
 
 - 📄 **Plan:** https://jgridifier.github.io/nitro-xml/ ([docs/PLAN.md](docs/PLAN.md))
 - 📐 **Product spec and gates:** [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) (source of every parity, perf, bundle, accessibility and editor gate)
@@ -68,8 +68,8 @@ one `<script type="module">` — no bundler or build step required:
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.6.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.6.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.7.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.7.0/styles/xlsx-grid-css.js"
   }
 }
 </script>
@@ -202,7 +202,7 @@ Jared has not answered every open question in the plan, so these are the plan's 
 
 ## Command and shortcut reference
 
-Every ribbon and `execCommand` command id per app, with its label and whether it is allowed in read-only mode: **[docs/COMMANDS.md](docs/COMMANDS.md)**. Every keyboard shortcut and the command it runs: **[docs/SHORTCUTS.md](docs/SHORTCUTS.md)**. Both are generated from the code by `scripts/docs/gen_commands.mjs`, and `node --test scripts/docs/gen_commands.test.mjs` fails when they drift.
+Every ribbon and `execCommand` command id per app, with its label and whether it is allowed in read-only mode: **[docs/COMMANDS.md](docs/COMMANDS.md)**. Word's ribbon commands with their arguments: **[docs/word-commands.md](docs/word-commands.md)**. Every keyboard shortcut and the command it runs: **[docs/SHORTCUTS.md](docs/SHORTCUTS.md)**. Both are generated from the code by `scripts/docs/gen_commands.mjs`, and `node --test scripts/docs/gen_commands.test.mjs` fails when they drift.
 
 ## How to contribute
 

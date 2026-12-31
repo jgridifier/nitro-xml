@@ -51,15 +51,18 @@ fn applicable_regions(
     col_count: usize,
 ) -> Vec<&'static str> {
     let mut regions = vec!["wholeTable"];
+    // Bands are counted from the first row and column that are not the header's.
+    let row_band = row_index.saturating_sub(usize::from(look_bool(look, "firstRow")));
+    let col_band = col_index.saturating_sub(usize::from(look_bool(look, "firstColumn")));
     if !look_bool(look, "noVBand") {
-        regions.push(if col_index % 2 == 0 {
+        regions.push(if col_band % 2 == 0 {
             "band1Vert"
         } else {
             "band2Vert"
         });
     }
     if !look_bool(look, "noHBand") {
-        regions.push(if row_index % 2 == 0 {
+        regions.push(if row_band % 2 == 0 {
             "band1Horz"
         } else {
             "band2Horz"
@@ -93,6 +96,43 @@ fn merge_borders(into: &mut Map<String, Value>, layer: &Value) {
     }
 }
 
+/// A region's outer lines run along the region, not only along the table: a header row's bottom line lies under every cell
+/// of the row, a first column's right line beside every cell of the column.
+fn merge_edges(result: &mut Map<String, Value>, region: &str, layer: &Value) {
+    let own: [&str; 2] = match region {
+        "firstRow" | "lastRow" | "band1Horz" | "band2Horz" => ["top", "bottom"],
+        "firstCol" | "lastCol" | "band1Vert" | "band2Vert" => ["left", "right"],
+        _ => return,
+    };
+    for side in own {
+        if let Some(line) = layer.get("borders").and_then(|b| b.get(side)) {
+            result.entry("edges").or_insert_with(|| json!({}))[side] = line.clone();
+        }
+    }
+}
+
+/// Lay a style's (or region's) fill, text look and paragraph look over what is there.
+fn apply_look(result: &mut Map<String, Value>, layer: &Value) {
+    for key in ["shadingFill", "shadingThemeFill"] {
+        if let Some(fill) = layer.get(key) {
+            result.insert(key.to_string(), fill.clone());
+        }
+    }
+    for key in ["run", "paragraph"] {
+        let Some(from) = layer.get(key).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let into = result
+            .entry(key.to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("look object");
+        for (k, v) in from {
+            into.insert(k.clone(), v.clone());
+        }
+    }
+}
+
 pub fn resolve_table_style_formatting(
     table_style_id: Option<&str>,
     catalog: Option<&Value>,
@@ -109,34 +149,15 @@ pub fn resolve_table_style_formatting(
         if let Some(borders) = style.get("borders") {
             merge_borders(&mut result, &json!({ "borders": borders }));
         }
-        if let Some(fill) = style.get("shadingFill") {
-            result.insert("shadingFill".to_string(), fill.clone());
-        }
+        apply_look(&mut result, &style);
         let conditional = style.get("conditional").and_then(|v| v.as_object());
-        if let Some(conditional) = conditional {
-            for region in &regions {
-                if let Some(formatting) = conditional.get(*region) {
-                    merge_borders(&mut result, formatting);
-                    if let Some(fill) = formatting.get("shadingFill") {
-                        result.insert("shadingFill".to_string(), fill.clone());
-                    }
-                    if let Some(theme_fill) = formatting.get("shadingThemeFill") {
-                        result.insert("shadingThemeFill".to_string(), theme_fill.clone());
-                    }
-                    if let Some(run) = formatting.get("run") {
-                        let merged = result
-                            .entry("run".to_string())
-                            .or_insert_with(|| json!({}))
-                            .as_object_mut()
-                            .expect("run object");
-                        if let Some(layer) = run.as_object() {
-                            for (k, v) in layer {
-                                merged.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-            }
+        for (region, formatting) in regions
+            .iter()
+            .filter_map(|region| Some((*region, conditional?.get(*region)?)))
+        {
+            merge_borders(&mut result, formatting);
+            merge_edges(&mut result, region, formatting);
+            apply_look(&mut result, formatting);
         }
     }
     Value::Object(result)

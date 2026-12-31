@@ -8,6 +8,7 @@
 //! shapes it does not understand (form controls, header and footer pictures) as they are.
 
 use nitro_xml_opc::opc::{relationship_types, Package};
+use nitro_xml_opc::small_sort::SmallSort;
 
 use crate::address::{format_address, parse_address};
 use crate::model::CellAddress;
@@ -371,7 +372,7 @@ pub fn comments_xml_from(source: &str, notes: &[Note]) -> Result<String, String>
         }
     }
     let mut order: Vec<&Note> = notes.iter().collect();
-    order.sort_by_key(|n| (n.row, n.col));
+    order.small_sort_by_key(|n| (n.row, n.col));
     let list: String = order
         .iter()
         .map(|n| {
@@ -461,7 +462,7 @@ pub fn comments_xml(notes: &[Note]) -> String {
         }
     }
     let mut order: Vec<&Note> = notes.iter().collect();
-    order.sort_by_key(|n| (n.row, n.col));
+    order.small_sort_by_key(|n| (n.row, n.col));
     let list: String = order
         .iter()
         .map(|n| {

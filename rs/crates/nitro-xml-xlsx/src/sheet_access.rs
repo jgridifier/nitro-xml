@@ -6,14 +6,144 @@ use crate::fast_hash::FastMap;
 
 use crate::model::{ActiveWorksheet, CellRange, DumpCell, DumpCellValue};
 
+/// The cells of one row: column to index into `cells`, by ascending column.
+#[derive(Debug, Clone)]
+enum RowSlots {
+    /// `len` neighbouring columns from `col` on, whose cells follow each other in `cells` from `at` on. That is what a
+    /// sheet read from a file has, and it takes the same few bytes however long the row is.
+    Run {
+        col: u32,
+        at: u32,
+        len: u32,
+    },
+    List(Vec<(u32, u32)>),
+}
+
+impl Default for RowSlots {
+    fn default() -> Self {
+        Self::List(Vec::new())
+    }
+}
+
+impl RowSlots {
+    fn len(&self) -> usize {
+        match self {
+            Self::Run { len, .. } => *len as usize,
+            Self::List(slots) => slots.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `(col, index)` of the `n`th cell; `n` is below [`Self::len`].
+    fn nth(&self, n: usize) -> (u32, u32) {
+        match self {
+            Self::Run { col, at, .. } => (col + n as u32, at + n as u32),
+            Self::List(slots) => slots[n],
+        }
+    }
+
+    fn find(&self, col: u32) -> Option<u32> {
+        match self {
+            Self::Run {
+                col: first,
+                at,
+                len,
+            } => {
+                let n = col.checked_sub(*first)?;
+                (n < *len).then(|| at + n)
+            }
+            Self::List(slots) => {
+                let n = slots.binary_search_by_key(&col, |&(c, _)| c).ok()?;
+                Some(slots[n].1)
+            }
+        }
+    }
+
+    fn list(&mut self) -> &mut Vec<(u32, u32)> {
+        if let Self::Run { .. } = self {
+            *self = Self::List((0..self.len()).map(|n| self.nth(n)).collect());
+        }
+        match self {
+            Self::List(slots) => slots,
+            Self::Run { .. } => unreachable!("made a list above"),
+        }
+    }
+
+    /// Insert or overwrite `col`. Sheet XML order makes the append case the norm.
+    fn set(&mut self, col: u32, idx: usize) {
+        let idx = u32::try_from(idx).expect("cell index fits u32");
+        match self {
+            Self::Run {
+                col: first,
+                at,
+                len,
+            } => {
+                if col == *first + *len && idx == *at + *len {
+                    *len += 1;
+                    return;
+                }
+            }
+            Self::List(slots) if slots.is_empty() => {
+                *self = Self::Run {
+                    col,
+                    at: idx,
+                    len: 1,
+                };
+                return;
+            }
+            Self::List(_) => {}
+        }
+        let slots = self.list();
+        match slots.last() {
+            Some(&(last, _)) if last >= col => {
+                match slots.binary_search_by_key(&col, |&(c, _)| c) {
+                    Ok(n) => slots[n].1 = idx,
+                    Err(n) => slots.insert(n, (col, idx)),
+                }
+            }
+            _ => slots.push((col, idx)),
+        }
+    }
+
+    fn remove(&mut self, col: u32) {
+        if self.find(col).is_none() {
+            return;
+        }
+        let slots = self.list();
+        if let Ok(n) = slots.binary_search_by_key(&col, |&(c, _)| c) {
+            slots.remove(n);
+        }
+    }
+
+    /// The cell at `i` left `cells`: every index above it is one lower.
+    fn close_gap(&mut self, i: u32) {
+        match self {
+            Self::Run { at, len, .. } if *at > i || *at + *len <= i + 1 => {
+                if *at > i {
+                    *at -= 1;
+                }
+            }
+            _ => {
+                for (_, idx) in self.list() {
+                    if *idx > i {
+                        *idx -= 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Row-major cell index built from [`ActiveWorksheet::cells`].
 ///
 /// `PartialEq` is always true: this is a cache, not part of sheet identity.
 #[derive(Debug, Default, Clone)]
 pub struct CellIndex {
-    /// Row -> `(col, index into cells)` sorted by col. A sorted `Vec` is 8 bytes per cell; the
-    /// nested hash map it replaces cost about 32 (about 65 MB on a 100,000 x 20 sheet).
-    rows: FastMap<u32, Vec<(u32, u32)>>,
+    /// Row -> where its cells are in `cells`.
+    rows: FastMap<u32, RowSlots>,
     /// `cells.len()` when this index was last fully synced.
     len: usize,
     /// Cached bounding box; maintained on insert / full rebuild.
@@ -30,13 +160,13 @@ impl Eq for CellIndex {}
 
 impl CellIndex {
     pub fn build(sheet: &ActiveWorksheet) -> Self {
-        let mut rows: FastMap<u32, Vec<(u32, u32)>> = FastMap::default();
+        let mut rows: FastMap<u32, RowSlots> = FastMap::default();
         let mut min_row = u32::MAX;
         let mut max_row = 0u32;
         let mut min_col = u32::MAX;
         let mut max_col = 0u32;
         for (idx, cell) in sheet.cells.iter().enumerate() {
-            set_col(rows.entry(cell.row).or_default(), cell.col, idx);
+            rows.entry(cell.row).or_default().set(cell.col, idx);
             min_row = min_row.min(cell.row);
             max_row = max_row.max(cell.row);
             min_col = min_col.min(cell.col);
@@ -65,9 +195,7 @@ impl CellIndex {
 
     #[inline]
     pub fn index_of(&self, row: u32, col: u32) -> Option<usize> {
-        let cols = self.rows.get(&row)?;
-        let at = cols.binary_search_by_key(&col, |&(c, _)| c).ok()?;
-        Some(cols[at].1 as usize)
+        Some(self.rows.get(&row)?.find(col)? as usize)
     }
 
     pub fn get<'a>(&self, sheet: &'a ActiveWorksheet, row: u32, col: u32) -> Option<&'a DumpCell> {
@@ -77,7 +205,9 @@ impl CellIndex {
 
     /// Stored columns of `row`, ascending.
     pub fn row_cols(&self, row: u32) -> Option<impl Iterator<Item = u32> + '_> {
-        self.rows.get(&row).map(|cols| cols.iter().map(|&(c, _)| c))
+        self.rows
+            .get(&row)
+            .map(|slots| (0..slots.len()).map(|n| slots.nth(n).0))
     }
 
     pub fn synced_len(&self) -> usize {
@@ -90,7 +220,7 @@ impl CellIndex {
     }
 
     pub fn insert(&mut self, row: u32, col: u32, idx: usize) {
-        set_col(self.rows.entry(row).or_default(), col, idx);
+        self.rows.entry(row).or_default().set(col, idx);
         match &mut self.used {
             None => {
                 self.used = Some(CellRange {
@@ -109,11 +239,9 @@ impl CellIndex {
 
     pub fn clear_at(&mut self, row: u32, col: u32) {
         let mut empty = false;
-        if let Some(cols) = self.rows.get_mut(&row) {
-            if let Ok(at) = cols.binary_search_by_key(&col, |&(c, _)| c) {
-                cols.remove(at);
-            }
-            empty = cols.is_empty();
+        if let Some(slots) = self.rows.get_mut(&row) {
+            slots.remove(col);
+            empty = slots.is_empty();
         }
         if empty {
             self.rows.remove(&row);
@@ -135,12 +263,12 @@ impl CellIndex {
         let mut max_row = 0u32;
         let mut min_col = u32::MAX;
         let mut max_col = 0u32;
-        for (&row, cols) in &self.rows {
+        for (&row, slots) in &self.rows {
             min_row = min_row.min(row);
             max_row = max_row.max(row);
-            if let (Some(&(first, _)), Some(&(last, _))) = (cols.first(), cols.last()) {
-                min_col = min_col.min(first);
-                max_col = max_col.max(last);
+            if let Some(last) = slots.len().checked_sub(1) {
+                min_col = min_col.min(slots.nth(0).0);
+                max_col = max_col.max(slots.nth(last).0);
             }
         }
         self.used = Some(CellRange {
@@ -158,26 +286,10 @@ impl CellIndex {
     /// After `cells.remove(i)`: drop the removed key and shift indices above `i`.
     pub fn remove_shifting(&mut self, removed_row: u32, removed_col: u32, i: usize) {
         self.clear_at(removed_row, removed_col);
-        for cols in self.rows.values_mut() {
-            for (_, idx) in cols.iter_mut() {
-                if *idx as usize > i {
-                    *idx -= 1;
-                }
-            }
+        for slots in self.rows.values_mut() {
+            slots.close_gap(i as u32);
         }
         self.len = self.len.saturating_sub(1);
-    }
-}
-
-/// Insert or overwrite `col` in a sorted row. Sheet XML order makes the append case the norm.
-fn set_col(cols: &mut Vec<(u32, u32)>, col: u32, idx: usize) {
-    let idx = u32::try_from(idx).expect("cell index fits u32");
-    match cols.last() {
-        Some(&(last, _)) if last >= col => match cols.binary_search_by_key(&col, |&(c, _)| c) {
-            Ok(at) => cols[at].1 = idx,
-            Err(at) => cols.insert(at, (col, idx)),
-        },
-        _ => cols.push((col, idx)),
     }
 }
 
@@ -309,4 +421,77 @@ pub fn dump_value_to_cell_value(value: &DumpCellValue) -> crate::numfmt::CellVal
 
 pub fn is_cell_error(value: &DumpCellValue) -> bool {
     matches!(value, DumpCellValue::Error(_))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CellIndex;
+    use crate::model::{DumpCell, DumpCellValue};
+
+    #[test]
+    fn a_row_stays_found_as_cells_are_added_and_removed_anywhere_in_it() {
+        // Catches: a row kept as one run of cells giving the wrong cell once a cell is typed out of order, overwritten
+        // or deleted, in this row or in one before it: the edit then lands in (or shows) another cell.
+        let mut sheet = crate::edit::structure::empty_worksheet("S".into(), 1);
+        let mut model = std::collections::BTreeMap::new();
+        let mut n = 0.0;
+        let mut put = |sheet: &mut crate::model::ActiveWorksheet,
+                       model: &mut std::collections::BTreeMap<(u32, u32), f64>,
+                       row,
+                       col| {
+            n += 1.0;
+            sheet.upsert_dump_cell(DumpCell::plain(row, col, DumpCellValue::Number(n)));
+            model.insert((row, col), n);
+        };
+        let check = |sheet: &crate::model::ActiveWorksheet,
+                     model: &std::collections::BTreeMap<(u32, u32), f64>| {
+            for row in 0..5 {
+                for col in 0..9 {
+                    let found = sheet.find_cell_pos(row, col).map(|i| &sheet.cells[i].value);
+                    let want = model.get(&(row, col)).map(|n| DumpCellValue::Number(*n));
+                    assert_eq!(found, want.as_ref(), "{row},{col}");
+                }
+                let cols: Vec<u32> = sheet
+                    .cell_pos
+                    .row_cols(row)
+                    .map(Iterator::collect)
+                    .unwrap_or_default();
+                let want: Vec<u32> = model
+                    .range((row, 0)..=(row, 99))
+                    .map(|(k, _)| k.1)
+                    .collect();
+                assert_eq!(cols, want);
+            }
+            assert_eq!(
+                sheet.cell_pos.used_range(),
+                CellIndex::build(sheet).used_range()
+            );
+        };
+        for row in 0..4 {
+            for col in 2..7 {
+                put(&mut sheet, &mut model, row, col);
+            }
+        }
+        check(&sheet, &model);
+        for (row, col) in [(1, 8), (2, 0), (0, 4), (3, 7), (4, 3)] {
+            put(&mut sheet, &mut model, row, col);
+            check(&sheet, &model);
+        }
+        for (row, col) in [
+            (3, 7),
+            (0, 2),
+            (1, 4),
+            (2, 6),
+            (2, 0),
+            (4, 3),
+            (3, 2),
+            (3, 6),
+        ] {
+            sheet.remove_cell_at_coord(row, col);
+            model.remove(&(row, col));
+            check(&sheet, &model);
+        }
+        put(&mut sheet, &mut model, 3, 2);
+        check(&sheet, &model);
+    }
 }

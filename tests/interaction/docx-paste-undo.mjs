@@ -8,7 +8,8 @@
  * removes only "world" instead of the whole paste.
  *
  * Also: a ~5,000 character, 50 line paste lands in under 1 s and undoes as one step (the loader
- * once sent one editor key, with a re-layout and repaint, per character).
+ * once sent one editor key, with a re-layout and repaint, per character); copied text keeps its look, also from a web
+ * page, Keep Text Only drops it, and the ribbon's Paste button pastes (it did nothing).
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -141,6 +142,90 @@ try {
 	xml = await docXml();
 	check(!xml.includes('LINE01') && !xml.includes('LINE50'), 'Ctrl+Z after the big paste did not remove all of it');
 	check(xml.includes('This sample document'), 'Ctrl+Z after the big paste removed the original text');
+	// The page comes back to where the text went in: the paste had scrolled it a page down.
+	check(
+		await until(() => {
+			const e = document.querySelector('nitro-docx');
+			const line = [...e.shadowRoot.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').includes('This sample'));
+			const [r, v] = [line.getBoundingClientRect(), e.getBoundingClientRect()];
+			return r.top >= v.top && r.bottom <= v.bottom;
+		}, null, 'undo to scroll back to where the paste was'),
+		'after undoing the big paste its place is out of view',
+	);
+
+	// Copy and paste keep the look; Keep Text Only drops it; the ribbon's Paste button reads the same clipboard.
+	const boldRuns = (x, text) => (x.match(/<w:r[ >](?:(?!<\/w:r>).)*<\/w:r>/gs) || []).filter((r) => r.includes(`>${text}<`) && /<w:b(\/| w:val="(1|true)")/.test(r)).length;
+	const plainRuns = (x, text) => (x.match(/<w:r[ >](?:(?!<\/w:r>).)*<\/w:r>/gs) || []).filter((r) => r.includes(text) && !/<w:b[ /]/.test(r)).length;
+	const textNow = () => page.evaluate(() => document.querySelector('nitro-docx').shadowRoot.textContent || '');
+	const count = async (word) => (await textNow()).split(word).length - 1;
+	const grows = async (word, act, what) => {
+		const n = await count(word);
+		await act();
+		await until(([w, m]) => (document.querySelector('nitro-docx').shadowRoot.textContent || '').split(w).length - 1 > m, [word, n], what);
+	};
+	const button = (id) => page.locator(`.ox [data-testid="ribbon-command-${id}"]:visible`).first();
+	await page.evaluate(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').includes('This sample'));
+		// The word itself: a line is one span, whose middle is another word or the space between two.
+		const text = [...line.querySelectorAll('span')].find((n) => !n.children.length && /sample/.test(n.textContent)).firstChild;
+		const range = document.createRange();
+		range.setStart(text, text.data.indexOf('sample'));
+		range.setEnd(text, text.data.indexOf('sample') + 'sample'.length);
+		const at = range.getBoundingClientRect();
+		window.__word = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+	});
+	const word = await page.evaluate(() => window.__word);
+	await page.mouse.dblclick(word.x, word.y);
+	await page.waitForTimeout(350);
+	check((await page.evaluate(() => document.querySelector('nitro-docx')._nxSel?.text)) === 'sample', 'a double click did not select the word');
+	await page.keyboard.press('Control+b');
+	await page.waitForTimeout(500);
+	await page.keyboard.press('Control+c');
+	await page.waitForTimeout(500);
+	check(/font-weight:\s*(bold|700)/.test(await page.evaluate(async () => {
+		for (const i of await navigator.clipboard.read()) if (i.types.includes('text/html')) return (await i.getType('text/html')).text();
+		return '';
+	})), 'copied text has no formatted copy on the clipboard for other programs');
+	await page.keyboard.press('End');
+	await grows('sample', () => page.keyboard.press('Control+v'), 'the copied word to land');
+	check(boldRuns(await docXml(), 'sample') === 2, 'a bold word copied and pasted is not bold in the saved file');
+	await grows('sample', () => button('home.paste').click(), "the ribbon's Paste button to paste");
+	await page.keyboard.press('Home'); // beside text that is not bold, whose look the text alone takes on
+	await page.waitForTimeout(200);
+	await button('paste-options').click();
+	await grows('sample', () => button('home.paste-text').click(), 'Keep Text Only to paste');
+	xml = await docXml();
+	check(plainRuns(xml, 'sample') === 1, `Keep Text Only should paste one word that is not bold, got ${plainRuns(xml, 'sample')}`);
+	// What a browser or a mail puts on the clipboard, with a letter typed right behind it.
+	await page.evaluate(() => {
+		const as = (type, body) => new Blob([body], { type });
+		return navigator.clipboard.write([new ClipboardItem({ 'text/plain': as('text/plain', 'Webhead\nalpha\nbeta'), 'text/html': as('text/html', '<h2>Webhead</h2><ul><li><i>alpha</i></li><li><a href="https://example.com/x">beta</a></li></ul>') })]);
+	});
+	await page.keyboard.press('Enter');
+	await page.keyboard.press('Control+v');
+	await page.keyboard.type('Q');
+	await until(() => /betaQ/.test(document.querySelector('nitro-docx').shadowRoot.textContent || ''), null, 'the web text, and the letter typed after it, to land in order');
+	xml = await docXml();
+	const para = (text) => xml.split('</w:p>').find((p) => p.includes(text)) || '';
+	check(/<w:pStyle w:val="Heading2"/.test(para('Webhead')), 'a heading from a web page is not a heading');
+	check(/<w:numPr>/.test(para('alpha')) && /<w:i[ /]/.test(para('alpha')), 'a list item from a web page is not one, or lost its italics');
+	check(/<w:hyperlink /.test(para('beta')), 'a link from a web page is not a link');
+	await shot('after-rich-paste.png');
+	// Cells copied in a spreadsheet come in as a table, and the caret goes on after it.
+	const tables = xml.split('<w:tbl>').length;
+	await page.evaluate(() => {
+		const as = (type, body) => new Blob([body], { type });
+		return navigator.clipboard.write([new ClipboardItem({ 'text/plain': as('text/plain', 'Region\tSales\nNorth\t42\n'), 'text/html': as('text/html', '<table><col width=90><col width=70><tr><th>Region</th><th>Sales</th></tr><tr><td>North</td><td align=right>42</td></tr></table>') })]);
+	});
+	await page.keyboard.press('End');
+	await page.keyboard.press('Control+v');
+	await page.keyboard.type('Z9');
+	await until(() => /Region/.test(document.querySelector('nitro-docx').shadowRoot.textContent || '') && /Z9/.test(document.querySelector('nitro-docx').shadowRoot.textContent || ''), null, 'the pasted cells and the text typed after them');
+	xml = await docXml();
+	check(xml.split('<w:tbl>').length === tables + 1, 'cells from a spreadsheet did not become a table');
+	const pasted = (xml.split('<w:tbl>').find((t) => t.includes('Region')) || '').split('</w:tbl>');
+	check(/North/.test(pasted[0]) && !/Z9/.test(pasted[0]) && /Z9/.test(pasted[1] || ''), 'the text typed after pasting cells is not right behind the table');
 } finally {
 	await browser.close();
 	server.close();

@@ -7,6 +7,7 @@
 //!
 //! A message keeps the element it was read from: a mention or an extension survives until the text itself is edited.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashMap;
 
 use nitro_xml_opc::opc::{relationship_types, Package};
@@ -238,7 +239,7 @@ pub fn threaded_xml(
         .iter()
         .filter_map(|n| n.thread.as_ref().map(|t| (n, t)))
         .collect();
-    order.sort_by_key(|(n, _)| (n.row, n.col));
+    order.small_sort_by_key(|(n, _)| (n.row, n.col));
     let mut body = String::new();
     for (note, thread) in &order {
         for (i, m) in thread.messages.iter().enumerate() {

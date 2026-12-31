@@ -631,6 +631,7 @@ const EFFECT_COMMANDS: &[&str] = &[
     "format.wordart-style",
     "format.shadow",
     "format.transparency",
+    "format.line-transparency",
     "format.shape-style",
     "format.gradient",
 ];
@@ -726,6 +727,92 @@ fn effect_value(id: &str, args: &Value, key: &str) -> Result<String, EditError> 
                 format!("{id} needs a {key} (or value)"),
             )
         })
+}
+
+/// Shape Effects > Shadow: a preset's name (`preset` or `value`), or the numbers of the Format Shape pane, any of
+/// `blur` and `distance` (points), `angle` (degrees), `size` and `transparency` (percent), `type` (`outer` / `inner`) and
+/// a colour (`color`, or `scheme` with `lumMod` / `lumOff`). A number that is not given is the preset's, or that of
+/// Offset: Bottom Right.
+fn shadow_arg(id: &str, args: &Value) -> Result<String, EditError> {
+    use crate::edit::effects::{shadow_preset, shadow_spec, ShadowSpec};
+    let bad = |m: String| EditError::refused("shadow_invalid", format!("{id}: {m}"));
+    const NUMBERS: [&str; 6] = ["blur", "distance", "angle", "size", "transparency", "type"];
+    const COLOUR: [&str; 4] = ["color", "scheme", "lumMod", "lumOff"];
+    let custom = NUMBERS
+        .iter()
+        .chain(&COLOUR)
+        .any(|k| args.get(k).is_some_and(|v| !v.is_null()));
+    let named = args
+        .get("preset")
+        .or_else(|| args.get("value"))
+        .is_some_and(|v| !v.is_null());
+    let name = if named || !custom {
+        let name = effect_value(id, args, "preset")?;
+        if name != "none" && shadow_spec(&name).is_none() {
+            return Err(EditError::refused(
+                "shadow_unknown",
+                format!("{id}: no shadow called {name}"),
+            ));
+        }
+        name
+    } else {
+        "outer-bottom-right".to_owned()
+    };
+    if !custom || name == "none" {
+        return Ok(name);
+    }
+    let mut spec = shadow_spec(&name)
+        .or_else(|| shadow_preset("outer-bottom-right").map(ShadowSpec::from))
+        .ok_or_else(|| bad("no shadow to start from".to_owned()))?;
+    let number = |key: &str, from: f64, to: f64| -> Result<Option<f64>, EditError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                .filter(|n| (from..=to).contains(n))
+                .map(Some)
+                .ok_or_else(|| bad(format!("{key} is a number from {from} to {to}, not {v}"))),
+        }
+    };
+    if let Some(kind) = args.get("type").and_then(Value::as_str) {
+        spec.outer = match kind {
+            "outer" => true,
+            "inner" => false,
+            other => return Err(bad(format!("type is outer or inner, not {other}"))),
+        };
+    }
+    if let Some(pt) = number("blur", 0.0, 100.0)? {
+        spec.blur = (pt * EMU_PER_POINT).round() as i64;
+    }
+    if let Some(pt) = number("distance", 0.0, 200.0)? {
+        spec.dist = (pt * EMU_PER_POINT).round() as i64;
+    }
+    if let Some(deg) = number("angle", 0.0, 360.0)? {
+        spec.dir = (deg.rem_euclid(360.0) * 60_000.0).round() as i64 % 21_600_000;
+    }
+    if let Some(pct) = number("size", 1.0, 200.0)? {
+        spec.size = (pct * 1000.0).round() as i64;
+    }
+    if let Some(pct) = number("transparency", 0.0, 100.0)? {
+        spec.alpha = 100_000 - (pct * 1000.0).round() as i64;
+    }
+    let picked: serde_json::Map<String, Value> = COLOUR
+        .iter()
+        .filter_map(|k| {
+            args.get(k)
+                .filter(|v| !v.is_null())
+                .map(|v| ((*k).to_owned(), v.clone()))
+        })
+        .collect();
+    if let Some(color::ColorArgs {
+        paint: Some(color::Paint::Color(c)),
+        ..
+    }) = color::parse(id, &Value::Object(picked), color::FONT_COLOR)?
+    {
+        spec.color = Some(c);
+    }
+    Ok(spec.encode())
 }
 
 /// The address Insert > Link (#558) writes: `url` (or `address` / `value`), or `""` for `remove`. Web and mail addresses
@@ -893,6 +980,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.wordart-style",
     "format.shadow",
     "format.transparency",
+    "format.line-transparency",
     "format.shape-style",
     "format.gradient",
     "format.picture-fill",
@@ -922,6 +1010,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.width-step",
     "format.rotation",
     "format.lock-aspect",
+    "format.position",
     "home.align-text",
     "home.text-direction",
     "format.autofit",
@@ -1354,6 +1443,7 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "format.gradient"
         | "format.picture-fill" => Needs::Fill,
         "format.shadow" => Needs::Shadow,
+        "format.line-transparency" => Needs::Outline,
         "format.text-outline" | "format.text-shadow" | "format.wordart-style" => Needs::Text,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
@@ -1564,6 +1654,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     // SmartArt Design > Layouts: the selected diagram takes `value`'s layout, keeping its text.
     pptx_cmd!("smartart.layout", "Change Layout", None, true),
     pptx_cmd!("format.transparency", "Fill Transparency", None, true),
+    pptx_cmd!("format.line-transparency", "Line Transparency", None, true),
     pptx_cmd!("format.shape-style", "Shape Styles", None, true),
     pptx_cmd!("format.gradient", "Gradient Fill", None, true),
     // Shape Fill > Picture: `data` is the image file as base64; every selected shape takes it, one undo step.
@@ -1609,6 +1700,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.width-step", "Step Shape Width", None, true),
     pptx_cmd!("format.rotation", "Shape Rotation", None, true),
     pptx_cmd!("format.lock-aspect", "Lock Aspect Ratio", None, true),
+    pptx_cmd!("format.position", "Move Object", None, true),
     pptx_cmd!("home.align-text", "Align Text", None, true),
     pptx_cmd!("home.text-direction", "Text Direction", None, true),
     pptx_cmd!("format.autofit", "AutoFit Text", None, true),
@@ -4115,13 +4207,7 @@ impl PptxCommandSurface {
                 }
             }
             "format.shadow" => {
-                let name = effect_value(id, args, "preset")?;
-                if name != "none" && crate::edit::effects::shadow_preset(&name).is_none() {
-                    return Err(EditError::refused(
-                        "shadow_unknown",
-                        format!("{id}: no shadow called {name}"),
-                    ));
-                }
+                let name = shadow_arg(id, args)?;
                 for el in &els {
                     let mut patch = at(el);
                     patch["shadow"] = json!(name);
@@ -4144,7 +4230,12 @@ impl PptxCommandSurface {
                     ops.push(("setShapeEffects", patch));
                 }
             }
-            "format.transparency" => {
+            "format.transparency" | "format.line-transparency" => {
+                let key = if id == "format.transparency" {
+                    "fillTransparency"
+                } else {
+                    "lineTransparency"
+                };
                 let raw = effect_value(id, args, "percent")?;
                 let pct = raw
                     .trim()
@@ -4160,7 +4251,7 @@ impl PptxCommandSurface {
                     })?;
                 for el in &els {
                     let mut patch = at(el);
-                    patch["fillTransparency"] = json!(pct.round() as u64);
+                    patch[key] = json!(pct.round() as u64);
                     ops.push(("setShapeEffects", patch));
                 }
             }
@@ -6555,106 +6646,8 @@ fn dispatch_theme_variant(
     args: &Value,
     session: &mut EditSession<PptxHost, EditHistory>,
 ) -> Result<(), EditError> {
-    use crate::edit::theme_variant::{
-        builtin_colors, builtin_fonts, color_slot, hex_color, ColorScheme, FontScheme, ThemeVariant,
-    };
-    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
-    let obj = args.as_object().cloned().unwrap_or_default();
-    let fonts = id == "design.fonts";
-    let accepted: &[&str] = if fonts {
-        &["scheme", "heading", "body", "name"]
-    } else {
-        &["scheme", "colors", "name"]
-    };
-    if let Some(key) = obj.keys().find(|k| !accepted.contains(&k.as_str())) {
-        return Err(refuse(
-            "theme_variant_args",
-            format!("{id}: argument `{key}` is not accepted"),
-        ));
-    }
-    let scheme = obj.get("scheme").and_then(Value::as_str);
-    let custom_name = obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_owned);
-    let mut next: ThemeVariant = session.host.theme_variant.clone().unwrap_or_default();
-    if fonts {
-        let chosen = match scheme {
-            Some(name) => builtin_fonts(name).ok_or_else(|| {
-                refuse(
-                    "theme_font_scheme",
-                    format!("{id}: `{name}` is not a built-in font scheme"),
-                )
-            })?,
-            None => {
-                let face = |key: &str| {
-                    obj.get(key)
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|f| !f.is_empty() && f.len() <= 31)
-                        .map(str::to_owned)
-                };
-                let (Some(major), Some(minor)) = (face("heading"), face("body")) else {
-                    return Err(refuse(
-                        "theme_variant_args",
-                        format!("{id}: give a `scheme`, or `heading` and `body` font names (up to 31 characters)"),
-                    ));
-                };
-                FontScheme {
-                    name: custom_name.unwrap_or_else(|| "Custom".to_owned()),
-                    major,
-                    minor,
-                }
-            }
-        };
-        next.fonts = Some(chosen);
-    } else {
-        let chosen = match (scheme, obj.get("colors")) {
-            (Some(name), None) => builtin_colors(name).ok_or_else(|| {
-                refuse(
-                    "theme_color_scheme",
-                    format!("{id}: `{name}` is not a built-in colour scheme"),
-                )
-            })?,
-            (None, Some(Value::Object(map))) if !map.is_empty() => {
-                let mut colors = std::collections::BTreeMap::new();
-                for (key, value) in map {
-                    let slot = color_slot(key).ok_or_else(|| {
-                        refuse(
-                            "theme_color_slot",
-                            format!("{id}: `{key}` is not a theme colour (dk1, lt1, dk2, lt2, accent1..accent6, hlink, folHlink)"),
-                        )
-                    })?;
-                    let hex = value.as_str().and_then(hex_color).ok_or_else(|| {
-                        refuse(
-                            "theme_color_value",
-                            format!("{id}: `{key}` needs a colour like #4472C4"),
-                        )
-                    })?;
-                    colors.insert(slot.to_owned(), hex);
-                }
-                // A custom set starts from the colours chosen so far.
-                if let Some(prev) = &next.colors {
-                    for (slot, hex) in &prev.colors {
-                        colors.entry(slot.clone()).or_insert_with(|| hex.clone());
-                    }
-                }
-                ColorScheme {
-                    name: custom_name.unwrap_or_else(|| "Custom".to_owned()),
-                    colors,
-                }
-            }
-            _ => {
-                return Err(refuse(
-                    "theme_variant_args",
-                    format!("{id}: give a `scheme` name or a `colors` object, not both"),
-                ))
-            }
-        };
-        next.colors = Some(chosen);
-    }
+    let now = session.host.theme_variant.clone().unwrap_or_default();
+    let next = crate::edit::theme_variant::variant_from_args(id, args, now)?;
     if session.host.theme_variant.as_ref() == Some(&next) {
         return Ok(());
     }
@@ -6677,20 +6670,8 @@ fn dispatch_theme(
     args: &Value,
     session: &mut EditSession<PptxHost, EditHistory>,
 ) -> Result<(), EditError> {
-    let name = args
-        .get("theme")
-        .or_else(|| args.get("value"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| EditError::refused("theme_args", format!("{id}: give a `theme` name")))?;
-    let (_, colors, fonts) = crate::edit::theme_variant::builtin_theme(name).ok_or_else(|| {
-        EditError::refused(
-            "theme_unknown",
-            format!("{id}: `{name}` is not a built-in theme"),
-        )
-    })?;
-    let mut next = session.host.theme_variant.clone().unwrap_or_default();
-    next.colors = Some(colors);
-    next.fonts = Some(fonts);
+    let now = session.host.theme_variant.clone().unwrap_or_default();
+    let next = crate::edit::theme_variant::variant_from_args(id, args, now)?;
     if session.host.theme_variant.as_ref() == Some(&next) {
         return Ok(());
     }

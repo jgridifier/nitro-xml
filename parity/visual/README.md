@@ -24,6 +24,15 @@ band over a rule, bold grand total, field buttons), and Nitro does the same. So 
 gated by `rs/crates/nitro-xml-xlsx/tests/pivot_look.rs` and `tests/interaction/xlsx-pivot.mjs`
 (`selection_parity.d/105-xlsx-pivot.sh`). The view-IR dump does the same with `hide_pivots`.
 
+### Exception: paragraph spacing in Word documents
+
+The upstream TS oracle draws the space before a paragraph under it, adds it to the space after the one above, and leaves
+gaps between list items whose style says none (`w:contextualSpacing`). Word draws it above, keeps the larger of the two and
+leaves no gap, and so does Nitro. The `docx-viewer` page (`pages/docx-viewer.html`) switches the Rust side to the oracle's
+spacing (`shellAction('docx-spacing', 'reference')`, a test-only worker switch, never set by the viewer), and the layout and
+page-count dumps do the same (`SpacingRule::Reference`), so each case stays exact for everything else on the page. Word's
+own spacing is gated by the tests in `rs/crates/nitro-xml-docx/src/layout/keep_rules.rs`.
+
 The headless static server + Playwright runner is the minimal host slice of #6 (no perf metrics). See the note on issue #6.
 
 `xlsx-viewer` / `pptx-viewer` prepare builds upstream `ooxml-core` + `ooxml-ui` when their `dist/` is missing, then `bun build`s the host entry into `out/bundles/`. Nitro side needs `bash scripts/build-wasm.sh` (already run by `scripts/ci/parity.sh`).
@@ -46,7 +55,8 @@ case no longer exists. Remove the entry once the reference is fixed.
 Word shows the runs inside inline content controls, smart tags and inline custom XML; the
 upstream reference drops them. Every docx oracle (styles/body, shell, layout, and this visual
 gate's TS side) gets a copy with those wrappers unwrapped (`parity/oracle/office_visible_docx.py`),
-so the rest of each comparison stays exact. Rust reads the original file and its output is the
+so the rest of each comparison stays exact. For the layout gate and this one the copy also spells out the paragraph
+spacing a table style gives (Word applies it, the reference does not; poi-Bug54849.docx, Table Grid). Rust reads the original file and its output is the
 same on both copies. Today this touches poi-Bug54849.docx, poi-drawing.docx,
 poi-form_footnotes.docx and poi-60316.dotx; the docx gate notes list them on every run.
 

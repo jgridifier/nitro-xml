@@ -7,6 +7,7 @@
 //! Formula sheet-ref rewrite (`renameSheetInFormula` / `deleteSheetInFormula`) waits on the
 //! formula transform port — the #50 structure scripts do not exercise cross-sheet refs.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -833,7 +834,7 @@ fn props_key(info: &ColumnInfo) -> String {
     if info.best_fit == Some(true) {
         parts.push("[\"bestFit\",true]".into());
     }
-    parts.sort();
+    parts.small_sort();
     format!("[{}]", parts.join(","))
 }
 
@@ -844,7 +845,7 @@ fn has_props(info: &ColumnInfo) -> bool {
 /// Sorts entries, drops empty ones and joins adjacent entries with equal properties.
 pub fn normalize_columns(columns: Vec<ColumnInfo>) -> Vec<ColumnInfo> {
     let mut sorted: Vec<ColumnInfo> = columns.into_iter().filter(has_props).collect();
-    sorted.sort_by_key(|c| c.min);
+    sorted.small_sort_by_key(|c| c.min);
     let mut out: Vec<ColumnInfo> = Vec::new();
     for info in sorted {
         if let Some(last) = out.last_mut() {

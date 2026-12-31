@@ -4,6 +4,7 @@
 // import this file; it is also attached when a document opens (ha.js) so the events and shortcuts work even
 // when nothing was registered. Every invalid registration throws a NitroError (code `bad_extension`,
 // `duplicate_id`, `shortcut_conflict`, ...); nothing is ignored silently. UI work lives in ext-ui.js.
+import { cmdSelector } from "./cmd-state.js";
 import { COMMANDS, SHORTCUTS } from "./command-ids.js";
 import { nitroError } from "./s.js";
 
@@ -274,7 +275,7 @@ function builtin(el, id, w) {
   return c;
 }
 
-const control = (el, id) => el._ch && el._ch.querySelector(`[data-a="cmd"][data-g="${id}"]`);
+const control = (el, id) => el._ch && el._ch.querySelector(cmdSelector(id));
 
 export async function executeCommand(el, id, args) {
   if (!el.document) throw bad("executeCommand: no document is loaded", "no_document");

@@ -38,6 +38,7 @@ pub struct DocxSnapshot {
     pub(crate) comments_touched: bool,
     pub(crate) touched: BTreeSet<usize>,
     pub(crate) revision_ops: Vec<(String, bool)>,
+    pub(crate) package_ops: Arc<Vec<Value>>,
 }
 
 /// The tracker behind a lock, so the host stays `Sync` (the Python binding shares it) while
@@ -171,6 +172,7 @@ impl SnapshotTracker {
             comments_touched: host.comments_touched,
             touched: host.touched.clone(),
             revision_ops: host.revision_ops.clone(),
+            package_ops: share(prev.map(|p| &p.package_ops), &host.package_ops),
         });
         #[cfg(debug_assertions)]
         verify(&snap, host);
@@ -299,6 +301,7 @@ impl DocxHost {
         self.comments = snap.comments.as_deref().cloned();
         self.comments_touched = snap.comments_touched;
         self.revision_ops = snap.revision_ops.clone();
+        self.package_ops = (*snap.package_ops).clone();
         self.touched = snap.touched.clone();
         self.snapshots.get_mut().matched(snap);
         #[cfg(debug_assertions)]

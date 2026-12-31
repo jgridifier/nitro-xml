@@ -18,6 +18,7 @@ use crate::drawing::DrawingContext;
 use crate::equation::parse_equation;
 use crate::field_runs::{field_placeholder_text, story_field_results, FieldTracker};
 use crate::hyperlink::{parse_simple_hyperlink_field, resolve_hyperlink};
+use crate::layout::SpacingRule;
 use crate::notes::{parse_notes_part, NoteKind};
 use crate::numbering::parse_numbering_catalog;
 use crate::revisions::{
@@ -59,6 +60,11 @@ pub struct DocumentModel {
     pub endnote_num_fmt: Option<String>,
     pub even_and_odd_headers: bool,
     pub auto_hyphenation: bool,
+    pub paragraph_spacing: SpacingRule,
+    /// Lay hidden text out too: the formatting marks are on.
+    pub show_hidden: bool,
+    /// The colour Word paints the pages in (Design > Page Color), as `#RRGGBB`.
+    pub page_background: Option<String>,
     pub comments: Option<Vec<Value>>,
     pub track_changes: Option<bool>,
     pub track_formatting: Option<bool>,
@@ -87,6 +93,9 @@ impl DocumentModel {
             && self.endnote_num_fmt == other.endnote_num_fmt
             && self.even_and_odd_headers == other.even_and_odd_headers
             && self.auto_hyphenation == other.auto_hyphenation
+            && self.paragraph_spacing == other.paragraph_spacing
+            && self.show_hidden == other.show_hidden
+            && self.page_background == other.page_background
             && self.comments == other.comments
             && self.track_changes == other.track_changes
             && self.track_formatting == other.track_formatting
@@ -447,6 +456,9 @@ pub fn read_package_with_opts(
         let scan = WordScan::of(&document.root);
         (warnings_from(&scan), scan.has("numPr"))
     };
+    let page_background = get_w(first_w(Some(&document.root), "background"), "color")
+        .filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|c| format!("#{}", c.to_ascii_uppercase()));
     let body = first_body_mut(&mut document.root).ok_or_else(|| OpcError::MissingPart {
         name: "w:body".into(),
     })?;
@@ -675,6 +687,9 @@ pub fn read_package_with_opts(
         endnote_num_fmt: parts.endnote_num_fmt,
         even_and_odd_headers: parts.even_and_odd_headers,
         auto_hyphenation: parts.auto_hyphenation,
+        paragraph_spacing: parts.paragraph_spacing,
+        show_hidden: false,
+        page_background: page_background.filter(|_| parts.display_background),
         comments,
         track_changes,
         track_formatting,
@@ -1055,6 +1070,8 @@ struct DocumentPartsResult {
     endnote_num_fmt: Option<String>,
     even_and_odd_headers: bool,
     auto_hyphenation: bool,
+    paragraph_spacing: SpacingRule,
+    display_background: bool,
     warnings: Vec<String>,
 }
 
@@ -1149,6 +1166,8 @@ fn parse_document_parts(
         endnote_num_fmt: settings.endnote_num_fmt,
         even_and_odd_headers: settings.even_and_odd_headers,
         auto_hyphenation: settings.auto_hyphenation,
+        paragraph_spacing: settings.paragraph_spacing,
+        display_background: settings.display_background,
         warnings,
     })
 }
@@ -1156,6 +1175,8 @@ fn parse_document_parts(
 struct DocSettings {
     even_and_odd_headers: bool,
     auto_hyphenation: bool,
+    paragraph_spacing: SpacingRule,
+    display_background: bool,
     footnote_num_fmt: Option<String>,
     endnote_num_fmt: Option<String>,
 }
@@ -1165,6 +1186,8 @@ fn parse_doc_settings(xml: Option<&str>) -> DocSettings {
         return DocSettings {
             even_and_odd_headers: false,
             auto_hyphenation: false,
+            paragraph_spacing: SpacingRule::Larger,
+            display_background: false,
             footnote_num_fmt: None,
             endnote_num_fmt: None,
         };
@@ -1175,6 +1198,15 @@ fn parse_doc_settings(xml: Option<&str>) -> DocSettings {
         even_and_odd_headers: on_off_element(first_w(Some(root), "evenAndOddHeaders"))
             == Some(true),
         auto_hyphenation: on_off_element(first_w(Some(root), "autoHyphenation")) == Some(true),
+        paragraph_spacing: match on_off_element(first_w(
+            first_w(Some(root), "compat"),
+            "doNotUseHTMLParagraphAutoSpacing",
+        )) {
+            Some(true) => SpacingRule::Added,
+            _ => SpacingRule::Larger,
+        },
+        display_background: on_off_element(first_w(Some(root), "displayBackgroundShape"))
+            == Some(true),
         footnote_num_fmt: get_w(first_w(first_w(Some(root), "footnotePr"), "numFmt"), "val"),
         endnote_num_fmt: get_w(first_w(first_w(Some(root), "endnotePr"), "numFmt"), "val"),
     }
@@ -1191,6 +1223,23 @@ fn part_context(
         content_types: base.content_types.clone(),
         media_parts: base.media_parts.clone(),
     }))
+}
+
+/// What the ids of the blocks of a header or footer start with.
+pub fn story_id_prefix(part: &str) -> String {
+    format!(
+        "{}-",
+        part.replace(|c: char| !c.is_ascii_alphanumeric(), "")
+    )
+}
+
+/// The relationships and media of `word/document.xml` in a story's own package (`write::package_ops::story`).
+pub(crate) fn story_context(pkg: &mut Package<'_>) -> Result<DrawingContext, OpcError> {
+    Ok(DrawingContext {
+        media_parts: pkg.part_names().map(str::to_owned).collect(),
+        content_types: pkg.content_types().clone(),
+        rels: pkg.rels("word/document.xml")?.clone(),
+    })
 }
 
 #[inline(never)]
@@ -1235,10 +1284,7 @@ fn resolve_slots(
                 *field_markup = true;
             }
             let root = parse_xml_str(xml)?.root;
-            let prefix = format!(
-                "{}-",
-                path.replace(|c: char| !c.is_ascii_alphanumeric(), "")
-            );
+            let prefix = story_id_prefix(&path);
             let ctx = part_context(pkg, &path, drawings)?;
             let blocks = parse_blocks_from_container(&root, &prefix, ctx.as_ref());
             cache.insert(path.clone(), blocks.clone());

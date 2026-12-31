@@ -6,6 +6,7 @@
 
 //! Shape command runners: geometry, text, z-order, group, fill and line (#84).
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::any::Any;
 use std::collections::HashSet;
 
@@ -1230,8 +1231,8 @@ pub fn reorder_many(
     let n = elements.len();
     let mut order: Vec<usize> = (0..n).collect();
     match op {
-        ZOrder::BringToFront => order.sort_by_key(|&i| picked(i)),
-        ZOrder::SendToBack => order.sort_by_key(|&i| !picked(i)),
+        ZOrder::BringToFront => order.small_sort_by_key(|&i| picked(i)),
+        ZOrder::SendToBack => order.small_sort_by_key(|&i| !picked(i)),
         ZOrder::BringForward => {
             for i in (0..n.saturating_sub(1)).rev() {
                 if picked(order[i]) && !picked(order[i + 1]) {
@@ -1746,6 +1747,15 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 args.get("fillGradient").and_then(|v| v.as_str()),
             )
             .map_err(map_err)?;
+            if let Some(t) = args.get("lineTransparency").and_then(|v| v.as_u64()) {
+                h.set_line_transparency(
+                    slide,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                    t.min(255) as u8,
+                )
+                .map_err(map_err)?;
+            }
             Ok(change(h, slide, ChangeKind::Format, "setShapeEffects"))
         }),
     );

@@ -7,6 +7,7 @@
 //! button of the column, the slicer and the rows never disagree. A slicer whose table or column is gone stays in the
 //! list, not shown and not saved: undoing the command that took the table away brings the slicer back with it.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::HashSet;
 
 use nitro_xml_opc::drawingml::EMU_PER_PIXEL;
@@ -318,7 +319,7 @@ pub fn buttons(
         values[..blanks].reverse();
     }
     match slicer.cross_filter {
-        CrossFilter::Last => values.sort_by_key(|v| !v.data),
+        CrossFilter::Last => values.small_sort_by_key(|v| !v.data),
         CrossFilter::InPlace => {}
         CrossFilter::Off => values.iter_mut().for_each(|v| v.data = true),
     }
@@ -760,7 +761,11 @@ pub fn source_json(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> Value {
     if let Some((s, i)) = super::pivot_slicers::named(host, &at) {
         let pivot = &host.sheets[s].pivot_tables[i];
         return match super::pivots::def_of(pivot) {
-            Ok(def) => json!({ "name": pivot.name, "fields": def.fields, "at": at }),
+            Ok(def) => {
+                // A calculated field has no items to press.
+                let columns = &def.fields[..def.fields.len() - def.calcs.len()];
+                json!({ "name": pivot.name, "fields": columns, "at": at })
+            }
             Err(e) => json!({ "message": e.to_string() }),
         };
     }

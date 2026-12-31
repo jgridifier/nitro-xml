@@ -260,11 +260,11 @@ async function editDemo(page, base, demo, shotDir) {
 	await placeCaret(page, demo.format);
 	await typeMark(page, demo.format);
 	await waitState(page, demo.format, (s) => s.present, 'typed text missing from save()');
-	if (demo.format === 'pptx') {
-		// #1251: Bold with a caret at a word edge arms the next typed text (PowerPoint), so select the typed word first.
+	{
+		// #1251: Bold with a caret at a word edge arms the next typed text (PowerPoint, Word), so select the typed word first.
 		await page.keyboard.press('Control+Shift+ArrowLeft');
 		const hasSel = () =>
-			page.evaluate(() => (document.querySelector('nitro-pptx')?.shadowRoot?.querySelectorAll('.nxph-r').length ?? 0) > 0);
+			page.evaluate(() => !!document.querySelector('nitro-docx')?._nxSel || (document.querySelector('nitro-pptx')?.shadowRoot?.querySelectorAll('.nxph-r').length ?? 0) > 0);
 		const deadline = Date.now() + 8_000;
 		while (!(await hasSel())) {
 			if (Date.now() > deadline) return 'Ctrl+Shift+Left did not select the typed word';
@@ -284,7 +284,11 @@ async function editDemo(page, base, demo, shotDir) {
 
 	const mid = stateOf(demo.format, await packageBytes(page, demo.format));
 	if (demo.structure === 'slide') await clickButton(page, ['New Slide', 'New slide'], 'Insert');
-	else await clickButton(page, ['Insert a table', 'Table'], 'Insert');
+	else {
+		await clickButton(page, ['Insert a table', 'Table'], 'Insert');
+		// The full ribbon opens Word's grid of sizes; the embedded toolbar puts a table in at once.
+		if (demo.mode === 'full') await page.getByTestId('table-picker-cell-2x2').click();
+	}
 	const structured = await waitState(
 		page,
 		demo.format,

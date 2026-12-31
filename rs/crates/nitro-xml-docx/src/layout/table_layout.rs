@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use super::input::{LayoutParagraph, LayoutTableRow};
+use super::input::{LayoutParagraph, LayoutTableRow, SpacingRule};
+use super::keep_rules::space_between;
 use super::measure::TextMeasurer;
 use super::paragraph_layout::layout_paragraph;
 use super::result::{LayoutCellGeometry, LayoutParagraphBox};
@@ -24,13 +25,19 @@ pub fn stack_paragraphs(
 ) -> (f64, Vec<LayoutParagraphBox>) {
     let mut y = top_px;
     let mut boxes = Vec::new();
+    let mut previous: Option<&LayoutParagraph> = None;
     for paragraph in paragraphs {
         let start = start_tokens
             .and_then(|m| m.get(&paragraph.id))
             .copied()
             .unwrap_or(0);
         let layout = layout_paragraph(paragraph, width_px, measurer, note, None, start);
-        y += layout.spacing_before_px;
+        y += match previous {
+            Some(previous) if paragraph.spacing_rule != SpacingRule::Reference => {
+                space_between(previous, paragraph)
+            }
+            _ => layout.spacing_before_px,
+        };
         let top = y;
         let lines = layout
             .lines
@@ -50,8 +57,10 @@ pub fn stack_paragraphs(
             height_px: layout.content_height_px,
             lines,
             frame: None,
+            cap: None,
         });
         y += layout.content_height_px + layout.spacing_after_px;
+        previous = Some(paragraph);
     }
     (y, boxes)
 }

@@ -5,6 +5,7 @@
 //! Ported modules carry Apache-2.0 headers; see `PROVENANCE.md`.
 
 mod auto_number;
+pub mod autocorrect;
 mod east_asian_breaks;
 pub mod edit;
 pub mod editor;
@@ -15,6 +16,8 @@ mod inline_equation;
 mod level_style;
 mod marker_style;
 pub mod merge3;
+mod merge3_deck;
+mod merge3_out;
 mod outer_shadow;
 mod paragraph_trailing_space;
 pub mod picture_adjust;

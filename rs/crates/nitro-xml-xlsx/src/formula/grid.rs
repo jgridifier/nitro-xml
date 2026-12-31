@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The calc engine's copy of a sheet's cells. A cell is 32 bytes and a column index 4, laid out
+//! The calc engine's copy of a sheet's cells. A cell is 32 bytes (24 in a browser) and a column index 4, laid out
 //! per row in column order: the engine used to hold every cell in a hash map of 112-byte
 //! entries plus a second ordered set of the columns, about 5 times the loaded sheet itself.
 
@@ -45,13 +45,19 @@ impl HostValue {
     }
 }
 
-/// What only formula, spill and array cells carry.
-#[derive(Debug, Clone, Default)]
-struct HostExt {
-    formula: Option<String>,
+/// What only spill and array cells carry.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Rare {
     spill_anchor: Option<CellAddress>,
     legacy: bool,
     array_range: Option<CellRange>,
+}
+
+/// What only formula, spill and array cells carry.
+#[derive(Debug, Clone, Default)]
+struct HostExt {
+    formula: Option<Arc<str>>,
+    rare: Option<Box<Rare>>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,79 +69,89 @@ pub(super) struct HostCell {
 impl HostCell {
     pub(super) fn new(
         value: HostValue,
-        formula: Option<String>,
+        formula: Option<Arc<str>>,
         spill_anchor: Option<CellAddress>,
         legacy: bool,
         array_range: Option<CellRange>,
     ) -> Self {
         let mut cell = Self { value, ext: None };
-        if formula.is_some() || spill_anchor.is_some() || legacy || array_range.is_some() {
-            cell.ext = Some(Box::new(HostExt {
-                formula,
+        cell.set_formula(formula);
+        cell.edit_rare(|rare| {
+            *rare = Rare {
                 spill_anchor,
                 legacy,
                 array_range,
-            }));
-        }
+            };
+        });
         cell
     }
 
-    pub(super) fn formula(&self) -> Option<&str> {
-        self.ext.as_ref()?.formula.as_deref()
+    pub(super) fn formula(&self) -> Option<&Arc<str>> {
+        self.ext.as_ref()?.formula.as_ref()
+    }
+
+    fn rare(&self) -> Option<&Rare> {
+        self.ext.as_ref()?.rare.as_deref()
     }
 
     pub(super) fn spill_anchor(&self) -> Option<CellAddress> {
-        self.ext.as_ref()?.spill_anchor
+        self.rare()?.spill_anchor
     }
 
     pub(super) fn legacy(&self) -> bool {
-        self.ext.as_ref().is_some_and(|ext| ext.legacy)
+        self.rare().is_some_and(|rare| rare.legacy)
     }
 
     pub(super) fn array_range(&self) -> Option<&CellRange> {
-        self.ext.as_ref()?.array_range.as_ref()
+        self.rare()?.array_range.as_ref()
     }
 
-    fn ext_mut(&mut self) -> &mut HostExt {
-        self.ext.get_or_insert_with(Box::default)
+    pub(super) fn set_formula(&mut self, formula: Option<Arc<str>>) {
+        if formula.is_some() || self.ext.is_some() {
+            self.ext.get_or_insert_with(Box::default).formula = formula;
+            self.drop_empty_ext();
+        }
+    }
+
+    fn edit_rare(&mut self, edit: impl FnOnce(&mut Rare)) {
+        let mut rare = self
+            .ext
+            .as_mut()
+            .and_then(|ext| ext.rare.take())
+            .map(|rare| *rare)
+            .unwrap_or_default();
+        edit(&mut rare);
+        if rare != Rare::default() {
+            self.ext.get_or_insert_with(Box::default).rare = Some(Box::new(rare));
+        }
+        self.drop_empty_ext();
     }
 
     fn drop_empty_ext(&mut self) {
-        if self.ext.as_ref().is_some_and(|ext| {
-            ext.formula.is_none()
-                && ext.spill_anchor.is_none()
-                && !ext.legacy
-                && ext.array_range.is_none()
-        }) {
+        if self
+            .ext
+            .as_ref()
+            .is_some_and(|ext| ext.formula.is_none() && ext.rare.is_none())
+        {
             self.ext = None;
         }
     }
 
-    pub(super) fn set_formula(&mut self, formula: Option<String>) {
-        if formula.is_some() || self.ext.is_some() {
-            self.ext_mut().formula = formula;
-            self.drop_empty_ext();
-        }
-    }
-
     pub(super) fn set_spill_anchor(&mut self, anchor: Option<CellAddress>) {
-        if anchor.is_some() || self.ext.is_some() {
-            self.ext_mut().spill_anchor = anchor;
-            self.drop_empty_ext();
+        if anchor != self.spill_anchor() {
+            self.edit_rare(|rare| rare.spill_anchor = anchor);
         }
     }
 
     pub(super) fn set_legacy(&mut self, legacy: bool) {
-        if legacy || self.ext.is_some() {
-            self.ext_mut().legacy = legacy;
-            self.drop_empty_ext();
+        if legacy != self.legacy() {
+            self.edit_rare(|rare| rare.legacy = legacy);
         }
     }
 
     pub(super) fn set_array_range(&mut self, range: Option<CellRange>) {
-        if range.is_some() || self.ext.is_some() {
-            self.ext_mut().array_range = range;
-            self.drop_empty_ext();
+        if range.as_ref() != self.array_range() {
+            self.edit_rare(|rare| rare.array_range = range);
         }
     }
 }

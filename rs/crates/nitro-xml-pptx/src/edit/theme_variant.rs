@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 
+use nitro_xml_opc::edit::EditError;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The twelve colour scheme slots, in the order `a:clrScheme` stores them.
 pub const COLOR_SLOTS: [&str; 12] = [
@@ -347,6 +349,129 @@ pub fn hex_color(value: &str) -> Option<String> {
     full.chars()
         .all(|c| c.is_ascii_hexdigit())
         .then(|| full.to_ascii_uppercase())
+}
+
+/// What `design.theme`, `design.colors` or `design.fonts` asks for, on top of `next`, the changes made so far.
+pub fn variant_from_args(
+    id: &str,
+    args: &Value,
+    mut next: ThemeVariant,
+) -> Result<ThemeVariant, EditError> {
+    if id == "design.theme" {
+        let name = args
+            .get("theme")
+            .or_else(|| args.get("value"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                EditError::refused("theme_args", format!("{id}: give a `theme` name"))
+            })?;
+        let (_, colors, fonts) = builtin_theme(name).ok_or_else(|| {
+            EditError::refused(
+                "theme_unknown",
+                format!("{id}: `{name}` is not a built-in theme"),
+            )
+        })?;
+        next.colors = Some(colors);
+        next.fonts = Some(fonts);
+        return Ok(next);
+    }
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let obj = args.as_object().cloned().unwrap_or_default();
+    let fonts = id == "design.fonts";
+    let accepted: &[&str] = if fonts {
+        &["scheme", "heading", "body", "name"]
+    } else {
+        &["scheme", "colors", "name"]
+    };
+    if let Some(key) = obj.keys().find(|k| !accepted.contains(&k.as_str())) {
+        return Err(refuse(
+            "theme_variant_args",
+            format!("{id}: argument `{key}` is not accepted"),
+        ));
+    }
+    let scheme = obj.get("scheme").and_then(Value::as_str);
+    let custom_name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned);
+    if fonts {
+        let chosen = match scheme {
+            Some(name) => builtin_fonts(name).ok_or_else(|| {
+                refuse(
+                    "theme_font_scheme",
+                    format!("{id}: `{name}` is not a built-in font scheme"),
+                )
+            })?,
+            None => {
+                let face = |key: &str| {
+                    obj.get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty() && f.len() <= 31)
+                        .map(str::to_owned)
+                };
+                let (Some(major), Some(minor)) = (face("heading"), face("body")) else {
+                    return Err(refuse(
+                        "theme_variant_args",
+                        format!("{id}: give a `scheme`, or `heading` and `body` font names (up to 31 characters)"),
+                    ));
+                };
+                FontScheme {
+                    name: custom_name.unwrap_or_else(|| "Custom".to_owned()),
+                    major,
+                    minor,
+                }
+            }
+        };
+        next.fonts = Some(chosen);
+    } else {
+        let chosen = match (scheme, obj.get("colors")) {
+            (Some(name), None) => builtin_colors(name).ok_or_else(|| {
+                refuse(
+                    "theme_color_scheme",
+                    format!("{id}: `{name}` is not a built-in colour scheme"),
+                )
+            })?,
+            (None, Some(Value::Object(map))) if !map.is_empty() => {
+                let mut colors = std::collections::BTreeMap::new();
+                for (key, value) in map {
+                    let slot = color_slot(key).ok_or_else(|| {
+                        refuse(
+                            "theme_color_slot",
+                            format!("{id}: `{key}` is not a theme colour (dk1, lt1, dk2, lt2, accent1..accent6, hlink, folHlink)"),
+                        )
+                    })?;
+                    let hex = value.as_str().and_then(hex_color).ok_or_else(|| {
+                        refuse(
+                            "theme_color_value",
+                            format!("{id}: `{key}` needs a colour like #4472C4"),
+                        )
+                    })?;
+                    colors.insert(slot.to_owned(), hex);
+                }
+                // A custom set starts from the colours chosen so far.
+                if let Some(prev) = &next.colors {
+                    for (slot, hex) in &prev.colors {
+                        colors.entry(slot.clone()).or_insert_with(|| hex.clone());
+                    }
+                }
+                ColorScheme {
+                    name: custom_name.unwrap_or_else(|| "Custom".to_owned()),
+                    colors,
+                }
+            }
+            _ => {
+                return Err(refuse(
+                    "theme_variant_args",
+                    format!("{id}: give a `scheme` name or a `colors` object, not both"),
+                ))
+            }
+        };
+        next.colors = Some(chosen);
+    }
+    Ok(next)
 }
 
 #[cfg(test)]

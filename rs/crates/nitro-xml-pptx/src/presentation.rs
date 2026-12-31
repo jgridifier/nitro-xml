@@ -6,6 +6,7 @@
 // resolution (data-part diagramDrawing, else the owner slide/layout/master) and VML OLE preview
 // rels for #27; changes in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{BTreeMap, HashMap};
 
 use nitro_xml_opc::opc::{rel_types, resolve_part_path, OpcError, Package, Relationship};
@@ -1117,7 +1118,7 @@ impl<'a> Presentation<'a> {
         }
         // Title and Content layouts (`p:sldLayout/@type="obj"`) first, the
         // rest in `sldLayoutIdLst` order.
-        candidates.sort_by_key(|(_, l)| i32::from(l.type_.as_deref() != Some("obj")));
+        candidates.small_sort_by_key(|(_, l)| i32::from(l.type_.as_deref() != Some("obj")));
         for (master, layout) in candidates {
             let placeholders = self.layout_placeholders(layout, master);
             if placeholders.is_empty() {

@@ -10,7 +10,9 @@
  * step; Lock Aspect Ratio that is not saved (noChangeAspect) or does not scale the other side; a refused size (0, negative,
  * text) that is applied, or leaves the typed text in the box; a resize or rotate handle drag that moves only the grabbed
  * shape, has no live preview on the others, survives Escape, or takes more than one undo step; a picture that stretches on
- * a corner drag, or that Shift does not release; and sizes that do not survive save and reopen.
+ * a corner drag, or that Shift does not release; and sizes that do not survive save and reopen; and a Format Shape pane that
+ * reaches only one of the selected shapes, takes more than one undo step, gives its keys to the slide, or puts what was
+ * typed for one shape on the next one clicked.
  */
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -112,7 +114,11 @@ async function selectBodies(page, which) {
 		}, BODY_INDEX[i]);
 	const first = await edge(which[0]);
 	await page.mouse.click(first.x, first.y);
-	await waitSelected(page, 1);
+	// By name, not by count: another shape may have been the one selected before.
+	await waitUi(page, 'the first body selected', (id) => {
+		const sel = [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel')];
+		return sel.length === 1 && sel[0].dataset.for === id;
+	}, `ppt/slides/slide2.xml-shape-${BODY_INDEX[which[0]]}`);
 	await page.keyboard.down('Shift');
 	for (const i of which.slice(1)) {
 		const p = await edge(i);
@@ -443,6 +449,54 @@ const cases = [
 			await openFormatTab(again);
 			await waitBox(again, 'height', '2.00"');
 			await waitBox(again, 'width', '2.50"');
+		},
+	},
+	{
+		id: 'format-pane',
+		fn: async (page) => {
+			const pane = '.ox .fmt-pane';
+			const field = (id) => page.locator(`${pane} [data-testid="format-pane-${id}"]`);
+			const type = async (id, text) => {
+				await field(id).click();
+				await page.keyboard.press('Control+a');
+				await page.keyboard.type(text);
+				await page.keyboard.press('Enter');
+			};
+			const waitField = (id, want) =>
+				waitUi(page, `${id} showing ${JSON.stringify(want)}`, ([s, w]) => document.querySelector(s)?.value === w, [`${pane} [data-testid="format-pane-${id}"]`, want]);
+			const start = await slideXml(page);
+			await selectBodies(page, [0, 1]);
+			await openFormatTab(page);
+			await page.locator(BTN('format-pane')).click();
+			await waitUi(page, 'the pane open', (s) => { const p = document.querySelector(s); return !!p && !p.hidden; }, pane);
+			// The two bodies stand side by side: no one horizontal position, one height.
+			await waitField('x', '');
+			check((await field('height').inputValue()) !== '', 'the height the shapes share is blank');
+			await type('y', '1.5');
+			await waitSaved(page, 'both shapes moved to 1.5"', (xml) => [0, 1].every((i) => Math.abs(frameOf(xml, BODIES[i]).y - 1.5 * IN) < 20));
+			await page.keyboard.press('Control+z');
+			await waitSaved(page, 'one undo for both, from inside the pane', (xml) => [0, 1].every((i) => frameOf(xml, BODIES[i]).y === frameOf(start, BODIES[i]).y));
+			// A letter or Delete typed in the pane is the box's, never the slide's.
+			await field('width').click();
+			await page.keyboard.press('Control+a');
+			await page.keyboard.press('Delete');
+			await page.keyboard.type('lots');
+			await page.keyboard.press('Enter');
+			await waitUi(page, 'a refused width says why', (s) => /not a length/.test(document.querySelector(s)?.textContent || ''), `${pane} [data-testid="format-pane-error"]`);
+			check(frames(await slideXml(page)).every(Boolean), 'a key typed in the pane removed a shape');
+			// Typed for one shape, then a click on another: the first one gets it.
+			await selectBodies(page, [0]);
+			await waitField('x', `${Math.round((frameOf(start, BODIES[0]).x / IN) * 100) / 100}"`);
+			await field('fill-transparency').scrollIntoViewIfNeeded();
+			await field('width').click();
+			await page.keyboard.press('Control+a');
+			await page.keyboard.type('2');
+			await selectBodies(page, [2]);
+			const xml = await waitSaved(page, 'the width on the shape it was typed for', (x) => frameOf(x, BODIES[0]).cx === 2 * IN);
+			check(frameOf(xml, BODIES[2]).cx === frameOf(start, BODIES[2]).cx, 'the shape clicked next took the width typed for the one before');
+			// The pane follows the selection.
+			await waitField('width', `${Math.round((frameOf(xml, BODIES[2]).cx / IN) * 100) / 100}"`);
+			check((await errors(page)).length === 0, `page errors: ${JSON.stringify(await errors(page))}`);
 		},
 	},
 ];

@@ -837,7 +837,83 @@ pub fn set_element_bullets(
         }
     }
     apply_list_kind(el, &paragraphs, Some(kind), range);
+    hang_list_text(el, kind, range);
     Ok(())
+}
+
+/// How far PowerPoint's Bullets and Numbering hang a text box's text off its marker, in EMU.
+const BULLET_HANG: i64 = 285_750;
+const NUMBER_HANG: i64 = 342_900;
+/// What one list level adds to the left margin.
+const LEVEL_INDENT: i64 = 457_200;
+
+/// A placeholder's paragraphs take their indent from the layout's list levels.
+fn indents_from_layout(el: &EditableElement) -> bool {
+    el.placeholder.is_some() || el.loaded_ph.is_some()
+}
+
+/// Which paragraphs of a text box hang off a marker by an indent of their own, one entry per paragraph.
+pub(crate) fn hanging_paragraphs(el: &EditableElement) -> Vec<bool> {
+    let own = !indents_from_layout(el);
+    content_runs(&el.text_segments)
+        .iter()
+        .map(|para| {
+            let carrier = paragraph_carrier(&el.text_segments, para);
+            own && carrier.is_some_and(|i| {
+                let seg = &el.text_segments[i];
+                seg.indent_left_emu.is_some_and(|l| l > 0)
+                    && seg.para_space.first_line.is_some_and(|f| f < 0)
+            })
+        })
+        .collect()
+}
+
+/// A text box's own paragraphs have no indent to hang a list from (a placeholder's come from its layout), so the marker
+/// would touch the text: give the paragraphs PowerPoint's hanging indent with the list, and take that same indent away
+/// with it. An indent somebody chose is left alone.
+fn hang_list_text(el: &mut EditableElement, kind: &str, range: Option<(u32, u32)>) {
+    if indents_from_layout(el) {
+        return;
+    }
+    let paras = content_runs(&el.text_segments);
+    for (n, para) in paras.iter().enumerate() {
+        if range.is_some_and(|(from, to)| !(from as usize..=to as usize).contains(&n)) {
+            continue;
+        }
+        let Some(i) = paragraph_carrier(&el.text_segments, para) else {
+            continue;
+        };
+        let level = para
+            .first()
+            .and_then(|&f| el.text_segments[f].level)
+            .unwrap_or(0);
+        let margin = LEVEL_INDENT * i64::from(level);
+        let seg = &mut el.text_segments[i];
+        let (left, first) = (
+            seg.indent_left_emu.unwrap_or(0),
+            seg.para_space.first_line.unwrap_or(0),
+        );
+        let ours = [BULLET_HANG, NUMBER_HANG]
+            .iter()
+            .any(|h| first == -h && left == margin + h);
+        let none = first == 0 && (left == 0 || left == margin);
+        match kind {
+            "none" if ours => {
+                seg.indent_left_emu = Some(margin);
+                seg.para_space.first_line = Some(0);
+            }
+            "bullet" | "numbered" if ours || none => {
+                let hang = if kind == "bullet" {
+                    BULLET_HANG
+                } else {
+                    NUMBER_HANG
+                };
+                seg.indent_left_emu = Some(margin + hang);
+                seg.para_space.first_line = Some(-hang);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A list style from the Bullets / Numbering galleries (#1425): a bullet character, or an auto-number scheme with the
@@ -1655,9 +1731,17 @@ pub fn set_paragraph_level(el: &mut EditableElement, para: usize, level: u8) -> 
         el.text_segments
             .insert(range.start, TextSegmentSnap::default());
     }
+    let own = !indents_from_layout(el);
     let seg = &mut el.text_segments[range.start];
+    let by = i64::from(level) - i64::from(seg.level.unwrap_or(0));
     seg.level = Some(level);
-    seg.indent_left_emu = None;
+    // A margin with a hanging indent of its own moves with the level, as in PowerPoint: dropped, the marker would hang
+    // out of the text box. Any other margin gives way to the level's.
+    let hangs = own && seg.para_space.first_line.is_some_and(|f| f < 0);
+    seg.indent_left_emu = seg
+        .indent_left_emu
+        .filter(|_| hangs)
+        .map(|left| (left + by * LEVEL_INDENT).max(0));
     Ok(())
 }
 

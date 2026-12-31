@@ -6,4 +6,4 @@
 #[path = "formula_internal.rs"]
 mod internal;
 
-pub use internal::translate_formula;
+pub use internal::{translate_formula, transpose_formula};

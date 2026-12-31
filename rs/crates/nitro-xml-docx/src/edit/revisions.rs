@@ -2,6 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/revision-commands.ts; changes listed in
 // PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -295,7 +296,7 @@ pub fn linked_revision_ids(blocks: &[Value], id: &str) -> Vec<String> {
         .collect();
     let mut all = vec![id.to_owned()];
     all.extend(ids);
-    all.sort();
+    all.small_sort();
     all.dedup();
     all
 }
@@ -632,7 +633,7 @@ fn record_all(host: &mut DocxHost, accept: bool) {
 /// Every revision id in the document (for Accept All / Reject All pre-checks).
 pub fn all_revision_ids(blocks: &[Value]) -> Vec<String> {
     let mut ids: Vec<String> = list_revisions(blocks).into_iter().map(|e| e.id).collect();
-    ids.sort();
+    ids.small_sort();
     ids.dedup();
     ids
 }

@@ -4,6 +4,8 @@
 // reference to drop).
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const SCRIPT = join(import.meta.dir, 'oracle/office_visible_docx.py');
@@ -49,4 +51,31 @@ test('wrappers outside paragraph runs and story blocks are left alone (negative 
 	const inLink =
 		'<w:p><w:hyperlink w:anchor="a"><w:smartTag w:element="x"><w:r><w:t>y</w:t></w:r></w:smartTag></w:hyperlink></w:p>';
 	expect(unwrap(inLink)).toBe(inLink);
+});
+
+test("a table style's paragraph spacing is spelled out for the layout comparison only where nothing nearer sets it", () => {
+	// Catches: the reference drawing the space the document defaults put after a paragraph inside a Table Grid table, where Word
+	// has none, or the fix going over spacing the paragraph or its style sets, or reaching text outside the table.
+	const ns = `xmlns:w="${W}"`;
+	const none = '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>';
+	const styles =
+		`<w:styles ${ns}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>` +
+		'<w:style w:type="paragraph" w:styleId="Wide"><w:pPr><w:spacing w:after="400"/></w:pPr></w:style>' +
+		`<w:style w:type="table" w:styleId="Grid"><w:pPr>${none}</w:pPr></w:style>` +
+		'<w:style w:type="table" w:styleId="Mine"><w:basedOn w:val="Grid"/><w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:after="9"/></w:pPr></w:tblStylePr></w:style></w:styles>';
+	const file = join(mkdtempSync(join(tmpdir(), 'nx-spacing-')), 'styles.xml');
+	writeFileSync(file, styles);
+	const own = '<w:p><w:pPr><w:spacing w:after="80"/></w:pPr></w:p>';
+	const wide = '<w:p><w:pPr><w:pStyle w:val="Wide"/></w:pPr></w:p>';
+	const doc = (cells: string) =>
+		`<w:document ${ns}><w:body><w:p/><w:tbl><w:tblPr><w:tblStyle w:val="Mine"/></w:tblPr><w:tr><w:tc>${cells}</w:tc></w:tr></w:tbl><w:p/></w:body></w:document>`;
+	const r = spawnSync('python3', ['-I', SCRIPT, '--spacing', file], {
+		input: doc(`<w:p/><w:p><w:r/></w:p><w:p><w:pPr><w:jc w:val="center"/></w:pPr></w:p>${own}${wide}`),
+		encoding: 'utf8',
+	});
+	expect(r.stdout).toBe(
+		doc(
+			`<w:p><w:pPr>${none}</w:pPr></w:p><w:p><w:pPr>${none}</w:pPr><w:r/></w:p><w:p><w:pPr><w:jc w:val="center"/>${none}</w:pPr></w:p>${own}${wide}`,
+		),
+	);
 });

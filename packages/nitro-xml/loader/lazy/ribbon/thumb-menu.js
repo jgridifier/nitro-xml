@@ -6,7 +6,7 @@
 // The thumbnail under the pointer becomes the current slide first (the commands act on the current slide); every
 // row sends the same `cmd` id as its ribbon button and is disabled when the chrome control for that id is.
 import { openMenu, menuOpen } from "../ctxmenu.js";
-import { cmdReader } from "../cmd-state.js";
+import { cmdReader, cmdSelector } from "../cmd-state.js";
 
 /**
  * @param {{ pl: HTMLElement, root: HTMLElement, menuRoot?: ParentNode, act: (op: string, arg?: string) => Promise<any>,
@@ -14,7 +14,7 @@ import { cmdReader } from "../cmd-state.js";
  */
 export function attachThumbMenu(o) {
   const control = (id) => {
-    const c = o.ch() && o.ch().querySelector(`[data-a="cmd"][data-g="${id}"]`);
+    const c = o.ch() && o.ch().querySelector(cmdSelector(id));
     return !!c && !c.disabled && c.getAttribute("aria-disabled") !== "true";
   };
   const items = () => {

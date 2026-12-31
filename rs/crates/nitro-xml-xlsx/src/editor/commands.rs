@@ -232,12 +232,19 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "edit.redo" => return MappedCommand::Redo,
         // Cut and Paste need the browser clipboard; the loader runs them (setCellBlock) and
         // this arm only records that the ids are known to the editor.
-        // Paste's options (Values, Formulas, Transpose) are the same clipboard write with another block (xlsx-paste-modes.js).
+        // Paste's options are the engine's `pasteCells` with another mode, or for text the same block write (xlsx-paste-modes.js).
         "home.cut"
         | "home.paste"
         | "home.paste-values"
         | "home.paste-formulas"
         | "home.paste-transpose"
+        | "home.paste-values-number"
+        | "home.paste-values-source"
+        | "home.paste-formulas-number"
+        | "home.paste-no-borders"
+        | "home.paste-column-widths"
+        | "home.paste-link"
+        | "home.paste-special"
         | "home.paste-formatting" => return MappedCommand::Unmapped,
         // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
         // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
@@ -277,6 +284,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "pivot.collapse"
         | "pivot.group"
         | "pivot.ungroup"
+        | "pivot.calculated-field"
         | "pivot.clear"
         | "pivot.remove"
         | "pivot.layout"

@@ -123,10 +123,20 @@ Word documents the same way, paragraph by paragraph:
   you added to a section arrives with it, under a fresh part name when the other side has a part
   of the same name. One both sides edited is a conflict (`headerChangedBothSides`,
   `footerChangedBothSides`, with `part` and each side's text) that the `prefer` side wins.
-- A list definition you changed, moved paragraphs, and changes to settings or existing styles are
-  listed under `report.unmerged` (with the paragraph id and a short text), not carried over yet.
-  So is a comment, note or list the merge could not place (for example a comment whose paragraph
-  lost a conflict, or a header edited here that the other side deleted).
+- Paragraphs and tables you moved go to their new place, and keep what the other side typed in
+  them meanwhile. One both sides moved to different places is a conflict (`movedBothSides`), and so
+  is one moved on one side and deleted on the other (`deletedThereMovedHere`,
+  `deletedHereMovedThere`).
+- A list you changed (number format, indents, fonts, levels) merges setting by setting with what
+  the other side changed in the same list. Lists are recognized by the id Word gives a list
+  definition, so Word renumbering them on save does not mix them up. The same setting changed on
+  both sides is a conflict (`listChangedBothSides`, with `numId` and `settings`).
+- Styles you changed merge the same way (`styleChangedBothSides`, with `style`, `name` and
+  `settings`), and so do document settings, the page background, theme colors and fonts
+  (`settingsChangedBothSides`, `themeChangedBothSides`).
+- Listed under `report.unmerged`, not carried over: a style or list you deleted, and a comment, note
+  or list the merge could not place (for example a comment whose paragraph lost a conflict, a
+  header edited here that the other side deleted, or a list whose bullets are pictures).
 
 ### PowerPoint decks
 
@@ -136,22 +146,35 @@ decks slide by slide and shape by shape:
 - Slides are matched by their slide id (`p:sldId/@id`) and shapes by their shape id
   (`p:cNvPr/@id`), so your edits and a colleague's edits to different shapes both survive, even
   on the same slide.
+- A shape you moved, resized or recolored keeps the text the other side typed in it: a shape merges
+  setting by setting too.
 - Shapes you added land after the same shape they follow in your copy, under a fresh id when the
   other side added a shape with the same id. Pictures and web links in them arrive with their
   image files and relationships. Shapes you deleted are deleted, unless the other side changed them.
 - Slides you added land after the same slide they follow in your copy, with their pictures and
   links; slides you deleted are deleted, unless the other side changed them. Your new slide order
   is kept when the other side kept the old one.
-- A shape both sides changed is a **conflict** (`shapeChangedBothSides`), listed with both texts;
-  the copy in storage wins by default and `prefer: "mine"` (or `conflictPrefer`) keeps yours. So
+- Layouts and slide masters you changed merge like slides, shape by shape and setting by setting,
+  with their theme (`layoutChangedBothSides`, `masterChangedBothSides`, `themeChangedBothSides`).
+  Layouts and masters you added arrive with the slides that use them, and a slide you put on
+  another layout stays on it. A layout you deleted goes, unless a slide on the other side uses it.
+  They are recognized by id and name, so PowerPoint renumbering its files is no change.
+- Bringing a shape to the front or sending it back is kept, also when the other side added shapes.
+- Background, transition, animations, hidden slides, slide size and sections are carried over. The
+  same setting changed on both sides is a conflict (`slideChangedBothSides`,
+  `presentationChangedBothSides`, with `settings`).
+- Speaker notes arrive with a new slide, on a slide that had none, and as edits to existing ones.
+  Comments and replies from both sides stay.
+- The same part of a shape changed on both sides (its text, its position) is a **conflict**
+  (`shapeChangedBothSides`), listed with both texts; the copy in storage wins by default and `prefer: "mine"` (or `conflictPrefer`) keeps yours. So
   are a shape or slide deleted on one side and changed on the other, and a slide order both sides
   changed (`slideOrderChangedBothSides`).
-- Other parts you changed while the other side left them alone (speaker notes, charts) are taken
-  whole.
-- Listed under `report.unmerged`, not carried over yet: speaker notes on a slide you added, a new
-  slide whose layout the other copy lacks, a changed shape order on a slide, changed slide
-  settings (background, transition), changes to layouts, masters and themes, and a part both
-  sides changed.
+- Charts, SmartArt, video and sound arrive with their slide or shape. A chart you changed while the
+  other side left it alone is taken whole.
+- Listed under `report.unmerged`, not carried over: comments of the kind PowerPoint wrote before
+  2021 on a slide you added, a single embedded object or ActiveX control added to an existing
+  slide, a master or speaker notes you deleted, a new order of the layouts in the gallery, and a
+  part both sides changed that the merge does not read (the data behind a chart).
 
 ## Word paragraph ids that survive a save
 

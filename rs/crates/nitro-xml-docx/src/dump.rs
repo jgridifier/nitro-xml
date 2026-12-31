@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! JSON dump shape for the #20 + #21 differential gate.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::{json, Value};
 
 use crate::body::read_package;
-use crate::layout::LayoutReviewOptions;
 use crate::layout::{
     create_fake_measurer, layout_document_model, layout_document_model_cached, MeasureCache,
 };
+use crate::layout::{LayoutReviewOptions, SpacingRule};
 use crate::model_dump::model_to_dump_json;
 use crate::numbering::{compute_list_labels, display_list_label, resolve_paragraph_numbering};
 use crate::paragraph_scan::scan_paragraphs;
+use crate::picture_look::drop_looks;
 use crate::settings::parse_settings;
 use crate::styles::resolve_paragraph_formatting;
 use crate::xml_util::first_body;
@@ -79,6 +81,7 @@ pub fn dump_docx_styles(bytes: &[u8]) -> Result<String, String> {
         .collect();
 
     let mut out = model_to_dump_json(model, settings);
+    drop_looks(std::slice::from_mut(&mut out));
     if let Some(obj) = out.as_object_mut() {
         obj.insert("resolvedParagraphs".into(), json!(resolved_paragraphs));
         obj.insert("listLabels".into(), json!(list_labels));
@@ -87,7 +90,9 @@ pub fn dump_docx_styles(bytes: &[u8]) -> Result<String, String> {
 }
 
 pub fn dump_docx_layout(bytes: &[u8]) -> Result<String, String> {
-    let loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    let mut loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    loaded.model.paragraph_spacing = SpacingRule::Reference;
+    drop_looks(&mut loaded.model.blocks);
 
     let mut result = layout_document_model(
         &loaded.model,
@@ -96,7 +101,7 @@ pub fn dump_docx_layout(bytes: &[u8]) -> Result<String, String> {
     );
     crate::layout::strip_layout_ir_chart_part_names(&mut result);
     let mut approximations = result.approximations;
-    approximations.sort();
+    approximations.small_sort();
     let out = serde_json::json!({
         "format": "docx",
         "pages": result.pages,
@@ -116,7 +121,7 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
 
     let (_report, session) = replay_docx_session(bytes, script_json).map_err(|e| e.to_string())?;
     let host = &session.host;
-    let model = DocumentModel {
+    let mut model = DocumentModel {
         format: host.format.clone(),
         blocks: host.blocks.clone(),
         page: host.page.clone().unwrap_or(json!({})),
@@ -136,6 +141,9 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
         endnote_num_fmt: None,
         even_and_odd_headers: host.even_and_odd_headers,
         auto_hyphenation: false,
+        paragraph_spacing: SpacingRule::Reference,
+        show_hidden: false,
+        page_background: None,
         comments: None,
         track_changes: None,
         track_formatting: None,
@@ -143,11 +151,12 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
         media_part_names: Vec::new(),
         source_document_xml: None,
     };
+    drop_looks(&mut model.blocks);
     let measurer = create_fake_measurer();
     let opts = LayoutReviewOptions::default();
     let prev = {
         let base = DocxHost::open(bytes).map_err(|e| e.to_string())?;
-        let base_model = DocumentModel {
+        let mut base_model = DocumentModel {
             format: base.format.clone(),
             blocks: base.blocks.clone(),
             page: base.page.clone().unwrap_or(json!({})),
@@ -167,6 +176,9 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
             endnote_num_fmt: None,
             even_and_odd_headers: base.even_and_odd_headers,
             auto_hyphenation: false,
+            paragraph_spacing: SpacingRule::Reference,
+            show_hidden: false,
+            page_background: None,
             comments: None,
             track_changes: None,
             track_formatting: None,
@@ -174,6 +186,7 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
             media_part_names: Vec::new(),
             source_document_xml: None,
         };
+        drop_looks(&mut base_model.blocks);
         layout_document_model(&base_model, &measurer, opts.clone())
     };
     let dirty = DirtyHint::from_host(host);
@@ -186,7 +199,7 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
     }
     crate::layout::strip_layout_ir_chart_part_names(&mut inc);
     let mut approximations = inc.approximations;
-    approximations.sort();
+    approximations.small_sort();
     let _ = full;
     let out = serde_json::json!({
         "format": "docx",
@@ -200,7 +213,9 @@ pub fn dump_docx_layout_after_edit(bytes: &[u8], script_json: &str) -> Result<St
 /// `{width, lineHeight?, ascent?}`. Pending probes are emitted when the cache
 /// cannot yet answer every call.
 pub fn dump_docx_pagecount(bytes: &[u8], cache_json: Option<&str>) -> Result<String, String> {
-    let loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    let mut loaded = read_package(bytes).map_err(|e| e.to_string())?;
+    loaded.model.paragraph_spacing = SpacingRule::Reference;
+    drop_looks(&mut loaded.model.blocks);
     let mut cache = MeasureCache::new();
     if let Some(text) = cache_json {
         if !text.trim().is_empty() {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/write-run.ts; changes listed in PROVENANCE.md.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use serde_json::Value;
 
 use nitro_xml_opc::xml::{ns, Attr, Element, Node};
@@ -31,6 +32,11 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
             node.children.push(Node::Element(drawing));
             return node;
         }
+    }
+
+    if let Some(field) = created_part(run) {
+        node.children.push(Node::Element(field));
+        return node;
     }
 
     let text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
@@ -71,6 +77,33 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
         node.children.push(Node::Element(make_w("t")));
     }
     node
+}
+
+/// What a run made in this session (`created`) holds instead of text: a field character, a field's code or a note reference.
+/// One that came with the file is copied back instead.
+fn created_part(run: &Value) -> Option<Element> {
+    if run.get("created").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(kind) = run.get("fieldChar").and_then(Value::as_str) {
+        let mut char = make_w("fldChar");
+        set_w_attr(&mut char, "fldCharType", kind);
+        return Some(char);
+    }
+    if let Some(code) = run.get("fieldCode").and_then(Value::as_str) {
+        let mut instr = make_w("instrText");
+        instr.attrs.push(Attr {
+            ns: Some(ns::XML.into()),
+            local: "space".to_owned(),
+            value: "preserve".to_owned(),
+        });
+        instr.children.push(Node::Text(encode_escapes(code)));
+        return Some(instr);
+    }
+    let note = run.get("noteReference")?;
+    let mut reference = make_w(&format!("{}Reference", note.get("kind")?.as_str()?));
+    set_w_attr(&mut reference, "id", note.get("id")?.as_str()?);
+    Some(reference)
 }
 
 fn preserved_drawing(old: Option<&Element>) -> Option<Element> {
@@ -117,6 +150,25 @@ fn split_text_pieces(text: &str) -> Vec<TextPiece> {
     out
 }
 
+/// Run properties the editor only ever takes away (Clear All Formatting), and the `w:rPr` child each one is.
+const REMOVED_WITH: &[(&str, &str)] = &[
+    ("style", "rStyle"),
+    ("shadingFill", "shd"),
+    ("shadingThemeFill", "shd"),
+    ("kerningHalfPoints", "kern"),
+    ("positionHalfPoints", "position"),
+    ("fontSizeComplexScript", "szCs"),
+    ("boldComplexScript", "bCs"),
+    ("italicComplexScript", "iCs"),
+    ("ligatures", "ligatures"),
+];
+
+/// `val` of `w:themeTint` / `w:themeShade`: the fraction as two hex digits.
+fn theme_byte(fraction: Option<&Value>) -> Option<String> {
+    let f = fraction.and_then(Value::as_f64)?;
+    Some(format!("{:02X}", (f.clamp(0.0, 1.0) * 255.0).round() as u8))
+}
+
 fn set_run_properties(run_node: &mut Element, run: &Value, base: Option<&Value>) {
     let needs_props = [
         "bold",
@@ -125,6 +177,7 @@ fn set_run_properties(run_node: &mut Element, run: &Value, base: Option<&Value>)
         "underlineStyle",
         "fontSize",
         "color",
+        "colorTheme",
         "strike",
         "doubleStrike",
         "highlight",
@@ -132,6 +185,7 @@ fn set_run_properties(run_node: &mut Element, run: &Value, base: Option<&Value>)
         "fontFamily",
         "fontFamilyEastAsia",
         "fontFamilyComplexScript",
+        "fontTheme",
         "caps",
         "smallCaps",
         "vanish",
@@ -140,6 +194,12 @@ fn set_run_properties(run_node: &mut Element, run: &Value, base: Option<&Value>)
     ]
     .iter()
     .any(|k| run_property_changed(run, base, k));
+    let taken_away: Vec<&str> = REMOVED_WITH
+        .iter()
+        .filter(|(key, _)| run.get(*key).is_none() && base.is_some_and(|b| b.get(*key).is_some()))
+        .map(|(_, local)| *local)
+        .collect();
+    let needs_props = needs_props || !taken_away.is_empty();
     if !needs_props {
         return;
     }
@@ -147,6 +207,11 @@ fn set_run_properties(run_node: &mut Element, run: &Value, base: Option<&Value>)
         run_node.children.insert(0, Node::Element(make_w("rPr")));
     }
     let props = first_w_mut(run_node, "rPr").expect("rPr");
+    if !taken_away.is_empty() {
+        props
+            .children
+            .retain(|n| !matches!(n, Node::Element(e) if taken_away.contains(&e.local.as_ref())));
+    }
 
     if run_property_changed(run, base, "bold") {
         set_toggle(props, "b", run.get("bold").and_then(|v| v.as_bool()));
@@ -196,15 +261,29 @@ fn set_run_properties(run_node: &mut Element, run: &Value, base: Option<&Value>)
             props.children.push(Node::Element(spacing));
         }
     }
-    if run_property_changed(run, base, "color") {
+    if run_property_changed(run, base, "color") || run_property_changed(run, base, "colorTheme") {
         remove_w_children(props, "color");
-        if let Some(color) = run.get("color").and_then(|v| v.as_str()) {
-            let hex = color.trim_start_matches('#');
-            if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                let mut c = make_w("color");
-                set_w_attr(&mut c, "val", hex);
-                props.children.push(Node::Element(c));
+        let hex = run
+            .get("color")
+            .and_then(|v| v.as_str())
+            .map(|color| color.trim_start_matches('#'))
+            .filter(|hex| hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()));
+        let theme = run
+            .get("colorTheme")
+            .filter(|t| t.get("token").and_then(Value::as_str).is_some());
+        if hex.is_some() || theme.is_some() {
+            let mut c = make_w("color");
+            set_w_attr(&mut c, "val", hex.unwrap_or("auto"));
+            if let Some(theme) = theme {
+                let token = theme.get("token").and_then(Value::as_str).unwrap_or("");
+                set_w_attr(&mut c, "themeColor", token);
+                for (key, attr) in [("tint", "themeTint"), ("shade", "themeShade")] {
+                    if let Some(byte) = theme_byte(theme.get(key)) {
+                        set_w_attr(&mut c, attr, &byte);
+                    }
+                }
             }
+            props.children.push(Node::Element(c));
         }
     }
     if run_property_changed(run, base, "strike") {
@@ -264,6 +343,7 @@ fn set_run_properties(run_node: &mut Element, run: &Value, base: Option<&Value>)
     if run_property_changed(run, base, "fontFamily")
         || run_property_changed(run, base, "fontFamilyEastAsia")
         || run_property_changed(run, base, "fontFamilyComplexScript")
+        || run_property_changed(run, base, "fontTheme")
     {
         remove_w_children(props, "rFonts");
         let mut fonts = make_w("rFonts");
@@ -313,7 +393,7 @@ fn order_rpr_children(props: &mut Element) {
         "rtl",
         "lang",
     ];
-    props.children.sort_by_key(|child| match child {
+    props.children.small_sort_by_key(|child| match child {
         Node::Element(e) => ORDER
             .iter()
             .position(|name| *name == e.local)

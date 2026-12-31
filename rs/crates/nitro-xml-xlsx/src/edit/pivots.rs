@@ -8,6 +8,7 @@
 //! The sheet's list of PivotTables is replaced whole by each command, and every list a sheet has had is kept in
 //! [`PivotLog`]. An undo snapshot names the one in force, so undo brings back what it was worked out from as well.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -31,10 +32,13 @@ use crate::numfmt::{format_value, is_date_format, CellValue, FormatOptions};
 use crate::pivot::{
     parse_pivot_table, pivot_covering, ItemKind, PivotLayout, PivotStyleInfo, PivotTable,
 };
-use crate::pivot_dates::{holds_dates, natural_units, DateGroup, DateUnit};
+use crate::pivot_calc::{compile, quoted, renamed, tidy, CalcField, Calculator};
+use crate::pivot_dates::{
+    holds_dates, natural_steps, natural_units, DateGroup, DateUnit, GroupedBy, NumberGroup,
+};
 use crate::pivot_engine::{
-    rows_behind, work_out, Agg, CacheField, FieldBuilder, ItemOrder, Out, PivotCache, PivotGrid,
-    PivotReport, PivotValue, ShowAs, ValueField, EMPTY_SIZE,
+    rows_behind, work_out, Agg, BaseItem, CacheField, FieldBuilder, ItemOrder, Out, PivotCache,
+    PivotGrid, PivotReport, PivotValue, ShowAs, ShowBase, ValueField, EMPTY_SIZE,
 };
 use crate::pivot_xml::{definition_xml, shown_one, PivotDef, PivotSource};
 use crate::sheet_access::CellIndex;
@@ -53,6 +57,7 @@ pub const PIVOT_EDIT_REFUSAL_CODES: &[&str] = &[
     "pivot_too_big",
     "pivot_name_taken",
     "pivot_nothing_shown",
+    "pivot_formula",
 ];
 
 /// Excel's style for a new PivotTable.
@@ -288,9 +293,11 @@ fn read_source(host: &XlsxHost, source: &PivotSource) -> Result<PivotCache, Edit
 fn follow(def: &PivotDef, cache: &PivotCache) -> PivotDef {
     let names: Vec<String> = cache.fields.iter().map(|f| f.name.clone()).collect();
     let groups = cache.date_groups();
+    let calcs = cache.calcs.clone();
     if names == def.fields {
         return PivotDef {
             groups,
+            calcs,
             ..def.clone()
         };
     }
@@ -303,55 +310,184 @@ fn follow(def: &PivotDef, cache: &PivotCache) -> PivotDef {
                 .position(|n| n.to_lowercase() == old.to_lowercase())
         })
         .collect();
-    let at = |f: usize| to.get(f).copied().flatten();
-    let list = |fields: &[usize]| fields.iter().filter_map(|f| at(*f)).collect::<Vec<_>>();
-    let r = &def.report;
-    let report = PivotReport {
-        rows: list(&r.rows),
-        cols: list(&r.cols),
-        filters: list(&r.filters),
-        values: r
-            .values
-            .iter()
-            .filter_map(|v| at(v.field).map(|field| ValueField { field, ..v.clone() }))
-            .collect(),
-        hidden: r
-            .hidden
-            .iter()
-            .filter_map(|(f, v)| Some((at(*f)?, v.clone())))
-            .collect(),
-        sliced: r.sliced.iter().filter_map(|f| at(*f)).collect(),
-        collapsed: r
-            .collapsed
-            .iter()
-            .filter_map(|(f, v)| Some((at(*f)?, v.clone())))
-            .collect(),
-        order: r
-            .order
-            .iter()
-            .filter_map(|(f, v)| Some((at(*f)?, v.clone())))
-            .collect(),
-        ..r.clone()
-    };
+    let report = def.report.moved(&|f| to.get(f).copied().flatten());
     PivotDef {
         fields: names,
         groups,
+        calcs,
         report,
         ..def.clone()
     }
 }
 
-/// The data with its dates grouped as `groups` says; the same data when it is already.
-fn with_groups(cache: Arc<PivotCache>, groups: &[DateGroup], date1904: bool) -> Arc<PivotCache> {
-    if cache.date_groups() == groups {
+/// The data grouped as `groups` says and with the calculated fields `calcs`; the same data when it is already.
+fn with_made(
+    cache: Arc<PivotCache>,
+    groups: &[DateGroup],
+    calcs: &[CalcField],
+    date1904: bool,
+) -> Arc<PivotCache> {
+    if cache.date_groups() == groups && cache.calcs == calcs {
         cache
     } else {
-        Arc::new(cache.grouped(groups, date1904))
+        Arc::new(cache.grouped(groups, date1904).with_calcs(calcs))
     }
 }
 
-/// `groups` with the ones the command asks for (`group: { Date: ["months", "years"] }`, `[]` for none), and the columns
-/// it names.
+/// `{ start, end, by }`, each of them optional: the steps a column of numbers is cut into.
+fn steps_of(field: &CacheField, v: &Value) -> Result<NumberGroup, EditError> {
+    let cannot = |m: &str| refuse("pivot_cannot_group", m);
+    let (min, max, by) = natural_steps(field).ok_or_else(|| {
+        cannot("Cannot group that selection. A column can be cut into steps when it holds only numbers.")
+    })?;
+    let number = |key: &str| match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => n
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(Some)
+            .ok_or_else(|| bad("`start`, `end` and `by` must be numbers.")),
+    };
+    let steps = NumberGroup {
+        start: number("start")?,
+        end: number("end")?,
+        by: number("by")?.unwrap_or(by),
+    };
+    steps.steps(min, max).map_err(cannot)?;
+    Ok(steps)
+}
+
+/// What `calculated` asks for.
+struct Calcs {
+    all: Vec<CalcField>,
+    /// The new ones, which go to Values.
+    added: Vec<String>,
+    /// Old and new names.
+    renamed: Vec<(String, String)>,
+}
+
+/// `calcs` with the changes the command asks for: `calculated: { Margin: "Profit/Sales" }` makes or changes one, `null`
+/// deletes it, `{ name, formula }` gives it another name as well.
+fn calc_args(cache: &PivotCache, calcs: &[CalcField], args: &Value) -> Result<Calcs, EditError> {
+    let mut out = Calcs {
+        all: calcs.to_vec(),
+        added: Vec::new(),
+        renamed: Vec::new(),
+    };
+    let asked = match args.get("calculated") {
+        None | Some(Value::Null) => return Ok(out),
+        Some(Value::Object(all)) => all,
+        Some(_) => return Err(bad("`calculated` must be an object by field name.")),
+    };
+    let wrong = |m: String| refuse("pivot_formula", m);
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let own = &cache.fields[..cache.first_calc()];
+    let names = |calcs: &[CalcField]| -> Vec<String> {
+        let own = own.iter().map(|f| f.name.clone());
+        own.chain(calcs.iter().map(|c| c.name.clone())).collect()
+    };
+    for (name, v) in asked {
+        let name = name.trim();
+        let at = out.all.iter().position(|c| same(&c.name, name));
+        if v.is_null() {
+            let at = at.ok_or_else(|| bad(format!("There is no calculated field {name}.")))?;
+            let gone = own.len() + at;
+            let all = names(&out.all);
+            let user = out.all.iter().find(|c| {
+                !same(&c.name, name)
+                    && compile(&c.formula, &all).is_ok_and(|f| f.uses.contains(&gone))
+            });
+            if let Some(user) = user {
+                return Err(wrong(format!(
+                    "{} is part of the formula of {}. Change that one first.",
+                    out.all[at].name, user.name
+                )));
+            }
+            out.all.remove(at);
+            continue;
+        }
+        let formula = v.as_str().or_else(|| v.get("formula")?.as_str());
+        let wanted = v.get("name").and_then(Value::as_str).map(str::trim);
+        let new_name = wanted.unwrap_or(name);
+        if new_name.is_empty() {
+            return Err(bad("A calculated field needs a name."));
+        }
+        let taken = own.iter().any(|f| same(&f.name, new_name))
+            || (out.all.iter().enumerate()).any(|(i, c)| Some(i) != at && same(&c.name, new_name));
+        if taken {
+            return Err(refuse(
+                "pivot_name_taken",
+                "PivotTable field name already exists.",
+            ));
+        }
+        let at = match (at, formula) {
+            (Some(at), _) => at,
+            (None, None) => {
+                return Err(bad(format!("The calculated field {name} needs a formula.")))
+            }
+            (None, Some(_)) => {
+                out.all.push(CalcField {
+                    name: new_name.to_owned(),
+                    formula: String::new(),
+                });
+                out.added.push(new_name.to_owned());
+                out.all.len() - 1
+            }
+        };
+        if out.all[at].name != new_name {
+            let was = names(&out.all);
+            let old = std::mem::replace(&mut out.all[at].name, new_name.to_owned());
+            let now = names(&out.all);
+            for c in &mut out.all {
+                c.formula = renamed(&c.formula, &was, &now);
+            }
+            out.renamed.push((old, new_name.to_owned()));
+        }
+        if let Some(formula) = formula {
+            out.all[at].formula = formula.trim().trim_start_matches('=').to_owned();
+        }
+    }
+    // Once they are all there: one may name another that came after it.
+    let all = names(&out.all);
+    for (name, _) in asked {
+        let to = out.renamed.iter().find(|r| same(&r.0, name.trim()));
+        let name = to.map_or(name.trim(), |r| &r.1);
+        if let Some(c) = out.all.iter_mut().find(|c| same(&c.name, name)) {
+            compile(&c.formula, &all).map_err(wrong)?;
+            c.formula = tidy(&c.formula, &all);
+        }
+    }
+    let calculator = Calculator::new(&all, own.len(), &out.all);
+    if let Some(i) = (0..out.all.len()).find(|i| calculator.circular(own.len() + i)) {
+        return Err(wrong(format!(
+            "The formula of {} comes back to itself.",
+            out.all[i].name
+        )));
+    }
+    Ok(out)
+}
+
+/// New calculated fields go to Values, as in Excel, unless the command says what stands there.
+fn place_calcs(cache: &PivotCache, added: &[String], report: &mut PivotReport, args: &Value) {
+    if args.get("values").is_some_and(|v| !v.is_null()) {
+        return;
+    }
+    for name in added {
+        if let Some(field) = cache.fields.iter().position(|f| f.name == *name) {
+            report.values.push(ValueField {
+                field,
+                agg: Agg::Sum,
+                show: ShowAs::Normal,
+                base: None,
+                name: value_name(cache, &report.values, field, Agg::Sum),
+                num_fmt: "General".to_owned(),
+            });
+        }
+    }
+}
+
+/// `groups` with the ones the command asks for (`group: { Date: ["months", "years"], Age: { by: 10 } }`, `[]` for none),
+/// and the columns it names.
 fn group_args(
     cache: &PivotCache,
     groups: &[DateGroup],
@@ -367,13 +503,21 @@ fn group_args(
     let plain = cache.ungrouped();
     for (name, units) in all {
         let field = &plain.fields[field_of(&plain, &json!(name))?];
+        if units.is_object() {
+            let steps = steps_of(field, units)?;
+            out.retain(|g| g.base != field.name);
+            out.push(DateGroup::of_numbers(&field.name, steps));
+            continue;
+        }
         let units = units
             .as_array()
             .and_then(|a| {
                 let each = a.iter().map(|u| u.as_str().and_then(DateUnit::parse));
                 each.collect::<Option<Vec<DateUnit>>>()
             })
-            .ok_or_else(|| bad("`group` holds days, months, quarters and years for each field."))?;
+            .ok_or_else(|| {
+                bad("`group` holds days, months, quarters and years for each field of dates, and { start, end, by } for one of numbers.")
+            })?;
         out.retain(|g| g.base != field.name);
         if units.is_empty() {
             continue;
@@ -410,9 +554,9 @@ fn place_groups(cache: &PivotCache, asked: &[String], report: &mut PivotReport) 
         }
         let mut larger: Vec<(DateUnit, usize)> = (cache.groups.iter())
             .filter(|g| g.base == base && g.field != base && !report.on_axis(g.field))
-            .map(|g| (g.unit, g.field))
+            .filter_map(|g| Some((g.unit()?, g.field)))
             .collect();
-        larger.sort_unstable_by(|a, b| b.cmp(a));
+        larger.small_sort_by(|a, b| b.cmp(a));
         for axis in [&mut report.rows, &mut report.cols] {
             if let Some(at) = axis.iter().position(|f| *f == base) {
                 axis.splice(at..at, larger.iter().map(|l| l.1));
@@ -1019,6 +1163,42 @@ fn taken(cache: &PivotCache, values: &[ValueField], name: &str) -> bool {
         || cache.fields.iter().any(|f| f.name.to_lowercase() == name)
 }
 
+/// The base field and item `v` asks for (`base`, `baseItem`), else the ones `old` has, else the innermost field of the
+/// rows (or the columns) and the item before.
+fn base_of(
+    book: &WorkbookSlice,
+    cache: &PivotCache,
+    report: &PivotReport,
+    show: ShowAs,
+    old: Option<&ValueField>,
+    v: &Value,
+) -> Result<Option<ShowBase>, EditError> {
+    if !show.has_base() {
+        return Ok(None);
+    }
+    let old = old.and_then(|o| o.base.clone());
+    let field = match v.get("base").filter(|b| !b.is_null()) {
+        Some(b) => field_of(cache, b)?,
+        None => (old.as_ref().map(|o| o.field))
+            .or_else(|| report.rows.last().or(report.cols.last()).copied())
+            .ok_or_else(|| {
+                bad("Put a field in Rows or Columns first: the values are compared along it.")
+            })?,
+    };
+    if cache.is_calc(field) {
+        return Err(bad("The base field can't be a calculated field."));
+    }
+    let item = match v.get("baseItem").filter(|_| show.has_item()) {
+        Some(Value::String(s)) if s == "previous" => BaseItem::Previous,
+        Some(Value::String(s)) if s == "next" => BaseItem::Next,
+        Some(i) if !i.is_null() => BaseItem::Item(item_of(book, &cache.fields[field], i)?),
+        _ => old
+            .filter(|o| o.field == field && show.has_item())
+            .map_or(BaseItem::Previous, |o| o.item),
+    };
+    Ok(Some(ShowBase { field, item }))
+}
+
 /// Change `report` as the command's arguments say; what they leave out stays.
 fn apply_args(
     book: &WorkbookSlice,
@@ -1033,6 +1213,12 @@ fn apply_args(
                 let mut out: Vec<usize> = Vec::new();
                 for v in all {
                     let f = field_of(cache, v)?;
+                    if cache.is_calc(f) {
+                        return Err(bad(format!(
+                            "{} is a calculated field, which can only go in Values.",
+                            cache.fields[f].name
+                        )));
+                    }
                     if !out.contains(&f) {
                         out.push(f);
                     }
@@ -1062,8 +1248,10 @@ fn apply_args(
         let was = std::mem::take(&mut report.values);
         for v in all {
             let field = field_of(cache, v.get("field").unwrap_or(v))?;
-            let source = &cache.fields[field];
+            let source = cache.data(field);
             let agg = match v.get("function").and_then(Value::as_str) {
+                // Its formula is worked out from sums, so there is nothing else to choose.
+                _ if cache.is_calc(field) => Agg::Sum,
                 Some(name) => {
                     Agg::parse(name).ok_or_else(|| bad(format!("There is no function {name}.")))?
                 }
@@ -1105,22 +1293,22 @@ fn apply_args(
                     f.to_owned()
                 }
                 // A share is a percentage, and a number that was a share takes its column's format back.
-                None if show != old.map_or(ShowAs::Normal, |o| o.show)
-                    && show != ShowAs::Normal =>
-                {
+                None if show.is_share() && !old.is_some_and(|o| o.show.is_share()) => {
                     "0.00%".to_owned()
                 }
-                None => match (old.filter(|o| o.show == show), agg) {
+                None => match (old.filter(|o| o.show.is_share() == show.is_share()), agg) {
                     (Some(o), _) => o.num_fmt.clone(),
                     // A total of money is money; a count is not.
                     (None, Agg::Count | Agg::CountNums) => "General".to_owned(),
                     _ => source.num_fmt.clone(),
                 },
             };
+            let base = base_of(book, cache, report, show, old, v)?;
             report.values.push(ValueField {
                 field,
                 agg,
                 show,
+                base,
                 name,
                 num_fmt,
             });
@@ -1357,11 +1545,15 @@ fn create(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         None => suggested(host, home, args)?,
     };
     let cache = read_source(host, &source)?;
+    let date1904 = host.workbook.date1904;
     let (groups, asked) = group_args(&cache, &[], args)?;
-    let cache = with_groups(Arc::new(cache), &groups, host.workbook.date1904);
+    let cache = with_made(Arc::new(cache), &groups, &[], date1904);
+    let calcs = calc_args(&cache, &[], args)?;
+    let cache = with_made(cache, &groups, &calcs.all, date1904);
     let mut report = PivotReport::default();
     apply_args(&host.workbook, &cache, &mut report, args)?;
     place_groups(&cache, &asked, &mut report);
+    place_calcs(&cache, &calcs.added, &mut report, args);
     let mut style = PivotStyleInfo {
         name: Some(STYLE.to_owned()),
         show_row_headers: true,
@@ -1414,7 +1606,8 @@ fn create(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
     let def = PivotDef {
         source,
         fields: cache.fields.iter().map(|f| f.name.clone()).collect(),
-        groups,
+        groups: cache.date_groups(),
+        calcs: calcs.all,
         report,
         row_words: None,
         col_words: None,
@@ -1607,7 +1800,7 @@ pub(super) fn rework(
     )
 }
 
-/// [`rework`] with the dates grouped as `args` says.
+/// [`rework`] with the groups and the calculated fields `args` asks for.
 #[allow(clippy::too_many_arguments)]
 fn rework_grouped(
     host: &XlsxHost,
@@ -1620,7 +1813,8 @@ fn rework_grouped(
     change: Change<'_>,
 ) -> Result<Vec<Job>, EditError> {
     let first = group[0];
-    let had = &def_of(&host.sheets[first.0].pivot_tables[first.1])?.groups;
+    let first_def = def_of(&host.sheets[first.0].pivot_tables[first.1])?;
+    let (had, had_calcs) = (&first_def.groups, &first_def.calcs);
     let source = match source {
         Some(s) => s.clone(),
         None => def_of(&host.sheets[first.0].pivot_tables[first.1])?
@@ -1637,7 +1831,10 @@ fn rework_grouped(
         None => read_now(host, &source)?,
     };
     let (groups, asked) = group_args(&cache, had, args)?;
-    let cache = with_groups(cache, &groups, host.workbook.date1904);
+    let date1904 = host.workbook.date1904;
+    let cache = with_made(cache, &groups, had_calcs, date1904);
+    let calcs = calc_args(&cache, had_calcs, args)?;
+    let cache = with_made(cache, &groups, &calcs.all, date1904);
     // Dates that stand as they are, or by other units, have other items: what was hidden or folded is not there now.
     let other: Vec<&str> = had
         .iter()
@@ -1667,7 +1864,13 @@ fn rework_grouped(
     }
     let mut jobs = Vec::with_capacity(group.len());
     for (s, i) in group {
-        let mut def = follow(def_of(&host.sheets[*s].pivot_tables[*i])?, &cache);
+        let mut def = (**def_of(&host.sheets[*s].pivot_tables[*i])?).clone();
+        for (old, new) in &calcs.renamed {
+            for name in def.fields.iter_mut().filter(|n| *n == old) {
+                name.clone_from(new);
+            }
+        }
+        let mut def = follow(&def, &cache);
         def.source = source.clone();
         for (f, _) in (cache.fields.iter().enumerate()).filter(|(_, c)| other.contains(&&*c.name)) {
             def.report.hidden.remove(&f);
@@ -1678,6 +1881,7 @@ fn rework_grouped(
         if changed.contains(&(*s, *i)) {
             change(&host.workbook, &cache, &mut def.report, &mut place)?;
             place_groups(&cache, &asked, &mut def.report);
+            place_calcs(&cache, &calcs.added, &mut def.report, args);
         }
         jobs.push(lay_out(host, *s, place, def, Arc::clone(&cache))?);
     }
@@ -1987,7 +2191,8 @@ pub(crate) fn duplicate(
         let Some(cache) = p.cache.clone().or_else(|| {
             let def = p.def.as_ref().ok()?;
             let cache = read_source(host, &def.source).ok()?;
-            let cache = with_groups(Arc::new(cache), &def.groups, host.workbook.date1904);
+            let date1904 = host.workbook.date1904;
+            let cache = with_made(Arc::new(cache), &def.groups, &def.calcs, date1904);
             (cache.fields.len() == def.fields.len()).then_some(cache)
         }) else {
             continue;
@@ -2032,7 +2237,7 @@ fn cache_of(host: &XlsxHost, p: &PivotTable) -> Result<(Arc<PivotCache>, PivotDe
         Some(c) => Ok((Arc::clone(c), (**def).clone())),
         None => {
             let cache = Arc::new(read_source(host, &def.source)?);
-            let cache = with_groups(cache, &def.groups, host.workbook.date1904);
+            let cache = with_made(cache, &def.groups, &def.calcs, host.workbook.date1904);
             let def = follow(def, &cache);
             Ok((cache, def))
         }
@@ -2061,6 +2266,15 @@ pub fn state_at(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> String {
             "bandedColumns": style.show_col_stripes,
         })
         .to_string()
+    })
+}
+
+/// The base item as a command names it; none for a running total.
+fn base_item(show: ShowAs, base: &ShowBase) -> Option<String> {
+    show.has_item().then(|| match &base.item {
+        BaseItem::Previous => "previous".to_owned(),
+        BaseItem::Next => "next".to_owned(),
+        BaseItem::Item(item) => item.code(),
     })
 }
 
@@ -2098,17 +2312,27 @@ pub fn pivot_json(host: &XlsxHost, sheet: u32, args: &Value) -> Result<Value, Ed
         .map(|(f, c)| {
             json!({
                 "name": c.name,
-                "numeric": c.is_numeric(),
+                // What a formula calls it.
+                "inFormula": quoted(&c.name),
+                "formula": cache.is_calc(f).then(|| &cache.calcs[f - cache.first_calc()].formula),
+                "numeric": cache.is_calc(f) || cache.data(f).is_numeric(),
                 "filtered": filtered(f),
                 // The units the dates are grouped by, and for a column of dates that isn't, the ones Excel would use.
-                "group": cache.groups.iter().filter(|g| g.base == f).map(|g| g.unit.name()).collect::<Vec<_>>(),
+                "group": cache.groups.iter().filter(|g| g.base == f).filter_map(|g| g.unit()).map(DateUnit::name).collect::<Vec<_>>(),
                 "dates": if cache.raw.contains_key(&f) || f >= cache.columns() {
                     Vec::new()
                 } else {
                     natural_units(c, host.workbook.date1904).into_iter().map(DateUnit::name).collect::<Vec<_>>()
                 },
                 "groupOf": cache.groups.iter().find(|g| g.field == f).map(|g| g.base),
-                "canGroup": f < cache.columns() && holds_dates(cache.data(f)),
+                "canGroup": f < cache.columns() && (holds_dates(cache.data(f)) || natural_steps(cache.data(f)).is_some()),
+                // The steps numbers are cut into, and the ones Excel would offer.
+                "steps": cache.groups.iter().find(|g| g.field == f).and_then(|g| match g.by {
+                    GroupedBy::Steps(s) => Some(json!({ "start": g.from, "end": g.to, "by": s.by, "ownStart": s.start.is_some(), "ownEnd": s.end.is_some() })),
+                    GroupedBy::Unit(_) => None,
+                }),
+                "numbers": (f < cache.columns()).then(|| natural_steps(cache.data(f))).flatten()
+                    .map(|(start, end, by)| json!({ "start": start, "end": end, "by": by })),
                 "sort": match r.order.get(&f) { Some(ItemOrder::Descending) => "descending", Some(ItemOrder::Listed(_)) => "listed", _ => "ascending" },
             })
         })
@@ -2119,7 +2343,14 @@ pub fn pivot_json(host: &XlsxHost, sheet: u32, args: &Value) -> Result<Value, Ed
     out["values"] = r
         .values
         .iter()
-        .map(|v| json!({ "field": v.field, "function": v.agg.name(), "showAs": v.show.name(), "name": v.name, "numberFormat": v.num_fmt }))
+        .map(|v| {
+            let mut one = json!({ "field": v.field, "function": v.agg.name(), "showAs": v.show.name(), "name": v.name, "numberFormat": v.num_fmt });
+            if let Some(b) = &v.base {
+                one["base"] = json!(b.field);
+                one["baseItem"] = json!(base_item(v.show, b));
+            }
+            one
+        })
         .collect();
     out["layout"] = json!(match r.layout {
         PivotLayout::Compact => "compact",
@@ -2162,8 +2393,20 @@ pub fn list_json(sheets: AllSheetsRef<'_>) -> Vec<Value> {
                     one["values"] = r
                         .values
                         .iter()
-                        .map(|v| json!({ "field": def.fields[v.field], "function": v.agg.name(), "showAs": v.show.name(), "name": v.name, "numberFormat": v.num_fmt }))
+                        .map(|v| {
+                            let mut one = json!({ "field": def.fields[v.field], "function": v.agg.name(), "showAs": v.show.name(), "name": v.name, "numberFormat": v.num_fmt });
+                            if let Some(b) = &v.base {
+                                one["base"] = json!(def.fields[b.field]);
+                                one["baseItem"] = json!(base_item(v.show, b));
+                            }
+                            one
+                        })
                         .collect();
+                    if !def.calcs.is_empty() {
+                        let all = def.calcs.iter();
+                        let all = all.map(|c| (c.name.clone(), json!(c.formula)));
+                        one["calculated"] = Value::Object(all.collect());
+                    }
                     let filtered = r
                         .hidden
                         .iter()

@@ -3,9 +3,112 @@
 
 ## Unreleased
 
-- Word: Find and Replace. Ctrl+H or Home > Replace opens it; it covers the text and the tables, keeps the look of the words it replaces, is one undo step, and marks the change when Track Changes is on. 1,600 replacements in a 300-page contract take a fraction of a second (#1457).
-- Word: Enter, joining paragraphs, undo, typing beside a picture, and typing in a paragraph you just commented no longer redraw the whole document. Enter in a 300-page contract went from about 450 ms to 20 ms (#1456).
-- Word: paragraphs with bookmarks, links or footnote marks type as fast as any other, also in very large files (#1456, #1459).
+- Merging two edited copies of a Word document: paragraphs and tables moved on one side go to their new place with what the other side typed in them. Changed lists, styles, document settings and theme colors merge setting by setting; they were only listed as not merged.
+- Merging two edited copies of a deck: changed, new and deleted layouts, slide masters and themes merge; a shape moved on one side keeps the text typed on the other; shape order, backgrounds, transitions, animations, slide size, sections, speaker notes on new slides, comments and charts are carried. A deck that PowerPoint saved again no longer looks changed all over.
+- PowerPoint: a Format Shape pane (Shape Format or Picture Format > Format Pane, and Format Shape on the right-click menu) sets the exact size and position of the selected shapes, from the slide's corner or its center, with rotation, fill, line, shadow, text box, picture and alt text settings. Lengths take in, cm, mm or pt, the arrow keys step a value, and each change is one undo step for all the selected shapes.
+- PowerPoint: AutoCorrect as you type: the first letter of a sentence, TWo INitial capitals, days, curly quotes, fractions, dashes, (c) and common slips, and `* ` or `1. ` starts a list. Ctrl+Z right after a correction takes it back and keeps what you typed. Review > AutoCorrect Options turns each one off, and `autocorrect="off"` on the element all of them.
+- PowerPoint: a list started in a text box has PowerPoint's space between the bullet and the text, one level in too; the bullet touched the text.
+- PowerPoint: the first right-click on a text box just drawn opens the shape menu; it opened the slide's menu and dropped the selection.
+- Word: cells selected in a table copy as a table, with its borders, shading, widths and merged cells, in the document and to other programs. Only their text was copied.
+- Word: Home > ¶ (Ctrl+Shift+8) shows the formatting marks: spaces, tabs, line and page breaks, paragraph and section ends, and hidden text. They are drawn over the page, so copying, Find and printing leave them out. Their color is the CSS variable `--marks`.
+- Word: Insert > Drop Cap sets the first letter of a paragraph over its first lines or in the margin, with a choice of lines and distance. Drop caps that came in a file are drawn that way too; they were a line of their own.
+- Word: text goes around a picture whose wrapping is Square or Tight, and starts under one that is Top and Bottom; it ran under the picture.
+- Word: Home > Multilevel List has a gallery: 1, 1.1, 1.1.1 and three other lists, and four that number the headings of the whole document, those typed later too. Tab and Shift+Tab move an item to another level, and your own lists can be put in from code. Each level is saved with its own look; every level used to be saved with the look of the first.
+- Word: pictures can be cropped and turned. Crop puts handles on the picture, or cuts it to a shape such as 16:9; a handle above the picture turns it by hand, and Picture Format has Rotate, Flip, an angle box and Reset Picture. Pictures that came cropped, turned or mirrored in a file are drawn that way; they used to show whole and upright. The arrows of the picture size boxes work.
+- Word: headers and footers are typed right on the page. A double-click at the top or bottom of a page (or Insert > Header > Edit Header) opens one with a cursor, everything Home and Insert offer works in it, and Esc goes back to the text. A Header & Footer tab has page numbers and dates at the cursor, pictures, Different First Page, Different Odd & Even Pages and the distance from the edge of the page. A key takes about a millisecond, in a long document too.
+- Word: headers and footers are drawn by the same layout as the text: tables, tabs, pictures, borders and lists in them look as they do in Word, and a tall header pushes the text down.
+- Word: Ctrl+A and Home > Select > Select All select the whole document, or the header or footer that is open; the key did nothing. Delete over a selection takes the tables and pictures in it (it did nothing when there was a table), and a selection of cells is emptied.
+- Word: tab stops that belong to a style are used, so the left, middle and right parts of a header made in Word stand where Word puts them. The cursor at the start of a list item stands at its text and not at its number.
+- Word: the cursor stands where the letters go in a paragraph with tabs or line breaks, and a click there types where you clicked; each tab or break before it put it one letter off. A selection covers the tabs in it, and its text has them.
+- Word: Shift+Enter starts a new line in the same paragraph; it started a new paragraph.
+- Word: with the formatting marks showing, the first letter typed in a new header keeps the cursor in the header; it went to the text and Tab did nothing.
+- Word: the formatting marks show the arrow of a tab; it was cut off to nothing.
+- Word: a click made while the page finishes loading keeps the cursor where it was made; it could jump to the title.
+- Spelling: the built-in dictionary takes 520 KB in place of 1,158 KB in the package, and half the download. A word list of your own (`spellDictionaryUrl`) stays one word per line.
+
+## 0.7.0 — 2026-12-30
+
+Everything merged since `v0.6.0` (13 commits). No breaking API changes. Packages versioned 0.7.0
+together: `nitro-xml`, `@nitro-xml/react`, `@nitro-xml/node`, `@nitro-xml/vue`,
+`@nitro-xml/angular`, `@nitro-xml/svelte`, and `nitro-xml` on PyPI (not yet published there).
+`@nitro-xml/server` stays in the publish manifest with no package in the tree yet.
+
+- **Office-like editing** (#1481): letters run entries in ribbon and right-click menus, and Esc
+  returns to the document. Excel shows the moving border on copied cells and pastes them with
+  Enter, moves a whole screen with Page Up/Down, edits a cell in the cell's own look and zoom,
+  and takes Undo and Redo to the cells they change; formulas Excel would refuse are sent back
+  with the reason, and titles spill past frozen columns (#1475, #1476). PowerPoint gets Tab in
+  new bullets, Ctrl+Enter to the next placeholder, Up/Down between table cells, the caret in
+  inserted rows and columns (#1479), and new shapes in Office's shape style. "Shrink text on
+  overflow" fits PowerPoint text to its box (#1478), and Calibri text breaks where Office breaks
+  it on a device without Calibri (#1480). Charts from files draw bubble charts, keep room for
+  the legend and stop labels colliding. `mode="full"` shows the whole Office frame (title bar,
+  File, tabbed ribbon, panes, status bar) inside the element's own box, in the plain elements
+  and the React, Vue, Angular and Svelte wrappers (#603).
+- **Word ribbon** (#1492, #1493, #1494): Home acts on the selected text and keeps it selected,
+  with theme color palettes, Format Painter, Clear All Formatting, Change Case, underline, bullet
+  and number styles, line spacing and borders, and Layout menus for margins, orientation, paper
+  size and columns. Insert adds pictures, tables, links, headers, footers, page numbers, blank
+  pages, comments and dates; Design adds themes, theme colors and fonts, watermarks, page color
+  and page borders; References adds a table of contents, footnotes, endnotes and captions. New
+  Table Design, Table Layout and Picture Format tabs, and copy and paste that keep fonts, colors,
+  links, styles and lists, including from web pages and Excel. Paragraph spacing, theme colors
+  and new tables match Word, and a window between 720 and 900 px wide folds the ribbon one group
+  at a time.
+- **Excel** (#1485, #1487, #1490, #1491): keys pressed right after a Name Box go-to, a pick from
+  its list or the Go To dialog reach the new cell (#1482); an arrow key enters what was typed and
+  goes to the next cell; a duplicated sheet has tables, charts, pictures and names of its own,
+  and a chart on a duplicated sheet redraws when its cells change (#1466). Also from the v0.6.0
+  window, missed in the 0.6.0 notes: the grid font is measured again when a web face loads after
+  the workbook opens (#1317, #1304).
+- **PowerPoint** (#1483, #1484, #1489): equations on slides show in the browser, including
+  equations made in PowerPoint (#1477); 4:3 thumbnails show the whole slide; space before a
+  paragraph sits above it, so bullets are evenly spaced; spelling underlines move with their
+  words; every preset shape has the outline PowerPoint gives it, freeform drawings show their
+  own outline, and flipped shapes are drawn flipped.
+- **Bug sweeps** (#1486, #1488): Word typing, Find and Replace, headings, tracked changes and
+  content controls in tables; PowerPoint table cells, Format Painter, connectors and SmartArt
+  lines; Excel conditional formatting, validation, sheet renames and saves, including a cell
+  still being typed (#572); charts in Word, Excel and PowerPoint, including logarithmic and date
+  axes; damaged files that failed to open now open (#882). Fixes found by hand on the demo:
+  overlapping words (#1045), Format Painter on cells, Enter scrolling, and the Shapes gallery.
+
+### Details
+
+- Word, Excel and PowerPoint: in a window between 720 and 900 px wide the ribbon folds one group at a time and keeps Bold and its neighbors on the bar; every group used to become a menu. Word's Styles gallery narrows before it folds.
+- Word: Insert > Table uses Word's Table Grid style, so rows are one line tall.
+- Word: the space before a heading or any paragraph is drawn above it, not under it; between two paragraphs stands the larger of the two spaces, as in Word; and list items whose style says "don't add space" stay close together.
+- Word: a header or page number put in after a watermark keeps the watermark, and a double page border shows two lines.
+- Word: Design > Colors and Themes recolor the headings, borders and shading that take their color from the theme, on the page and in the file; only the theme itself changed.
+- Word: undoing a paste puts the cursor back where it went in and scrolls there; it stayed a page away, with the cursor in the first paragraph.
+- Word: a ribbon button that cannot do what it says (Update Table with no table of contents, Accept with no change) tells why in a message box; it did nothing visible.
+- The engine is about 1 MB smaller before compression: sorts and undo steps share one compiled copy instead of one per use.
+- Word: copy and paste keep fonts, colors, links, styles and lists, inside a document and from web pages, mail and Word; it was always plain text. Copied text also goes to other programs with its look. Home > Paste works (it did nothing), with Keep Source Formatting and Keep Text Only (Ctrl+Shift+V) under it, and it pastes pictures. Cells copied in Excel, Google Sheets or a web page come in as a table.
+- Word: the embedded toolbar keeps bold, italic, underline, color, styles, lists and alignment on the bar and shows which are on; they were all in the More menu at any width. The More menu has two columns, headings and scrolls. Font color, Highlight and Shading (and Fill and Outline in PowerPoint) open the color menu there too; they applied one fixed color.
+- Word: Home > Styles shows whole rows, and a ticked menu entry lines up with the others.
+- Word: a References tab. Table of Contents lists the headings with dots and page numbers, and Update Table reads them again; footnotes and endnotes are typed in a dialog, which also changes the one at the cursor; captions number themselves. All are real Word fields.
+- Word: a Design tab: themes, theme colors and fonts, watermarks, page color and page borders. Page color and page borders that came with a file now show too.
+- Word: Accept and Reject are one split button each, like PowerPoint's.
+- Word: pictures can be picked, resized with handles, dragged and deleted, with a Picture Format tab: change picture, alt text, text wrapping, alignment and size. Works on pictures that came with the file.
+- Word: a Table Design tab, and a Table Layout tab with the rest of Word's commands. Design has the style options, a gallery of 40 table styles in the document's colors, cell shading and borders. Layout merges and splits cells, splits the table, sets row heights and column widths, distributes and autofits them, aligns text nine ways, sets cell margins and the table's position, sorts, repeats header rows and turns a table into text. All of it works on the selected cells.
+- Word: rows and columns can be added and deleted in tables with merged cells. The merged cell grows or shrinks; it used to be refused.
+- Word: a table style's text now shows as Word shows it (bold and white headers, no space after paragraphs), and its bands start below the header row.
+- Word: Insert > Pictures puts in the file you pick (PNG, JPEG, GIF, BMP or SVG), at its own size or fitted to the column; it used to insert a placeholder dot. An image can also be pasted.
+- Word: Insert > Table has the rows and columns grid. The table fills the text column, has lines, and takes the cursor.
+- Word: links. Insert > Link or Ctrl+K links the selected text, changes the link at the cursor or types a new one; Remove Link takes it away.
+- Word: headers, footers and page numbers. Insert > Header and Footer edit the text at the left, center and right, with page number, page count and date; Page Number puts the number at the top or bottom of the page.
+- Word: Insert has Blank Page, Comment and Date & Time. A page break goes where the cursor is, and Ctrl+Enter makes one.
+- Word: Layout has Breaks (page, column and four kinds of section break), Custom Margins, More Paper Sizes, and boxes for indents and for the space before and after a paragraph.
+- Word: every Home button works on the selected text and keeps it selected. Effects, borders, shading, spacing, indents and lists used to change the caret's paragraph and drop the selection. With nothing selected, a character button takes the word at the caret or waits for the text you type next, as in Word.
+- Word: Font Color, Text Highlight Color and Shading have palettes with the document's theme colors. A theme color is saved as one, so it follows the theme.
+- Word: Home has Format Painter, Clear All Formatting, Change Case, seven kinds of underline, bullet and number styles, a line spacing menu with a Paragraph dialog, No / All / Outside / Inside Borders, and a menu of every quick style. Ctrl+Alt+1, 2 and 3 set headings, Ctrl+Alt+C and Ctrl+Alt+V copy a format, Ctrl+Space clears it, Ctrl+Shift+> and Ctrl+Shift+< size the text.
+- Word: the ribbon shows the font, size, color, style, alignment and list of the text at the caret inside table cells too, and what a style gives counts (a bold heading lights Bold).
+- Word: Layout has menus for margins, orientation, paper size and columns that show what the page has now. They change the caret's section only.
+- Word: borders added from the ribbon are half a point wide, as in Word; they were 1.5 points.
+- Word: a number list started away from another list starts at 1.
+- Word: Find and Replace. Ctrl+H or Home > Replace opens it; it covers the text and the tables, keeps the look of the words it replaces, is one undo step, and marks the change when Track Changes is on. (#1457).
+- Word: Enter, joining paragraphs, undo, typing beside a picture, and typing in a paragraph you just commented no longer redraw the whole document. (#1456).
+- Word: paragraphs with bookmarks, links or footnote marks take typing like any other paragraph, also in very large files (#1456, #1459).
 - Word: text typed or kept beside a tracked change is saved with its own formatting instead of the formatting at the start of the paragraph (#1461).
 - Word: text in form fields and other content controls inside tables shows, can be edited and is saved (#1390).
 - Word: Esc in a search box gives the keyboard back to the document, and Ctrl+S saves from the search boxes and the Replace dialog (#1046).

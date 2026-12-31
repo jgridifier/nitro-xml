@@ -23,6 +23,7 @@
 //! merge does not carry (conditional formats, notes, tables and the like) are listed under
 //! `unmerged`, never dropped silently.
 
+use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
@@ -237,7 +238,7 @@ fn plan_names(
     let nm = names_by_key(m, &|i| back(to_mine, m, i));
     let nt = names_by_key(t, &|i| back(to_theirs, t, i));
     let mut keys: Vec<&(String, Scope)> = nb.keys().chain(nm.keys()).collect();
-    keys.sort();
+    keys.small_sort();
     keys.dedup();
     for key in keys {
         let (vb, vm, vt) = (
@@ -510,7 +511,7 @@ fn sheet_cells_equal(
             })
             .filter(|(_, _, c, _)| *c != Content::Empty)
             .collect();
-        v.sort_by_key(|(r, c, _, _)| (*r, *c));
+        v.small_sort_by_key(|(r, c, _, _)| (*r, *c));
         v
     };
     key(hx, x) == key(hy, y)
@@ -1827,7 +1828,7 @@ fn apply(
     for (is_row, shifts) in [(false, &plan.cols), (true, &plan.rows)] {
         for (&sheet, list) in shifts {
             let mut ordered = list.clone();
-            ordered.sort_by_key(|s| match *s {
+            ordered.small_sort_by_key(|s| match *s {
                 Shift::Delete { at, .. } => (std::cmp::Reverse(at), 0),
                 Shift::Insert { at, .. } => (std::cmp::Reverse(at), 1),
             });
@@ -1925,7 +1926,7 @@ fn apply(
         }
     }
     let mut dels = plan.delete_sheets.clone();
-    dels.sort_unstable_by(|a, b| b.cmp(a));
+    dels.small_sort_by(|a, b| b.cmp(a));
     for ti in dels {
         let name = t.sheets[ti].name.clone();
         if let Err(e) = delete_sheet(t, ti as u32) {

@@ -11,7 +11,7 @@ const schema = JSON.parse(readFileSync(new URL("edits/schema.json", root), "utf8
 const OUT = new URL("packages/nitro-xml/agent/tools.json", root);
 const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
-const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "createPivotTable", "setPivotTable", "showPivotDetails", "refreshPivotTables", "removePivotTable", "insertSlicer", "setSlicer", "setSlicerItems", "deleteSlicer", "protectSheet", "addComment", "replyToComment", "editComment", "resolveComment", "deleteComment"];
+const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "pasteCells", "createPivotTable", "setPivotTable", "showPivotDetails", "refreshPivotTables", "removePivotTable", "insertSlicer", "setSlicer", "setSlicerItems", "deleteSlicer", "protectSheet", "addComment", "replyToComment", "editComment", "resolveComment", "deleteComment"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
 const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
@@ -44,8 +44,9 @@ const DESC = {
   insertSparklines: "Put a small chart (line, column or winloss) in each cell of `location` (one column or one row, e.g. 'N2:N8'), one for each row or column of `data` (e.g. 'B2:M8'). Good for showing a trend beside a row of numbers.",
   setSparklines: "Change the group of sparklines at a cell: its kind, marked points (high, low, negative, first, last, markers), a zero axis, one shared scale, and its color (accent1 to accent6, dark1 or #RRGGBB).",
   clearSparklines: "Take the sparklines out of the cells of `range`; with `group: true`, the whole groups they belong to.",
+  pasteCells: "Copy a block of cells to another place, as Copy and Paste Special do: formats, merges and formulas come along and relative references follow. `from` is the block ({ sheet: 0, range: 'A1:D20' }), `sheet`, `row` and `col` its new top left cell. `mode` narrows it: values, formulas, formats, noBorders, columnWidths, or link for formulas that keep reading the copied cells. `operation` adds to, subtracts from, multiplies or divides the numbers already there.",
   createPivotTable: "Summarize a table of data: a PivotTable groups its rows by the fields in `rows` and `columns` and works out `values` for each group. `source` is the data with its column names in the first row ('Data!A1:F500', or a table's name). Example: { sheet: 0, source: 'Data!A1:F500', rows: ['Region'], columns: ['Quarter'], values: [{ field: 'Sales', function: 'sum' }] }. It goes on a new sheet unless `to` names a cell. Prefer it to writing SUMIFS formulas for a summary the user will want to rearrange.",
-  setPivotTable: "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `group` shows dates by month, quarter or year ({ Date: ['months', 'years'] }), `collapse` folds a row field.",
+  setPivotTable: "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `group` shows dates by month, quarter or year ({ Date: ['months', 'years'] }) and numbers in steps ({ Age: { by: 10 } }), `calculated` adds a formula over the fields ({ Margin: 'Profit/Sales' }), `collapse` folds a row field.",
   showPivotDetails: "List the rows of data behind one number of a PivotTable, as a table on a new sheet: what a double-click on it does in Excel. `row` and `col` name the number's cell.",
   refreshPivotTables: "Work PivotTables out again after their data changed (they do not follow it by themselves, as in Excel). `all: true` does every one in the workbook.",
   removePivotTable: "Take a PivotTable and its cells off the sheet. Its data stays, and its slicers go with it.",
@@ -156,14 +157,29 @@ const PIVOT = {
       properties: {
         field: { type: ["string", "integer"] },
         function: { type: "string", enum: ["sum", "count", "average", "max", "min", "product", "countNums", "stdDev", "stdDevp", "var", "varp"] },
-        showAs: { type: "string", enum: ["normal", "percentOfTotal", "percentOfCol", "percentOfRow"], description: "Show the number as its share of a total" },
+        showAs: { type: "string", enum: ["normal", "percentOfTotal", "percentOfCol", "percentOfRow", "runTotal", "difference", "percent", "percentDiff"], description: "A share of a total; or along the field `base`: a running total, or the difference from (difference, percentDiff) or share of (percent) `baseItem`" },
+        base: { type: ["string", "integer"], description: "A field in rows or columns; the innermost row field when left out" },
+        baseItem: { description: "'previous' (when left out), 'next', or an item as the report shows it" },
         name: { type: "string" },
         numberFormat: { type: "string", description: "e.g. '#,##0' or '0.0%'" },
       },
     },
   },
   hide: { type: "object", additionalProperties: { type: "array" }, description: "Items to leave out, by field name; [] shows them all again." },
-  group: { type: "object", additionalProperties: { type: "array", items: { type: "string", enum: ["days", "months", "quarters", "years"] } }, description: "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too." },
+  group: {
+    type: "object",
+    additionalProperties: {
+      type: ["array", "object"],
+      items: { type: "string", enum: ["days", "months", "quarters", "years"] },
+      properties: { start: { type: "number" }, end: { type: "number" }, by: { type: "number", exclusiveMinimum: 0 } },
+    },
+    description: "By field name: the units to show a column of dates by (months of several years need years too), or { by, start, end } to cut a column of numbers into steps; start and end are the data's own when left out. [] shows single dates or numbers again.",
+  },
+  calculated: {
+    type: "object",
+    additionalProperties: { type: ["string", "object", "null"], properties: { name: { type: "string" }, formula: { type: "string" } } },
+    description: "Calculated fields by name: a formula over the other fields, worked out from their sums on every line ({ Margin: 'Profit/Sales' }; names with spaces in single quotes). They go in values. { name, formula } renames one, null deletes it.",
+  },
   sort: { type: "object", additionalProperties: { type: "string", enum: ["ascending", "descending"] } },
   collapse: { type: "object", required: ["field"], properties: { field: { type: ["string", "integer"] }, item: {}, collapsed: ON } },
   layout: { type: "string", enum: ["compact", "outline", "tabular"] },
@@ -193,6 +209,18 @@ Object.assign(EXTRA, {
     properties: { ...AT, kind: { type: "string", enum: ["line", "column", "winloss"] }, high: ON, low: ON, negative: ON, first: ON, last: ON, markers: ON, axis: ON, sameScale: ON, color: { type: "string" }, data: { type: "string" }, location: { type: "string" }, one: ON },
   },
   clearSparklines: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, group: ON } },
+  pasteCells: {
+    required: ["from", ...AT_CELL],
+    properties: {
+      from: { type: "object", required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string", description: "A1 range without a sheet name, e.g. 'A1:D20'" } } },
+      ...AT,
+      mode: { type: "string", enum: ["all", "formats", "noBorders", "formulas", "formulasNumberFormats", "values", "valuesNumberFormats", "valuesSourceFormats", "columnWidths", "validation", "comments", "link"] },
+      operation: { type: "string", enum: ["add", "subtract", "multiply", "divide"] },
+      skipBlanks: ON,
+      transpose: ON,
+      keepColumnWidths: ON,
+    },
+  },
   createPivotTable: { required: ["sheet"], properties: { ...AT, source: { type: "string" }, to: { type: "string" }, ...PIVOT } },
   setPivotTable: { required: ["sheet"], properties: { ...AT, pivot: { type: "string" }, source: { type: "string" }, ...PIVOT } },
   showPivotDetails: { required: AT_CELL, properties: AT },

@@ -56,7 +56,7 @@ export async function dumpDocxViewIr(fixturePath: string): Promise<unknown> {
 	const { layoutDocumentModel } = await import(`${up}/src/core/docx/layout/layout.ts`);
 	const { createFakeMeasurer } = await import(`${up}/src/core/docx/layout/measure.ts`);
 
-	const bytes = readFileSync(officeVisibleDocx(fixturePath));
+	const bytes = readFileSync(officeVisibleDocx(fixturePath, true));
 	const loaded = await loadDocx(bytes);
 	const result = layoutDocumentModel(loaded.model, createFakeMeasurer());
 	return {

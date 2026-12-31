@@ -189,11 +189,17 @@ export interface XlsxInsertSparklinesEdit { command: "insertSparklines"; sheet: 
 export interface XlsxSetSparklinesEdit { command: "setSparklines"; sheet: number; row: number; col: number; kind?: "line" | "column" | "winloss"; high?: boolean; low?: boolean; negative?: boolean; first?: boolean; last?: boolean; markers?: boolean; axis?: boolean; /** One scale for the whole group. */ sameScale?: boolean; /** `accent1` to `accent6` or `dark1` (they follow the theme), or `#RRGGBB`. */ color?: string; /** Edit Data: what the group reads and the cells it stands in, as for `insertSparklines`. */ data?: string; location?: string; /** With `data` or `location`: only the sparkline of this cell. */ one?: boolean }
 /** Take out the sparklines in `range`, or with `group` the whole groups they belong to. */
 export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: number; range: string; group?: boolean }
+/**
+ * Copy the cells of `from` to `sheet`, `row`, `col` (the top left cell), as Excel's Paste Special does, without the clipboard.
+ * `mode` is what comes along (`all` when left out; `link` writes formulas that read the copied cells). `operation` puts the copied
+ * numbers together with the ones that are there.
+ */
+export interface XlsxPasteCellsEdit { command: "pasteCells"; from: { sheet: number; range: string }; sheet: number; row: number; col: number; mode?: "all" | "formats" | "noBorders" | "formulas" | "formulasNumberFormats" | "values" | "valuesNumberFormats" | "valuesSourceFormats" | "columnWidths" | "validation" | "comments" | "link"; operation?: "add" | "subtract" | "multiply" | "divide"; /** Blank cells leave what is there. */ skipBlanks?: boolean; /** Rows become columns. */ transpose?: boolean; keepColumnWidths?: boolean }
 /** A column of a PivotTable's data: its name, or its position from 0. */
 export type XlsxPivotField = string | number;
 export type XlsxPivotFunction = "sum" | "count" | "average" | "max" | "min" | "product" | "countNums" | "stdDev" | "stdDevp" | "var" | "varp";
 /** A value to work out. Left out, `function` is `sum` for numbers and `count` for anything else, `name` is like "Sum of Sales" and `numberFormat` the format of the data. */
-export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow"; name?: string; numberFormat?: string }
+export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total, or beside the other items of a `base` field: added up along them (`runTotal`), or as the difference from (`difference`, `percentDiff`) or share of (`percent`) one of them. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow" | "runTotal" | "difference" | "percent" | "percentDiff"; /** A field in `rows` or `columns`; the innermost row field when left out. */ base?: XlsxPivotField; /** What to compare with: the item before (when left out), the one after, or one as it reads in the report. */ baseItem?: "previous" | "next" | string | number | boolean | null; name?: string; numberFormat?: string }
 /** What a PivotTable shows. Each list replaces the one it had; what is left out stays. A field is on one of `rows`, `columns` and `filters`. */
 export interface XlsxPivotLayout {
   rows?: XlsxPivotField[]; columns?: XlsxPivotField[]; filters?: XlsxPivotField[]; values?: (XlsxPivotField | XlsxPivotValue)[];
@@ -202,10 +208,18 @@ export interface XlsxPivotLayout {
   sort?: Record<string, "ascending" | "descending">;
   /**
    * Shows a column of dates by these units; `[]` shows its single dates again. The smallest unit takes the column's place and the
-   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. Refused with `pivot_cannot_group` for a
-   * column that holds anything but dates.
+   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. A column of numbers takes steps instead:
+   * `{ by: 10 }`, with `start` and `end` where they are not the data's own. Refused with `pivot_cannot_group` for a column that
+   * holds anything but dates, or anything but numbers.
    */
-  group?: Record<string, ("days" | "months" | "quarters" | "years")[]>;
+  group?: Record<string, ("days" | "months" | "quarters" | "years")[] | { start?: number; end?: number; by?: number }>;
+  /**
+   * Calculated fields by name: a formula over the other fields (`{ Margin: "Profit/Sales" }`; a name with spaces goes in single
+   * quotes), worked out from their sums on every line, totals included. A new one goes to `values` unless the same command lists
+   * those. `{ name, formula }` renames one, `null` deletes it. They can only stand in `values`. A formula that can't be read is
+   * refused with `pivot_formula`.
+   */
+  calculated?: Record<string, string | { name?: string; formula?: string } | null>;
   /** Fold one item of a row field, or with no `item` all of them; `collapsed: false` unfolds. */
   collapse?: { field: XlsxPivotField; item?: string | number | boolean | null; collapsed?: boolean };
   layout?: "compact" | "outline" | "tabular"; subtotals?: boolean; /** The row of totals at the end. */ grandTotalRow?: boolean; /** The column of totals at the end. */ grandTotalColumn?: boolean;
@@ -268,6 +282,7 @@ export type XlsxEditCommand =
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
   | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
+  | XlsxPasteCellsEdit
   | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxShowPivotDetailsEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
   | XlsxInsertSlicerEdit | XlsxSetSlicerEdit | XlsxSetSlicerItemsEdit | XlsxDeleteSlicerEdit
   | XlsxAddCommentEdit | XlsxReplyCommentEdit | XlsxEditCommentEdit | XlsxResolveCommentEdit | XlsxDeleteCommentEdit;
@@ -468,7 +483,13 @@ export function mergeXlsx(
 ): Promise<{ bytes: Uint8Array; report: NitroMergeReport }>;
 /** One entry in {@link NitroDocxMergeReport.conflicts}: a paragraph or table both sides touched. */
 export interface NitroDocxMergeConflict {
-  kind: "changedBothSides" | "deletedThereChangedHere" | "deletedHereChangedThere";
+  kind:
+    | "changedBothSides"
+    | "deletedThereChangedHere"
+    | "deletedHereChangedThere"
+    | "movedBothSides"
+    | "deletedThereMovedHere"
+    | "deletedHereMovedThere";
   /** Element name of the block: `p`, `tbl`, `sdt`, ... */
   block: string;
   /** Word paragraph id (`w14:paraId`) of the block's first paragraph, when it has one. */
@@ -514,6 +535,28 @@ export interface NitroDocxPartConflict {
   theirs: string | null;
   kept: "mine" | "theirs";
 }
+/** A list, style, document setting or theme setting both sides changed. */
+export interface NitroDocxSettingConflict {
+  kind:
+    | "listChangedBothSides"
+    | "styleChangedBothSides"
+    | "settingsChangedBothSides"
+    | "themeChangedBothSides";
+  /** For a list: its number (`w:numId`) in the stored copy, when a paragraph can use it. */
+  numId?: string | null;
+  /** For a style: its id and the name Word shows. */
+  style?: string;
+  name?: string | null;
+  /** What clashed, for example `lvl:0/number` for the first level's numbering. */
+  settings?: string[];
+  /** Not set: a setting belongs to no paragraph. */
+  paraId?: undefined;
+  /** For the page background: the color on each side. */
+  base?: string | null;
+  mine?: string | null;
+  theirs?: string | null;
+  kept: "mine" | "theirs";
+}
 /** Report of {@link mergeDocx}, and of `mergeRemote` on a Word document. */
 export interface NitroDocxMergeReport {
   /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
@@ -524,6 +567,8 @@ export interface NitroDocxMergeReport {
     blocksChanged: number;
     blocksInserted: number;
     blocksDeleted: number;
+    /** Paragraphs and tables moved on this side. */
+    blocksMoved: number;
     /** Tables both sides changed, merged cell by cell. */
     tablesMergedByCell: number;
     /** Links and pictures added on this side, with their relationships. */
@@ -531,16 +576,22 @@ export interface NitroDocxMergeReport {
     media: number;
     /** Paragraph and character styles added on this side. */
     styles: number;
+    /** Existing styles changed on this side. */
+    stylesChanged: number;
     /** Comments (and replies) added here, and existing ones edited, resolved or deleted here. */
     comments: number;
     commentsChanged: number;
     commentsDeleted: number;
     /** Numbered and bulleted list definitions added here, with fresh ids where taken. */
     lists: number;
+    /** Existing lists changed on this side. */
+    listsChanged: number;
     /** Footnotes and endnotes added or edited here. */
     notes: number;
     /** Header and footer parts edited or added here. */
     headers: number;
+    /** Document settings, theme and font table changed here. */
+    parts: number;
   };
   conflictCount: number;
   /** Capped at 500; `conflictCount` is the full count. */
@@ -549,13 +600,15 @@ export interface NitroDocxMergeReport {
     | NitroDocxCommentConflict
     | NitroDocxNoteConflict
     | NitroDocxPartConflict
+    | NitroDocxSettingConflict
   )[];
   /**
    * Changes made on this side that the merge does not carry over yet, so the host can tell the
    * person: a block whose `footnote`, `endnote` or `comment` could not be carried, a note or
    * comment (by `id` or `comment`, with `change`) or list (`numbering`, by `numId`) that could not
-   * be placed, a `move`, a changed `style`, or another part (`header`, `footer`, `settings`, ...)
-   * named by `part`, with a `reason` where there is one.
+   * be placed, a `style` or list deleted here, a list, style or setting (by `settings`) that
+   * depends on something the stored copy lacks, or another part (`header`, `footer`, ...) named by
+   * `part`, with a `reason` where there is one.
    */
   unmerged: {
     what: string;
@@ -566,7 +619,9 @@ export interface NitroDocxMergeReport {
     style?: string;
     comment?: string;
     change?: "added" | "edited" | "deleted";
-    numId?: string;
+    numId?: string | null;
+    name?: string | null;
+    settings?: string[];
     id?: string;
     reason?: string;
   }[];
@@ -576,7 +631,8 @@ export interface NitroDocxMergeReport {
  * Three-way merge of two edited copies of one .docx. Paragraphs are matched by their Word
  * paragraph id (`w14:paraId`), so edits to different paragraphs both survive; a paragraph both
  * sides changed is a conflict that the `prefer` side wins (default `"theirs"`), and tables both
- * sides changed merge cell by cell. Returns `theirs` with this side's changes applied, plus a
+ * sides changed merge cell by cell. Moved paragraphs keep what the other side typed in them, and
+ * lists, styles and settings merge setting by setting. Returns `theirs` with this side's changes applied, plus a
  * report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
  */
 export function mergeDocx(
@@ -585,7 +641,7 @@ export function mergeDocx(
   theirs: ArrayBuffer | Uint8Array,
   opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
 ): Promise<{ bytes: Uint8Array; report: NitroDocxMergeReport }>;
-/** One entry in {@link NitroPptxMergeReport.conflicts}: a slide, a shape or the slide order both sides touched. */
+/** One entry in {@link NitroPptxMergeReport.conflicts}: something in the deck both sides touched. */
 export interface NitroPptxMergeConflict {
   kind:
     | "shapeChangedBothSides"
@@ -593,9 +649,30 @@ export interface NitroPptxMergeConflict {
     | "shapeDeletedThereChangedHere"
     | "slideDeletedHereChangedThere"
     | "slideDeletedThereChangedHere"
-    | "slideOrderChangedBothSides";
-  /** Slide id (`p:sldId/@id`) in the stored copy; absent for `slideOrderChangedBothSides`. */
+    | "slideOrderChangedBothSides"
+    | "slideChangedBothSides"
+    | "slideLayoutChangedBothSides"
+    | "layoutChangedBothSides"
+    | "layoutDeletedThereChangedHere"
+    | "masterChangedBothSides"
+    | "notesChangedBothSides"
+    | "shapeOrderChangedBothSides"
+    | "commentsChangedBothSides"
+    | "themeChangedBothSides"
+    | "presentationChangedBothSides"
+    | "authorsChangedBothSides"
+    | "tableStylesChangedBothSides";
+  /** Slide id (`p:sldId/@id`) in the stored copy, for a conflict on a slide or its notes. */
   slide?: string;
+  /** Name of the layout or master, for a conflict there. */
+  layout?: string;
+  master?: string;
+  /** The conflict is in the slide's speaker notes. */
+  notes?: true;
+  /** Part name, for a conflict in the theme or the presentation's own settings. */
+  part?: string;
+  /** What clashed, for example `cSld/bg` for the background. */
+  settings?: string[];
   /** Shape id (`p:cNvPr/@id`) for shape conflicts, when the shape has one. */
   shapeId?: number | null;
   /** Short text of the shape (or the slide's first text) on each side, `null` where deleted. */
@@ -621,10 +698,24 @@ export interface NitroPptxMergeReport {
     shapesChanged: number;
     shapesInserted: number;
     shapesDeleted: number;
+    /** Shapes brought forward or sent back on this side. */
+    shapesMoved: number;
+    /** Layouts and masters changed, added or deleted on this side. */
+    layoutsChanged: number;
+    layoutsInserted: number;
+    layoutsDeleted: number;
+    mastersChanged: number;
+    mastersInserted: number;
+    /** Backgrounds, transitions, animations, slide size, sections and the like changed here. */
+    settings: number;
+    /** Speaker notes added or changed here. */
+    notes: number;
+    /** Slides whose comments changed here. */
+    comments: number;
     /** Links and pictures added on this side, with their relationships. */
     relationships: number;
     media: number;
-    /** Other parts (notes, charts, ...) changed only on this side and taken whole. */
+    /** Other parts (charts, ...) changed only on this side and taken whole. */
     parts: number;
   };
   conflictCount: number;
@@ -632,13 +723,17 @@ export interface NitroPptxMergeReport {
   conflicts: NitroPptxMergeConflict[];
   /**
    * Changes made on this side that the merge does not carry over yet, so the host can tell the
-   * person: a `slide` (added with a `reason`, or its `settings` changed), a `shape` (with
-   * `shapeId`, `change`, `text` and `reason`), a `shapeOrder` change, new `notes`, or another
-   * part (`layout`, `master`, `theme`, `chart`, ...) named by `part`.
+   * person: a `slide`, `layout`, `master` or `notes` (with `change`, `settings` and `reason`), a
+   * `shape` (with `shapeId`, `change`, `text` and `reason`), `comments`, or another part
+   * (`chart`, ...) named by `part`.
    */
   unmerged: {
     what: string;
     slide?: string;
+    layout?: string;
+    master?: string;
+    notes?: true;
+    settings?: string[];
     shapeId?: number | null;
     change?: string;
     text?: string;
@@ -649,9 +744,10 @@ export interface NitroPptxMergeReport {
 }
 /**
  * Three-way merge of two edited copies of one .pptx. Slides are matched by slide id and shapes by
- * shape id, so edits to different shapes both survive; a shape both sides changed is a conflict
- * that the `prefer` side wins (default `"theirs"`). Slides and shapes added, deleted or moved on
- * either side are carried, with their pictures. Returns `theirs` with this side's changes
+ * shape id, so edits to different shapes, or a move here and new text there, both survive; the
+ * same setting changed on both sides is a conflict that the `prefer` side wins (default
+ * `"theirs"`). Slides, shapes, layouts, masters, notes and comments added, changed, deleted or
+ * moved on either side are carried, with their pictures and charts. Returns `theirs` with this side's changes
  * applied, plus a report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
  */
 export function mergePptx(
@@ -978,6 +1074,8 @@ export type NitroTheme = import("../theme/index.js").NitroTheme;
  */
 export type NitroCommandId =
   | "home.paste" | "home.paste-values" | "home.paste-formulas" | "home.paste-formatting"
+  | "home.paste-values-number" | "home.paste-values-source" | "home.paste-formulas-number"
+  | "home.paste-no-borders" | "home.paste-column-widths" | "home.paste-link"
   | "home.paste-transpose" | "home.paste-special" | "home.cut" | "home.copy"
   | "home.format-painter" | "home.format-copy" | "home.format-paste" | "home.font-name" | "home.font-size" | "home.grow-font"
   | "home.shrink-font" | "home.bold" | "home.italic" | "home.underline"
@@ -1023,7 +1121,7 @@ export type NitroCommandId =
    * `pivot.grand-totals=both|rows|columns|off`, `pivot.style=PivotStyleLight16` (`pivot.style=none`); the options toggle.
    */
   | "insert.pivot-table" | "data.refresh-all" | "pivot.refresh" | "pivot.change-source" | "pivot.field-list"
-  | "pivot.expand" | "pivot.collapse" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
+  | "pivot.expand" | "pivot.collapse" | "pivot.group" | "pivot.ungroup" | "pivot.calculated-field" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
   | "pivot.style" | "pivot.row-headers" | "pivot.column-headers" | "pivot.banded-rows" | "pivot.banded-columns"
   | "insert.sparkline-line" | "insert.sparkline-column" | "insert.sparkline-winloss"
   | "sparkline.kind" | "sparkline.high" | "sparkline.low" | "sparkline.negative" | "sparkline.first" | "sparkline.last"
@@ -1347,7 +1445,7 @@ export class ShellViewerElement extends ViewerElement {
   scrollbars?: "show" | "hide";
   /** Word editor spelling: use this checker instead of the built-in dictionary. `spellcheck="false"` (attribute or `spellcheck = false`) disables squiggles and never loads the dictionary. */
   spellchecker?: NitroSpellchecker | null;
-  /** Override the location of the lazily fetched en-US word list. */
+  /** Override the location of the lazily fetched en-US word list. Your own is a text file with one word per line. */
   spellDictionaryUrl?: string;
   /**
    * True when the loaded document has unsaved edits; false in read-only mode.

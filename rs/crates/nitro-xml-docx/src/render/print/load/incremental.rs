@@ -21,8 +21,8 @@ use crate::block_ids::BlockIdShift;
 use crate::layout::{
     adapt_paragraph_patch, document_list_labels, prepare_layout_document_input_with_context,
     AdaptContext, CachedMeasurer, Convergence, CursorState, LayoutColumnBox, LayoutDocumentInput,
-    LayoutPageBox, LayoutReviewOptions, LayoutSession, PatchDecline, StepKey, StepKind, StepTable,
-    BLOCK_STEP,
+    LayoutPageBox, LayoutReviewOptions, LayoutSession, PatchDecline, SpacingRule, StepKey,
+    StepKind, StepTable, BLOCK_STEP,
 };
 
 use super::{PrintSession, StringIntern, BACKGROUND_PAGE_SLICE};
@@ -228,6 +228,15 @@ impl PrintSession {
         }
     }
 
+    /// Space the paragraphs as the upstream reference does, not as Word does, and lay the document out again. For the
+    /// visual checks that compare the two.
+    pub fn space_as_reference(&mut self) {
+        self.model.paragraph_spacing = SpacingRule::Reference;
+        crate::picture_look::drop_looks(&mut self.model.blocks);
+        self.chrome.layouts.reset();
+        self.reset_layout();
+    }
+
     fn review_options(&self) -> LayoutReviewOptions {
         LayoutReviewOptions {
             review_display_mode: Some(self.review_mode),
@@ -430,6 +439,9 @@ impl PrintSession {
             self.layout_input = Some(input);
             self.incr.context = Some(context);
         }
+        if let Some(input) = self.layout_input.as_mut() {
+            self.chrome.layouts.apply(input);
+        }
         if !self.incr.simple_sections {
             return Err(REASON_SECTIONS);
         }
@@ -464,12 +476,19 @@ impl PrintSession {
             return self.restart_ready();
         }
         self.prepare_restart()?;
+        // A drop cap stands on the lines of the text after it: it is placed again when they change.
+        let mut dirty = dirty.to_vec();
+        for i in 0..dirty.len() {
+            let before = dirty[i].checked_sub(1);
+            let cap = before.filter(|b| self.model.blocks[*b].get("dropCap").is_some());
+            dirty.extend(cap);
+        }
         let options = self.review_options();
         let input = self.layout_input.as_ref().ok_or(REASON_NO_INPUT)?;
         let context = self.incr.context.as_ref().ok_or(REASON_NO_INPUT)?;
         let mut patches: Vec<((usize, usize), Value)> = Vec::with_capacity(dirty.len());
         let mut notes: Vec<String> = Vec::new();
-        for &i in dirty {
+        for &i in &dirty {
             let (section, at) = context.slot(i).ok_or(PatchDecline::NoSlot.label())?;
             let old = input
                 .sections
@@ -584,7 +603,28 @@ impl PrintSession {
         self.review_mode = mode;
         self.review_markup = markup;
         self.review_comments = comments;
+        self.chrome.layouts.reset();
         self.reset_layout();
+    }
+
+    /// Whether the formatting marks show.
+    pub fn marks(&self) -> bool {
+        self.marks
+    }
+
+    /// Show or hide the formatting marks. Only a document with hidden text is laid out again.
+    pub fn set_marks(&mut self, on: bool) {
+        if self.marks == on {
+            return;
+        }
+        self.marks = on;
+        self.model.show_hidden = on;
+        let hides = |v: &Value| v.to_string().contains(r#""vanish":true"#);
+        let styles = [&self.model.paragraph_styles, &self.model.character_styles];
+        if styles.into_iter().flatten().any(hides) || self.model.blocks.iter().any(hides) {
+            self.chrome.layouts.reset();
+            self.reset_layout();
+        }
     }
 
     /// Forget the layout: the next pass lays the whole document out from page 1.

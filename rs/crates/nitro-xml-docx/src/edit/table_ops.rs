@@ -6,8 +6,8 @@
 //! neighbouring row or column (`tcFrom`, resolved by the writer). Where a merge makes the result
 //! ambiguous they refuse with a stable code instead of guessing:
 //!
-//! - `table_merge_ambiguous`: a vertical merge is present, a horizontal merge crosses the column
-//!   boundary, or the column to delete is part of a merged cell.
+//! - `table_merge_ambiguous`: the caret's cell is merged across the columns to delete, or the command cannot tell what a
+//!   merged cell should do.
 //! - `table_structure_locked`: the package table has content the writer cannot rebuild safely
 //!   (nested tables, `gridBefore`, tracked table changes, ...).
 //! - `table_last_row` / `table_last_column`: deleting it would leave an empty table (use delete
@@ -37,18 +37,18 @@ fn other(message: impl Into<String>) -> EditError {
     }
 }
 
-fn rows_of(table: &Value) -> &[Value] {
+pub(super) fn rows_of(table: &Value) -> &[Value] {
     table
         .get("rows")
         .and_then(|r| r.as_array())
         .map_or(&[], Vec::as_slice)
 }
 
-fn cells_of(row: &Value) -> &[Value] {
+pub(super) fn cells_of(row: &Value) -> &[Value] {
     row.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn span_of(cell: &Value) -> usize {
+pub(super) fn span_of(cell: &Value) -> usize {
     cell.get("gridSpan")
         .and_then(|g| g.as_u64())
         .filter(|n| *n >= 1)
@@ -56,7 +56,7 @@ fn span_of(cell: &Value) -> usize {
 }
 
 /// Grid column each cell of `row` starts at.
-fn starts(row: &Value) -> Vec<usize> {
+pub(super) fn starts(row: &Value) -> Vec<usize> {
     let mut at = 0;
     cells_of(row)
         .iter()
@@ -146,7 +146,13 @@ fn blank_paragraph(id: String, template: Option<&Value>) -> Value {
 }
 
 /// A new cell shaped like `template` (span, width) with one blank paragraph.
-fn blank_cell(host: &DocxHost, table: &Value, template: &Value, span: usize, seed: &str) -> Value {
+pub(super) fn blank_cell(
+    host: &DocxHost,
+    table: &Value,
+    template: &Value,
+    span: usize,
+    seed: &str,
+) -> Value {
     let id = fresh_id(host, table, seed);
     let tpl_para = template
         .get("paragraphs")
@@ -157,8 +163,16 @@ fn blank_cell(host: &DocxHost, table: &Value, template: &Value, span: usize, see
     if span > 1 {
         cell.insert("gridSpan".into(), json!(span));
     }
-    if let Some(w) = template.get("widthTwips") {
-        cell.insert("widthTwips".into(), w.clone());
+    for key in [
+        "widthTwips",
+        "verticalAlign",
+        "shadingFill",
+        "borders",
+        "margins",
+    ] {
+        if let Some(v) = template.get(key) {
+            cell.insert(key.into(), v.clone());
+        }
     }
     if let Some(src) = clone_source(template) {
         cell.insert("tcFrom".into(), json!(src));
@@ -167,18 +181,12 @@ fn blank_cell(host: &DocxHost, table: &Value, template: &Value, span: usize, see
 }
 
 /// Checks shared by every structural op; returns the table block's rectangular shape.
-fn check_table(host: &mut DocxHost, block: usize) -> Result<(), EditError> {
+pub(super) fn check_table(host: &mut DocxHost, block: usize) -> Result<(), EditError> {
     host.ensure_base_blocks();
     let table = host.table_mut(block).map_err(other)?.clone();
     let mut width = None;
     for row in rows_of(&table) {
         for cell in cells_of(row) {
-            if cell.get("verticalMerge").is_some() {
-                return Err(EditError::refused(
-                    "table_merge_ambiguous",
-                    "The table has vertically merged cells; rows and columns cannot be changed without guessing which cells to merge",
-                ));
-            }
             if cell.get("nestedTables").is_some() {
                 return Err(EditError::refused(
                     "table_structure_locked",
@@ -217,6 +225,10 @@ fn rows_mut(table: &mut Map<String, Value>) -> Result<&mut Vec<Value>, EditError
         .ok_or_else(|| other("table missing rows"))
 }
 
+fn is_continue(cell: &Value) -> bool {
+    cell.get("verticalMerge").and_then(Value::as_str) == Some("continue")
+}
+
 fn cell_not_found(row: usize, col: usize) -> EditError {
     EditError::refused(
         "table_cell_not_found",
@@ -244,6 +256,19 @@ pub fn insert_row(
         .map(|(c, tpl)| blank_cell(host, &table, tpl, span_of(tpl), &format!("r{row}c{c}")))
         .collect();
     let at = if below { row + 1 } else { row };
+    let mut cells = cells;
+    // A merged cell that goes on below the new row takes the row in.
+    if let Some(next) = rows_of(&table).get(at) {
+        for (cell, start) in cells.iter_mut().zip(starts(&template)) {
+            let goes_on = starts(next)
+                .iter()
+                .position(|s| *s == start)
+                .is_some_and(|i| is_continue(&cells_of(next)[i]));
+            if goes_on {
+                cell["verticalMerge"] = json!("continue");
+            }
+        }
+    }
     let t = table_mut(host, block)?;
     rows_mut(t)?.insert(at, Value::Array(cells));
     if let Some(props) = t.get_mut("rowProperties").and_then(|p| p.as_array_mut()) {
@@ -271,7 +296,27 @@ pub fn delete_row(host: &mut DocxHost, block: usize, row: usize) -> Result<(), E
         ));
     }
     let t = table_mut(host, block)?;
-    rows_mut(t)?.remove(row);
+    let gone = rows_mut(t)?.remove(row);
+    // A merged cell that started in the row now starts in the next one, with its text.
+    if let Some(next) = rows_mut(t)?.get_mut(row) {
+        let at = starts(next);
+        for (cell, start) in cells_of(&gone).iter().zip(starts(&gone)) {
+            if cell.get("verticalMerge").and_then(Value::as_str) != Some("restart") {
+                continue;
+            }
+            let Some(i) = at.iter().position(|s| *s == start) else {
+                continue;
+            };
+            if is_continue(&next[i]) {
+                next[i]["verticalMerge"] = json!("restart");
+                let text = cell.get("paragraphs").and_then(Value::as_array);
+                let into = next[i].get_mut("paragraphs").and_then(Value::as_array_mut);
+                if let (Some(text), Some(into)) = (text, into) {
+                    super::table_format::take_text(into, text.clone());
+                }
+            }
+        }
+    }
     if let Some(props) = t.get_mut("rowProperties").and_then(|p| p.as_array_mut()) {
         if row < props.len() {
             props.remove(row);
@@ -292,7 +337,7 @@ fn locate(table: &Value, row: usize, col: usize) -> Result<(usize, usize), EditE
     Ok((starts(r)[col], span_of(cell)))
 }
 
-fn grid_widths(table: &Value) -> Option<Vec<u64>> {
+pub(super) fn grid_widths(table: &Value) -> Option<Vec<u64>> {
     let total = rows_of(table).first().map(total_columns)?;
     let g: Vec<u64> = table
         .get("grid")?
@@ -318,22 +363,18 @@ pub fn insert_column(
     let (start, span) = locate(&table, row, col)?;
     let line = if right { start + span } else { start };
     let total = rows_of(&table).first().map_or(0, total_columns);
-    // Per row: the cell index to insert before, and the cell just left of the line (the one whose
-    // formatting is cloned; the first cell when inserting at the left edge).
+    // Per row: the cell index to insert before (the cell just left of the line is the one whose formatting is cloned; the
+    // first cell when inserting at the left edge), or the merged cell that crosses the line and takes the column in.
     let mut plan = Vec::new();
-    for (ri, r) in rows_of(&table).iter().enumerate() {
+    for r in rows_of(&table) {
         let st = starts(r);
-        let at = if line == total {
-            st.len()
+        plan.push(if line == total {
+            Ok(st.len())
         } else {
-            st.iter().position(|s| *s == line).ok_or_else(|| {
-                EditError::refused(
-                    "table_merge_ambiguous",
-                    format!("A merged cell in row {ri} crosses the new column, so it is unclear whether to widen it or add a cell"),
-                )
-            })?
-        };
-        plan.push(at);
+            st.iter()
+                .position(|s| *s == line)
+                .ok_or_else(|| st.iter().filter(|s| **s < line).count().saturating_sub(1))
+        });
     }
     // Width bookkeeping: the donor grid column is the one left of the line (or the first one).
     let donor = line.saturating_sub(1).min(total.saturating_sub(1));
@@ -342,7 +383,10 @@ pub fn insert_column(
     let mut new_cells = Vec::new();
     for (ri, r) in rows_of(&table).iter().enumerate() {
         let cells = cells_of(r);
-        let at = plan[ri];
+        let Ok(at) = plan[ri] else {
+            new_cells.push(Value::Null);
+            continue;
+        };
         let tpl = &cells[at.saturating_sub(1).min(cells.len() - 1)];
         let mut cell = blank_cell(host, &table, tpl, 1, &format!("r{ri}c{at}"));
         match new_w {
@@ -373,7 +417,16 @@ pub fn insert_column(
                 at += s;
             }
         }
-        cells.insert(plan[ri], new_cells[ri].clone());
+        match plan[ri] {
+            Ok(at) => cells.insert(at, new_cells[ri].clone()),
+            Err(over) => {
+                let c = &mut cells[over];
+                c["gridSpan"] = json!(span_of(c) + 1);
+                if let (Some(w), Some(cw)) = (new_w, c.get("widthTwips").and_then(Value::as_u64)) {
+                    c["widthTwips"] = json!(cw + w);
+                }
+            }
+        }
     }
     if let (Some(w), Some(mut g)) = (new_w, widths) {
         g[donor] = g[donor].saturating_sub(w);
@@ -408,20 +461,17 @@ pub fn delete_column(
             "The cell is merged across columns, so it is unclear which column to delete",
         ));
     }
+    // Per row: the cell over the column. One merged across it gives the column up and stays.
     let mut at = Vec::new();
     for (ri, r) in rows_of(&table).iter().enumerate() {
-        let st = starts(r);
-        match st.iter().position(|s| *s == start) {
-            Some(i) if span_of(&cells_of(r)[i]) == 1 => at.push(i),
-            _ => {
-                return Err(EditError::refused(
-                    "table_merge_ambiguous",
-                    format!(
-                    "A merged cell in row {ri} covers the column, so it is unclear what to delete"
-                ),
-                ))
-            }
+        let i = starts(r).iter().filter(|s| **s <= start).count() - 1;
+        if span_of(&cells_of(r)[i]) == 1 && cells_of(r).len() == 1 {
+            return Err(EditError::refused(
+                "table_merge_ambiguous",
+                format!("Row {ri} has no other cell, so the column cannot be deleted"),
+            ));
         }
+        at.push(i);
     }
     let widths = grid_widths(&table);
     let receiver = if start > 0 { start - 1 } else { 1 };
@@ -443,7 +493,13 @@ pub fn delete_column(
                 pos += s;
             }
         }
-        cells.remove(at[ri]);
+        let over = &mut cells[at[ri]];
+        let covers = span_of(over);
+        if covers > 1 {
+            super::table_format::set_span(over, covers - 1);
+        } else {
+            cells.remove(at[ri]);
+        }
     }
     if let (Some(w), Some(mut g)) = (freed, widths) {
         g[receiver] += w;
@@ -535,7 +591,7 @@ pub fn register_table_op_commands(registry: &mut CommandRegistry) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::edit::text::insert_text;
     use crate::editor::DocxEditor;
@@ -546,14 +602,14 @@ mod tests {
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
-    fn cell(text: &str, w: u32, extra: &str) -> String {
+    pub(in crate::edit) fn cell(text: &str, w: u32, extra: &str) -> String {
         format!(
             r#"<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{extra}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
         )
     }
 
     /// A docx whose body is `body` (one small real package, document.xml swapped).
-    fn docx(body: &str) -> Vec<u8> {
+    pub(in crate::edit) fn docx(body: &str) -> Vec<u8> {
         let base = include_bytes!("../../../../../fixtures/generated/docx/pages_10.docx");
         let xml = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>before</w:t></w:r></w:p>{body}<w:p><w:r><w:t>after</w:t></w:r></w:p></w:body></w:document>"#
@@ -564,7 +620,7 @@ mod tests {
     }
 
     /// 2x2 table, header row shaded, widths 3000 / 5000.
-    fn plain() -> Vec<u8> {
+    pub(in crate::edit) fn plain() -> Vec<u8> {
         docx(&format!(
             r#"<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="5000"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>"#,
             cell(
@@ -602,14 +658,14 @@ mod tests {
         ))
     }
 
-    fn table_block(host: &DocxHost) -> usize {
+    pub(in crate::edit) fn table_block(host: &DocxHost) -> usize {
         host.blocks
             .iter()
             .position(|b| b["type"] == "table")
             .expect("table")
     }
 
-    fn cell_text(host: &DocxHost, r: usize, c: usize) -> String {
+    pub(in crate::edit) fn cell_text(host: &DocxHost, r: usize, c: usize) -> String {
         let t = &host.blocks[table_block(host)];
         t["rows"][r][c]["paragraphs"][0]["runs"]
             .as_array()
@@ -623,7 +679,7 @@ mod tests {
 
     /// Save, reopen, and check what Word needs of every `w:tbl`: grid columns equal the row
     /// width (sum of spans), `tcPr` leads each `tc`, and each `tc` ends with a `w:p`.
-    fn save_and_check(host: &DocxHost, original: &[u8]) -> (DocxHost, String) {
+    pub(in crate::edit) fn save_and_check(host: &DocxHost, original: &[u8]) -> (DocxHost, String) {
         let saved = save_docx(host, original).expect("save");
         let mut pkg = Package::open(&saved).expect("reopen package");
         let xml = pkg
@@ -763,16 +819,15 @@ mod tests {
         let (again, xml) = save_and_check(&host, &bytes);
         assert_eq!(again.blocks[b]["rows"][1].as_array().unwrap().len(), 1);
         assert_eq!(xml.matches(r#"w:val="2""#).count(), 2);
-        // A column between the two columns would cut the merged cell: refused, nothing changed.
-        let before = host.blocks.clone();
-        let err = insert_column(&mut host, b, 2, 0, true).unwrap_err();
-        assert_eq!(err.kind(), "table_merge_ambiguous", "{err}");
-        let err = delete_column(&mut host, b, 2, 0).unwrap_err();
-        assert_eq!(err.kind(), "table_merge_ambiguous", "{err}");
-        assert_eq!(
-            host.blocks, before,
-            "a refused edit must not change the model"
-        );
+        // A column between the two columns widens the merged cell over it, and deleting it narrows the cell again.
+        insert_column(&mut host, b, 2, 0, true).expect("column under the merged cell");
+        let (grown, _) = save_and_check(&host, &bytes);
+        assert_eq!(grown.blocks[b]["rows"][0][0]["gridSpan"], 3);
+        assert_eq!(grown.blocks[b]["rows"][2].as_array().unwrap().len(), 3);
+        delete_column(&mut host, b, 2, 1).expect("delete it again");
+        let (back, _) = save_and_check(&host, &bytes);
+        assert_eq!(back.blocks[b]["rows"][0][0]["gridSpan"], 2);
+        assert_eq!(cell_text(&back, 2, 1), "D");
         // At the right edge every row has a boundary, so it is unambiguous.
         insert_column(&mut host, b, 2, 1, true).expect("column at the right edge");
         let (wide, _) = save_and_check(&host, &bytes);
@@ -781,21 +836,23 @@ mod tests {
     }
 
     #[test]
-    fn catches_vertical_merge_being_edited_instead_of_refused() {
-        // Catches: inserting a row through a vMerge chain, which would orphan the continue cell.
+    fn catches_row_edits_breaking_a_vertical_merge() {
+        // Catches: a row put inside a vertically merged cell cutting it in two, or deleting the row it starts in losing its text and leaving a continue cell with nothing above it.
         let bytes = vmerged();
         let mut host = DocxHost::open(&bytes).expect("open");
         let b = table_block(&host);
-        let before = host.blocks.clone();
-        for err in [
-            insert_row(&mut host, b, 0, true).unwrap_err(),
-            delete_row(&mut host, b, 1).unwrap_err(),
-            insert_column(&mut host, b, 0, 1, true).unwrap_err(),
-            delete_column(&mut host, b, 0, 1).unwrap_err(),
-        ] {
-            assert_eq!(err.kind(), "table_merge_ambiguous", "{err}");
-        }
-        assert_eq!(host.blocks, before);
+        insert_row(&mut host, b, 0, true).expect("row inside the merged cell");
+        let (again, _) = save_and_check(&host, &bytes);
+        let merges: Vec<_> = (0..3)
+            .map(|r| again.blocks[b]["rows"][r][0]["verticalMerge"].clone())
+            .collect();
+        assert_eq!(merges, ["restart", "continue", "continue"]);
+        delete_row(&mut host, b, 0).expect("delete the row it starts in");
+        let (again, _) = save_and_check(&host, &bytes);
+        assert_eq!(again.blocks[b]["rows"][0][0]["verticalMerge"], "restart");
+        assert_eq!(cell_text(&again, 0, 0), "A");
+        insert_column(&mut host, b, 0, 1, true).expect("column beside the merged cell");
+        save_and_check(&host, &bytes);
     }
 
     #[test]

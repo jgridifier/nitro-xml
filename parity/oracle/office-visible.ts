@@ -22,11 +22,12 @@ export const officeVisibleChanged = new Set<string>();
 
 /**
  * The file to give the TS reference for `fixturePath`: an unwrapped copy when the package holds
- * inline wrappers Word displays, else the original path.
+ * inline wrappers Word displays, else the original path. `layout`: the copy for the layout comparison, where a
+ * table style's paragraph spacing is spelled out on the table's paragraphs (Word applies it, the reference does not).
  */
-export function officeVisibleDocx(fixturePath: string): string {
+export function officeVisibleDocx(fixturePath: string, layout = false): string {
 	const st = statSync(fixturePath);
-	const key = createHash('sha1').update(`${fixturePath}:${st.size}:${st.mtimeMs}`).digest('hex');
+	const key = createHash('sha1').update(`${fixturePath}:${st.size}:${st.mtimeMs}${layout ? ':layout' : ''}`).digest('hex');
 	mkdirSync(CACHE, { recursive: true });
 	const out = join(CACHE, `${key}.docx`);
 	const marker = join(CACHE, `${key}.unchanged`);
@@ -35,7 +36,7 @@ export function officeVisibleDocx(fixturePath: string): string {
 		return out;
 	}
 	if (existsSync(marker)) return fixturePath;
-	const r = spawnSync('python3', ['-I', SCRIPT, fixturePath, out], { encoding: 'utf8' });
+	const r = spawnSync('python3', ['-I', SCRIPT, ...(layout ? ['--layout'] : []), fixturePath, out], { encoding: 'utf8' });
 	if (r.status !== 0) throw new Error(`office_visible_docx failed on ${fixturePath}: ${r.stderr}`);
 	if (r.stdout.trim() === 'changed') {
 		officeVisibleChanged.add(fixturePath);

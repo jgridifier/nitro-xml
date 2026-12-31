@@ -11,6 +11,12 @@ const CHROME_META = [
   { id: "home.paste-formulas",     label: "Paste Formulas",                  shortcut: null,            editing: true  },
   { id: "home.paste-formatting",   label: "Paste Formatting",                shortcut: null,            editing: true  },
   { id: "home.paste-transpose",    label: "Transpose",                       shortcut: null,            editing: true  },
+  { id: "home.paste-values-number", label: "Paste Values and Number Formatting", shortcut: null,            editing: true  },
+  { id: "home.paste-values-source", label: "Paste Values and Source Formatting", shortcut: null,            editing: true  },
+  { id: "home.paste-formulas-number", label: "Paste Formulas and Number Formatting", shortcut: null,            editing: true  },
+  { id: "home.paste-no-borders",   label: "Paste with No Borders",            shortcut: null,            editing: true  },
+  { id: "home.paste-column-widths", label: "Paste and Keep Source Column Widths", shortcut: null,            editing: true  },
+  { id: "home.paste-link",         label: "Paste Link",                       shortcut: null,            editing: true  },
   { id: "home.paste-special",      label: "Paste Special...",                shortcut: "Ctrl+Alt+V",    editing: true  },
   { id: "home.cut",                label: "Cut",                             shortcut: "Ctrl+X",        editing: true  },
   { id: "home.copy",               label: "Copy",                            shortcut: "Ctrl+C",        editing: false },
@@ -185,6 +191,7 @@ const CHROME_META = [
   { id: "pivot.collapse",            label: "Collapse Field",                   shortcut: null,            editing: true  },
   { id: "pivot.group",               label: "Group Field...",                   shortcut: null,            editing: true  },
   { id: "pivot.ungroup",             label: "Ungroup",                          shortcut: null,            editing: true  },
+  { id: "pivot.calculated-field",    label: "Calculated Field...",              shortcut: null,            editing: true  },
   { id: "pivot.clear",               label: "Clear PivotTable",                 shortcut: null,            editing: true  },
   { id: "pivot.remove",              label: "Delete PivotTable",                shortcut: null,            editing: true  },
   { id: "pivot.layout",              label: "Report Layout",                    shortcut: null,            editing: true  },
@@ -470,20 +477,20 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
-      if (id === "picture.crop" && el.localName === "nitro-pptx") {
+      if (id === "picture.crop" && el.localName !== "nitro-xlsx") {
         // Crop with no sides given: handles on the picture (pptx-crop.js), whose drags send the sides.
         const ok = (await import("./pptx-crop.js")).toggle(el);
-        el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok }, bubbles: true, composed: true }));
+        el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok }, bubbles: true, composed: true }));
         return ok ? {} : { pe: { code: "crop_invalid", message: "Select one picture to crop." } };
       }
-      if ((id === "picture.change" || id === "format.picture-fill") && el.localName === "nitro-pptx") {
+      if ((id === "picture.change" && el.localName !== "nitro-xlsx") || (id === "format.picture-fill" && el.localName === "nitro-pptx")) {
         // Change Picture (#1424): the picked file replaces the selected picture; Shape Fill > Picture (#1285) fills the
         // selected shapes with it. One undo step either way.
         const loaded = import("./pptx-picture.js");
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
-        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp" + (el.localName === "nitro-docx" ? ",image/svg+xml,.svg" : "");
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: true }, bubbles: true, composed: true }));
         input.addEventListener("change", () => {
           const file = input.files[0];
           if (!file) return executed();
@@ -511,7 +518,7 @@ export function attachRibbon(el) {
         input.click();
         return {};
       }
-      if (id === "insert.picture" && el.localName === "nitro-pptx") {
+      if (id === "insert.picture" && el.localName !== "nitro-xlsx") {
         // The picked file is the command's input: the engine's `insert.picture` edit needs the image, so the command opens the picker.
         // The picker opens synchronously, inside the click's user gesture (Safari ignores a file input clicked after an await); the insert code loads in parallel.
         const loaded = import("./pptx-picture.js");
@@ -519,7 +526,7 @@ export function attachRibbon(el) {
         input.type = "file";
         input.accept = "image/png,image/jpeg,image/gif,image/bmp,image/svg+xml,.png,.jpg,.jpeg,.gif,.bmp,.svg";
         input.multiple = true;
-        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: true }, bubbles: true, composed: true }));
         input.addEventListener("change", () => {
           const files = [...input.files];
           if (!files.length) return executed();

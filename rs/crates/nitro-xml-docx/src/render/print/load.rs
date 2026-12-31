@@ -8,6 +8,7 @@ use nitro_xml_opc::xml::parse_xml_str;
 use nitro_xml_render::{CommandBuffer, MeasureBatch};
 use serde_json::Value;
 
+mod chrome;
 mod incremental;
 
 use super::chart_cache::chart_measure_specs;
@@ -15,11 +16,12 @@ use super::dom::StringIntern;
 use super::line_numbers::{
     line_numbering_from_section, suppressed_line_number_ids, PrintLineNumbering,
 };
+use super::marks::MarksPaint;
 use super::options::{PrintLayoutOptions, PrintNow};
 use super::page_borders::{page_borders_from_section, PageBorders};
 use super::pages::{
     paint_print_layout, paint_print_page_edits, paint_print_pages_spans, PageEdits, PagePaint,
-    PageSpan, PageStack,
+    PageStack, PaintedPage,
 };
 use crate::body::{
     read_package_first_view, read_package_with_opts, BodyParseStats, BodyViewOpts, DocumentModel,
@@ -79,6 +81,8 @@ pub struct PrintSession {
     /// Paint redlines in All mode. Off until the host asks (`review.view-*`), so default and
     /// parity renders match upstream.
     pub review_markup: bool,
+    /// Show the formatting marks: spaces, tabs, breaks and paragraph ends, and hidden text.
+    pub(super) marks: bool,
     /// Highlight commented ranges (the comments pane turns it on).
     pub review_comments: bool,
     layout_session: Option<LayoutSession>,
@@ -91,6 +95,10 @@ pub struct PrintSession {
     pub epoch: u32,
     /// Whether a header or footer shows a total (`NUMPAGES` / `SECTIONPAGES`), which a later page changes.
     totals_in_chrome: std::cell::OnceCell<bool>,
+    /// Headers and footers: their layouts, and what waits to be painted again.
+    chrome: chrome::ChromeState,
+    /// The clock the date and time fields of a header show.
+    pub now: PrintNow,
     /// Some paragraph carries anchored floats: finishing the layout positions them and may re-flow pages
     /// already shown, so such a document repaints whole instead of appending pages.
     has_floats: bool,
@@ -128,7 +136,12 @@ impl PrintSession {
         let mut full = Self::open(bytes)?;
         full.review_mode = self.review_mode;
         full.review_markup = self.review_markup;
+        full.set_marks(self.marks);
         full.review_comments = self.review_comments;
+        full.now = self.now;
+        if self.model.paragraph_spacing == crate::layout::SpacingRule::Reference {
+            full.space_as_reference();
+        }
         // Widths are keyed by font and text, not by body: the first view's probes stay valid.
         let cache = std::mem::replace(&mut self.measure_cache, MeasureCache::new());
         let epoch = self.epoch.wrapping_add(1);
@@ -205,6 +218,7 @@ impl PrintSession {
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
             review_markup: false,
+            marks: false,
             review_comments: false,
             layout_session: None,
             layout_ready: false,
@@ -213,6 +227,8 @@ impl PrintSession {
             charts_measured: false,
             epoch: 0,
             totals_in_chrome: std::cell::OnceCell::new(),
+            chrome: chrome::ChromeState::default(),
+            now: PrintNow::default(),
             has_floats: false,
             incr: incremental::Incremental::default(),
         })
@@ -276,6 +292,15 @@ impl PrintSession {
             markup: self.review_markup,
             comments: self.review_comments,
         };
+        // How tall the headers are decides where the text of every page starts. Page 1 of a document that is opening asks
+        // for the widths of both at once; after that a changed header is measured on its own.
+        let chrome_pending = self.prime_chrome(&options);
+        if !chrome_pending.is_empty() && !self.result.pages.is_empty() {
+            self.end_layout_pass();
+            self.queue_pending(&chrome_pending, measures, intern);
+            self.measure_pending = chrome_pending;
+            return self.layout_ready;
+        }
         if self.incr.resume_pending() {
             self.tick_resume(measures, intern);
             if self.layout_complete {
@@ -310,7 +335,9 @@ impl PrintSession {
         }
 
         if self.layout_session.is_none() {
-            let mut session = LayoutSession::new(self.layout_input.take().expect("layout input"));
+            let mut input = self.layout_input.take().expect("layout input");
+            self.chrome.layouts.apply(&mut input);
+            let mut session = LayoutSession::new(input);
             // Page 1 first; once it is paintable the budget alone sets each slice.
             session.set_priority(0, if self.result.pages.is_empty() { 1 } else { 0 });
             session.set_uax9(false);
@@ -331,7 +358,15 @@ impl PrintSession {
             .as_mut()
             .expect("layout session")
             .tick(&measurer, budget);
-        let pending = measurer.take_pending();
+        let mut pending = measurer.take_pending();
+        if first_page_phase && !chrome_pending.is_empty() {
+            let asked: HashSet<_> = pending.iter().map(|p| (p.kind, p.key.clone())).collect();
+            pending.extend(
+                chrome_pending
+                    .into_iter()
+                    .filter(|p| !asked.contains(&(p.kind, p.key.clone()))),
+            );
+        }
         if !pending.is_empty() {
             if first_page_phase {
                 // Page 1 needs these widths to be right: ask now and restart.
@@ -505,7 +540,8 @@ impl PrintSession {
         now: PrintNow,
     ) {
         let bars = self.change_bars();
-        let options = self.paint_options(&bars, zoom, current_page, now);
+        let marks = self.marks_paint();
+        let options = self.paint_options(&bars, zoom, current_page, now, marks.as_ref());
         paint_print_layout(buf, intern, &self.result, &options);
     }
 
@@ -518,9 +554,10 @@ impl PrintSession {
         current_page: Option<usize>,
         now: PrintNow,
         paint: PagePaint,
-    ) -> (PageStack, Vec<PageSpan>) {
+    ) -> (PageStack, Vec<PaintedPage>) {
         let bars = self.change_bars();
-        let options = self.paint_options(&bars, zoom, current_page, now);
+        let marks = self.marks_paint();
+        let options = self.paint_options(&bars, zoom, current_page, now, marks.as_ref());
         paint_print_pages_spans(buf, intern, &self.result, &options, paint)
     }
 
@@ -535,19 +572,25 @@ impl PrintSession {
         now: PrintNow,
         stack: PageStack,
         edits: PageEdits<'_>,
-    ) -> (PageStack, Vec<PageSpan>) {
+    ) -> (PageStack, Vec<PaintedPage>) {
         let bars = self.change_bars();
-        let options = self.paint_options(&bars, zoom, current_page, now);
+        let marks = self.marks_paint();
+        let options = self.paint_options(&bars, zoom, current_page, now, marks.as_ref());
         paint_print_page_edits(buf, intern, &self.result, &options, stack, edits)
     }
 
-    /// True when a page painted once stays right as later pages arrive. Line numbers carry a counter
-    /// across pages and header/footer totals change with the page count, so those repaint whole.
+    /// True when a page painted once stays right as later pages arrive. Line numbers carry a counter across pages, so those
+    /// repaint whole. A total in a header or footer is painted again on its own ([`Self::totals_in_chrome`]), except as the
+    /// upstream reference paints it.
     pub fn pages_paint_independently(&self) -> bool {
-        if self.has_floats || self.line_numbers.iter().any(Option::is_some) {
-            return false;
-        }
-        !*self.totals_in_chrome.get_or_init(|| {
+        !self.has_floats
+            && !self.line_numbers.iter().any(Option::is_some)
+            && (self.own_chrome() || !self.totals_in_chrome())
+    }
+
+    /// Whether some header or footer shows the number of pages.
+    pub fn totals_in_chrome(&self) -> bool {
+        *self.totals_in_chrome.get_or_init(|| {
             // Infallible: `sections` is `Option<Vec<serde_json::Value>>`; a `Value` has string keys only and no
             // non-finite number can be built, which are the only ways `to_string` errors. An error here would have
             // read as "no totals" and painted stale NUMPAGES text, so it must never be silently defaulted.
@@ -570,12 +613,18 @@ impl PrintSession {
         }
     }
 
+    fn marks_paint(&self) -> Option<MarksPaint> {
+        self.marks
+            .then(|| MarksPaint::of(self.model.sections.as_deref()))
+    }
+
     fn paint_options<'a>(
         &'a self,
         bars: &'a HashMap<String, String>,
         zoom: f64,
         current_page: Option<usize>,
         now: PrintNow,
+        marks: Option<&'a MarksPaint>,
     ) -> PrintLayoutOptions<'a> {
         PrintLayoutOptions {
             change_bars: bars,
@@ -587,10 +636,12 @@ impl PrintSession {
             chart_color_palettes: &self.chart_color_palettes,
             model: Some(&self.model),
             review_mode: ReviewDisplayMode::All,
+            marks,
             now,
-            page_color: None,
+            page_color: self.model.page_background.as_deref(),
             zoom,
             current_page,
+            chrome: self.chrome_paint(),
             chart_svg_cache: &self.chart_svg_cache,
         }
     }
@@ -788,6 +839,9 @@ mod incremental_layout_tests {
             endnote_num_fmt: None,
             even_and_odd_headers: false,
             auto_hyphenation: false,
+            paragraph_spacing: Default::default(),
+            show_hidden: false,
+            page_background: None,
             comments: None,
             track_changes: None,
             track_formatting: None,
@@ -822,6 +876,7 @@ mod incremental_layout_tests {
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
             review_markup: false,
+            marks: false,
             review_comments: false,
             layout_session: None,
             layout_ready: false,
@@ -830,6 +885,8 @@ mod incremental_layout_tests {
             charts_measured: false,
             epoch: 0,
             totals_in_chrome: std::cell::OnceCell::new(),
+            chrome: chrome::ChromeState::default(),
+            now: PrintNow::default(),
             has_floats: false,
             incr: incremental::Incremental::default(),
         }
@@ -1047,6 +1104,24 @@ mod incremental_layout_tests {
         out
     }
 
+    #[test]
+    fn catches_the_visual_checks_comparing_words_spacing_with_a_reference_that_has_another() {
+        // Catches: the switch of the visual checks not laying the page out again, or lost when the rest of the body loads,
+        // so every document with a heading differed from the reference.
+        const NOTES: &[u8] = include_bytes!("../../../../../../demo/samples/notes.docx");
+        let heading = |s: &PrintSession| s.result.pages[0].columns[0].blocks[3]["yPx"].as_f64();
+        let mut session = PrintSession::open(NOTES).expect("open");
+        drive(&mut session, |s| s.layout_complete);
+        let word = heading(&session).expect("heading");
+        session.space_as_reference();
+        session.body_truncated = true;
+        session.ensure_body_complete(NOTES).expect("body");
+        drive(&mut session, |s| s.layout_complete);
+        let reference = heading(&session).expect("heading");
+        // 480 twips before it, 200 after the paragraph above: 32 px in Word, 13 px in the reference, which draws them under it.
+        assert_eq!((word - reference).round(), 19.0);
+    }
+
     fn docx_fixtures() -> Vec<std::path::PathBuf> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
         let mut out = Vec::new();
@@ -1098,13 +1173,14 @@ mod incremental_layout_tests {
                 run.counts
             );
 
-            let (input, _, _) = prepare_layout_document_input_with_context(
+            let (mut input, _, _) = prepare_layout_document_input_with_context(
                 &session.model,
                 LayoutReviewOptions {
                     review_display_mode: None,
                     ..Default::default()
                 },
             );
+            session.chrome.layouts.apply(&mut input);
             let measurer = CachedMeasurer::new(&session.measure_cache);
             let eager = crate::layout::layout_document(&input, &measurer);
             assert!(
@@ -1168,6 +1244,56 @@ mod incremental_layout_tests {
             "count must grow over several frames, not jump to the end: {:?}",
             run.counts
         );
+    }
+
+    struct Strings(Vec<String>);
+    impl StringIntern for Strings {
+        fn intern(&mut self, s: &str) -> u32 {
+            self.0.push(s.to_owned());
+            self.0.len() as u32 - 1
+        }
+    }
+
+    #[test]
+    fn formatting_marks_show_without_becoming_text() {
+        // Catches: marks that end up in a copy or under the cursor, a paragraph, line, page or section end without one,
+        // hidden text that stays hidden, or marks left behind when they are turned off.
+        let mut model = multi_page_model();
+        model.blocks = vec![
+            json!({ "type": "paragraph", "id": "p0", "runs": [
+                { "text": "one two\nthree" },
+                { "text": " secret", "vanish": true },
+            ] }),
+            json!({ "type": "paragraph", "id": "p1", "runs": [{ "text": "" }] }),
+            json!({ "type": "paragraph", "id": "p2", "runs": [
+                { "text": "last" }, { "text": "", "break": "page" }, { "text": "next" },
+            ] }),
+        ];
+        let mut session = test_session(model);
+        let painted = |session: &mut PrintSession| {
+            drive(session, |s| s.layout_complete);
+            let mut strings = Strings(Vec::new());
+            let mut buf = CommandBuffer::new();
+            session.paint(&mut buf, &mut strings, 1.0, None, PrintNow::default());
+            strings.0
+        };
+        let has = |all: &[String], what: &str| all.iter().any(|s| s == what);
+        let plain = painted(&mut session);
+        assert!(!has(&plain, "data-m") && !has(&plain, "secret"));
+        session.set_marks(true);
+        let marked = painted(&mut session);
+        for mark in ["\u{b6}", "\u{21b5}", "Page Break", "secret", "hidden", "sp"] {
+            assert!(has(&marked, mark), "{mark}: {marked:?}");
+        }
+        session.set_marks(false);
+        let after = painted(&mut session);
+        assert!(!has(&after, "data-m") && !has(&after, "secret"));
+        let marks = MarksPaint::of(Some(&[
+            json!({ "endsAtBlockId": "p1" }),
+            json!({ "endsAtBlockId": "p2", "type": "continuous" }),
+        ]));
+        assert_eq!(marks.sections["p1"], "Section Break (Continuous)");
+        assert_eq!(marks.sections.len(), 1);
     }
 
     fn prose_model(paragraphs: usize) -> DocumentModel {

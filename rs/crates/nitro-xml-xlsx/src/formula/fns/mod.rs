@@ -30,8 +30,9 @@ mod text_num;
 mod value;
 
 pub use criteria::{MatchKey, Matches};
-pub use eval::{call_function, dump_fn_cases, evaluate_formula, GridHost};
+pub use eval::{call_function, dump_fn_cases, evaluate_formula, evaluate_named, GridHost};
 pub use host::{CallCtx, EvalHost};
+use nitro_xml_opc::small_sort::SmallSort;
 pub use spec::{param_kind, FuncKind, FunctionSpec, ParamKind};
 pub use value::{Area, ErrorCode, LambdaValue, Matrix, RefValue, Scalar, Value};
 
@@ -79,6 +80,6 @@ pub fn registered_functions() -> Vec<(&'static str, &'static str)> {
         .values()
         .map(|spec| (spec.name, spec.category))
         .collect();
-    rows.sort_by_key(|row| row.0);
+    rows.small_sort_by_key(|row| row.0);
     rows
 }

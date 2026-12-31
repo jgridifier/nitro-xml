@@ -79,9 +79,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .cfd h2{margin:0;font-size:15px}
 .cfd label{display:grid;gap:4px}
 .cfd [hidden]{display:none}
-.cfd select,.cfd input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:6px 8px;font:inherit}
+.cfd select,.cfd textarea,.cfd input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:6px 8px;font:inherit}
 .cfd .cfd-chk{display:flex;align-items:center;gap:6px}
 .cfd-h{margin:0;color:var(--mut);font-size:var(--nx-text-xs,11px)}
+.cfd-t{display:flex;flex-wrap:wrap;gap:6px}
+.cfd-t button{padding:3px 8px;border:1px solid var(--bd);border-radius:var(--r);background:transparent;color:inherit;font-size:var(--t-sm);cursor:pointer}
 .cfd-a{display:flex;justify-content:flex-end;gap:8px}
 .cfd-a button{padding:6px 16px;border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));color:inherit;font:inherit;cursor:pointer}
 .cfd-a button:hover:not(:disabled){background:var(--hov)}
@@ -105,12 +107,25 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm button svg{width:16px;height:16px}
 .dm button:hover:not(:disabled){background:var(--hov)}
 .dm button .ssw{flex:none;width:34px;height:20px;border:1.5px solid;border-radius:var(--r);font:600 10px/17px sans-serif;text-align:center;font-style:normal}.dm button .wsw{flex:none;width:34px;height:24px;border:1px solid var(--bd);font:700 20px/22px Calibri,sans-serif;text-align:center;font-style:normal;paint-order:stroke fill}.dm button .csw{flex:none;display:flex;width:64px;height:14px;border:1px solid var(--bd)}.dm button .csw b{flex:1}.dm button .tsw{flex:none;width:30px;height:20px;border:1px solid var(--bd);background:linear-gradient(var(--h) 0 5px,var(--a) 5px 10px,var(--b) 10px 15px,var(--a) 15px)}
+/* Multilevel List: a tile for each list, its first three levels with a line of text each. */
+.dm.lvg:not([hidden]){display:grid;grid-template-columns:repeat(3,96px);gap:var(--sp);padding:var(--sp)}
+.dm.lvg button{flex-direction:column;align-items:stretch;gap:2px;padding:calc(var(--sp) * 0.75);border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));font-size:var(--t-xs);text-align:center}
+.dm.lvg button:hover:not(:disabled){background:var(--hov)}
+.dm.lvg button[aria-checked=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.dm.lvg button[aria-checked=true]::before{content:none}
+.lvs{display:flex;flex-direction:column;justify-content:space-evenly;height:54px;font:11px/16px Calibri,sans-serif}
+.lvs b{display:flex;align-items:center;gap:4px;font-weight:400;white-space:nowrap;overflow:hidden}
+.lvs b:nth-child(2){padding-left:8px}.lvs b:nth-child(3){padding-left:16px}
+.lvs b::after{content:"";flex:1;min-width:10px;border-top:1px solid var(--mut);opacity:.6}
+.lvs b:only-child{justify-content:center;font-size:13px}.lvs b:only-child::after{content:none}
 .dm button.sg{display:flex;align-items:center;gap:var(--sp)}
 .dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .dm button.sg svg .a{stroke:var(--acc)}
 .dm button:disabled{opacity:.42;cursor:default}
 .dm button.hasm::after{content:"\\25B8" / "";margin-left:auto;padding-left:calc(var(--sp) * 2)}
-.dm button[aria-checked=true]::before{content:"\\2713";content:"\\2713" / "";display:inline-block;width:1.2em;margin-left:-1.2em}
+/* The tick stands in the row's own margin, so a ticked entry stays in line with the others. */
+.dm button[aria-checked=true]{position:relative}
+.dm button[aria-checked=true]::before{content:"\\2713";content:"\\2713" / "";position:absolute;left:calc(var(--sp) * 0.4)}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
 .fm button{all:unset;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:2px calc(var(--sp) * 1.5);width:100%;padding:calc(var(--sp) * 1.125) calc(var(--sp) * 2);font-size:var(--t-md);cursor:pointer}
@@ -136,6 +151,12 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.lbl{justify-content:flex-start;width:100%;padding:0 6px;gap:5px}
 .rb.sm.gal{min-width:64px;padding:0 var(--sp);border-color:var(--bd);background:var(--bg);justify-content:flex-start}
 .rb.gal span{overflow:hidden;text-overflow:ellipsis}
+/* Word's Styles gallery: two rows show, the rest scrolls (the caret's style is kept in view), and the arrow lists them all. */
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2{display:block;height:56px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;scroll-snap-type:y mandatory}
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1{height:28px;scroll-snap-align:start}
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{height:26px;padding:0 calc(var(--sp) * 0.625);line-height:1.2}
+.rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .r1>.rb{flex:1 0 76px;max-width:104px}
+.rb.lg[data-testid="ribbon-command-styles-more"]{order:1;min-width:16px;width:16px;height:56px;padding:0;justify-content:center;border-color:var(--bd)}
 .rb.g-title span{font-size:15px;font-weight:300}
 .rb.g-h1 span{font-size:14px;font-weight:700}
 .rb.g-h2 span{font-size:var(--t-md);font-weight:700}
@@ -146,13 +167,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.dd>span{font-size:var(--t-xs)}
 .rb.sm.dd.arr{min-width:14px;width:14px;padding:0;justify-content:center;gap:0}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
-/* PowerPoint's and Excel's three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds and the group's name shows. */
-.ox:is([data-app=pptx],[data-app=xlsx]) .rb.sm.lbl{height:22px}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .r1:has(>.rb.lbl){min-height:22px}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
-.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
+/* Three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds and the group's name shows. */
+.ox .rb.sm.lbl{height:22px}
+.ox .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
+.ox .rg .r1:has(>.rb.lbl){min-height:22px}
+.ox .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
+.ox .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
+.ox .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
 .spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
 .spl>.rb.lg{height:auto;min-width:0;width:100%}
 .spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}
@@ -582,8 +603,9 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 [data-sel-stats],[data-calc]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
 @media(max-width:820px){.tb .srch,.tb .doc i{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
-/* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */
-@container ox (max-width:900px){
+/* Narrow frames, where not even every group's chip fits on one row: all groups are chips and the chips wrap. Anything wider
+   folds one group at a time (fit.js), as Office does. */
+@container ox (max-width:720px){
 .rbn{min-height:0;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75);gap:calc(var(--sp) * 0.5);align-items:center;flex-wrap:wrap;overflow:visible}
 .rbn[hidden]{display:none}
 .rg{position:relative;padding:0;border:0}

@@ -483,7 +483,13 @@ export function mergeXlsx(
 ): Promise<{ bytes: Uint8Array; report: NitroMergeReport }>;
 /** One entry in {@link NitroDocxMergeReport.conflicts}: a paragraph or table both sides touched. */
 export interface NitroDocxMergeConflict {
-  kind: "changedBothSides" | "deletedThereChangedHere" | "deletedHereChangedThere";
+  kind:
+    | "changedBothSides"
+    | "deletedThereChangedHere"
+    | "deletedHereChangedThere"
+    | "movedBothSides"
+    | "deletedThereMovedHere"
+    | "deletedHereMovedThere";
   /** Element name of the block: `p`, `tbl`, `sdt`, ... */
   block: string;
   /** Word paragraph id (`w14:paraId`) of the block's first paragraph, when it has one. */
@@ -529,6 +535,28 @@ export interface NitroDocxPartConflict {
   theirs: string | null;
   kept: "mine" | "theirs";
 }
+/** A list, style, document setting or theme setting both sides changed. */
+export interface NitroDocxSettingConflict {
+  kind:
+    | "listChangedBothSides"
+    | "styleChangedBothSides"
+    | "settingsChangedBothSides"
+    | "themeChangedBothSides";
+  /** For a list: its number (`w:numId`) in the stored copy, when a paragraph can use it. */
+  numId?: string | null;
+  /** For a style: its id and the name Word shows. */
+  style?: string;
+  name?: string | null;
+  /** What clashed, for example `lvl:0/number` for the first level's numbering. */
+  settings?: string[];
+  /** Not set: a setting belongs to no paragraph. */
+  paraId?: undefined;
+  /** For the page background: the color on each side. */
+  base?: string | null;
+  mine?: string | null;
+  theirs?: string | null;
+  kept: "mine" | "theirs";
+}
 /** Report of {@link mergeDocx}, and of `mergeRemote` on a Word document. */
 export interface NitroDocxMergeReport {
   /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
@@ -539,6 +567,8 @@ export interface NitroDocxMergeReport {
     blocksChanged: number;
     blocksInserted: number;
     blocksDeleted: number;
+    /** Paragraphs and tables moved on this side. */
+    blocksMoved: number;
     /** Tables both sides changed, merged cell by cell. */
     tablesMergedByCell: number;
     /** Links and pictures added on this side, with their relationships. */
@@ -546,16 +576,22 @@ export interface NitroDocxMergeReport {
     media: number;
     /** Paragraph and character styles added on this side. */
     styles: number;
+    /** Existing styles changed on this side. */
+    stylesChanged: number;
     /** Comments (and replies) added here, and existing ones edited, resolved or deleted here. */
     comments: number;
     commentsChanged: number;
     commentsDeleted: number;
     /** Numbered and bulleted list definitions added here, with fresh ids where taken. */
     lists: number;
+    /** Existing lists changed on this side. */
+    listsChanged: number;
     /** Footnotes and endnotes added or edited here. */
     notes: number;
     /** Header and footer parts edited or added here. */
     headers: number;
+    /** Document settings, theme and font table changed here. */
+    parts: number;
   };
   conflictCount: number;
   /** Capped at 500; `conflictCount` is the full count. */
@@ -564,13 +600,15 @@ export interface NitroDocxMergeReport {
     | NitroDocxCommentConflict
     | NitroDocxNoteConflict
     | NitroDocxPartConflict
+    | NitroDocxSettingConflict
   )[];
   /**
    * Changes made on this side that the merge does not carry over yet, so the host can tell the
    * person: a block whose `footnote`, `endnote` or `comment` could not be carried, a note or
    * comment (by `id` or `comment`, with `change`) or list (`numbering`, by `numId`) that could not
-   * be placed, a `move`, a changed `style`, or another part (`header`, `footer`, `settings`, ...)
-   * named by `part`, with a `reason` where there is one.
+   * be placed, a `style` or list deleted here, a list, style or setting (by `settings`) that
+   * depends on something the stored copy lacks, or another part (`header`, `footer`, ...) named by
+   * `part`, with a `reason` where there is one.
    */
   unmerged: {
     what: string;
@@ -581,7 +619,9 @@ export interface NitroDocxMergeReport {
     style?: string;
     comment?: string;
     change?: "added" | "edited" | "deleted";
-    numId?: string;
+    numId?: string | null;
+    name?: string | null;
+    settings?: string[];
     id?: string;
     reason?: string;
   }[];
@@ -591,7 +631,8 @@ export interface NitroDocxMergeReport {
  * Three-way merge of two edited copies of one .docx. Paragraphs are matched by their Word
  * paragraph id (`w14:paraId`), so edits to different paragraphs both survive; a paragraph both
  * sides changed is a conflict that the `prefer` side wins (default `"theirs"`), and tables both
- * sides changed merge cell by cell. Returns `theirs` with this side's changes applied, plus a
+ * sides changed merge cell by cell. Moved paragraphs keep what the other side typed in them, and
+ * lists, styles and settings merge setting by setting. Returns `theirs` with this side's changes applied, plus a
  * report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
  */
 export function mergeDocx(
@@ -600,7 +641,7 @@ export function mergeDocx(
   theirs: ArrayBuffer | Uint8Array,
   opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
 ): Promise<{ bytes: Uint8Array; report: NitroDocxMergeReport }>;
-/** One entry in {@link NitroPptxMergeReport.conflicts}: a slide, a shape or the slide order both sides touched. */
+/** One entry in {@link NitroPptxMergeReport.conflicts}: something in the deck both sides touched. */
 export interface NitroPptxMergeConflict {
   kind:
     | "shapeChangedBothSides"
@@ -608,9 +649,30 @@ export interface NitroPptxMergeConflict {
     | "shapeDeletedThereChangedHere"
     | "slideDeletedHereChangedThere"
     | "slideDeletedThereChangedHere"
-    | "slideOrderChangedBothSides";
-  /** Slide id (`p:sldId/@id`) in the stored copy; absent for `slideOrderChangedBothSides`. */
+    | "slideOrderChangedBothSides"
+    | "slideChangedBothSides"
+    | "slideLayoutChangedBothSides"
+    | "layoutChangedBothSides"
+    | "layoutDeletedThereChangedHere"
+    | "masterChangedBothSides"
+    | "notesChangedBothSides"
+    | "shapeOrderChangedBothSides"
+    | "commentsChangedBothSides"
+    | "themeChangedBothSides"
+    | "presentationChangedBothSides"
+    | "authorsChangedBothSides"
+    | "tableStylesChangedBothSides";
+  /** Slide id (`p:sldId/@id`) in the stored copy, for a conflict on a slide or its notes. */
   slide?: string;
+  /** Name of the layout or master, for a conflict there. */
+  layout?: string;
+  master?: string;
+  /** The conflict is in the slide's speaker notes. */
+  notes?: true;
+  /** Part name, for a conflict in the theme or the presentation's own settings. */
+  part?: string;
+  /** What clashed, for example `cSld/bg` for the background. */
+  settings?: string[];
   /** Shape id (`p:cNvPr/@id`) for shape conflicts, when the shape has one. */
   shapeId?: number | null;
   /** Short text of the shape (or the slide's first text) on each side, `null` where deleted. */
@@ -636,10 +698,24 @@ export interface NitroPptxMergeReport {
     shapesChanged: number;
     shapesInserted: number;
     shapesDeleted: number;
+    /** Shapes brought forward or sent back on this side. */
+    shapesMoved: number;
+    /** Layouts and masters changed, added or deleted on this side. */
+    layoutsChanged: number;
+    layoutsInserted: number;
+    layoutsDeleted: number;
+    mastersChanged: number;
+    mastersInserted: number;
+    /** Backgrounds, transitions, animations, slide size, sections and the like changed here. */
+    settings: number;
+    /** Speaker notes added or changed here. */
+    notes: number;
+    /** Slides whose comments changed here. */
+    comments: number;
     /** Links and pictures added on this side, with their relationships. */
     relationships: number;
     media: number;
-    /** Other parts (notes, charts, ...) changed only on this side and taken whole. */
+    /** Other parts (charts, ...) changed only on this side and taken whole. */
     parts: number;
   };
   conflictCount: number;
@@ -647,13 +723,17 @@ export interface NitroPptxMergeReport {
   conflicts: NitroPptxMergeConflict[];
   /**
    * Changes made on this side that the merge does not carry over yet, so the host can tell the
-   * person: a `slide` (added with a `reason`, or its `settings` changed), a `shape` (with
-   * `shapeId`, `change`, `text` and `reason`), a `shapeOrder` change, new `notes`, or another
-   * part (`layout`, `master`, `theme`, `chart`, ...) named by `part`.
+   * person: a `slide`, `layout`, `master` or `notes` (with `change`, `settings` and `reason`), a
+   * `shape` (with `shapeId`, `change`, `text` and `reason`), `comments`, or another part
+   * (`chart`, ...) named by `part`.
    */
   unmerged: {
     what: string;
     slide?: string;
+    layout?: string;
+    master?: string;
+    notes?: true;
+    settings?: string[];
     shapeId?: number | null;
     change?: string;
     text?: string;
@@ -664,9 +744,10 @@ export interface NitroPptxMergeReport {
 }
 /**
  * Three-way merge of two edited copies of one .pptx. Slides are matched by slide id and shapes by
- * shape id, so edits to different shapes both survive; a shape both sides changed is a conflict
- * that the `prefer` side wins (default `"theirs"`). Slides and shapes added, deleted or moved on
- * either side are carried, with their pictures. Returns `theirs` with this side's changes
+ * shape id, so edits to different shapes, or a move here and new text there, both survive; the
+ * same setting changed on both sides is a conflict that the `prefer` side wins (default
+ * `"theirs"`). Slides, shapes, layouts, masters, notes and comments added, changed, deleted or
+ * moved on either side are carried, with their pictures and charts. Returns `theirs` with this side's changes
  * applied, plus a report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
  */
 export function mergePptx(

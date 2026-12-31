@@ -43,6 +43,7 @@ mod ligatures;
 pub mod merge3;
 mod merge3_fnotes;
 mod merge3_notes;
+mod merge3_parts;
 mod model_dump;
 mod note_format;
 mod notes;

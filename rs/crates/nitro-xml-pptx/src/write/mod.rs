@@ -20,6 +20,7 @@ use nitro_xml_opc::small_sort::SmallSort;
 pub use prepass::prepared_package;
 pub use slide_xml::link_rel_id;
 mod structure;
+pub(crate) use structure::sync_sections;
 mod table_cells;
 mod theme_scheme;
 

@@ -960,6 +960,80 @@ mod tests {
     }
 
     #[test]
+    fn catches_the_format_shape_pane_showing_other_numbers_than_the_shape_has() {
+        // Catches: the pane's state read from the wrong place, so a typed position, shadow or line transparency shows as
+        // something else (or as nothing) after it was applied, an undo leaves the pane on the undone numbers, or a value
+        // two shapes do not share shows as the first one's.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let read = |h: &mut Handle| -> serde_json::Value {
+            serde_json::from_str(&h.shell_action("pptx-format", "").expect("format")).expect("json")
+        };
+        assert_eq!(read(&mut h)["count"], 0);
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        for cmd in [
+            r#"format.position={"x":"1.5 in","y":"-0.25"}"#,
+            "format.height=2",
+            "format.rotation=30",
+            r#"format.shadow={"blur":6,"distance":4,"angle":225,"transparency":35,"color":"C00000"}"#,
+            "home.shape-outline=00B050",
+            "home.shape-outline=weight:3",
+            "format.line-transparency=40",
+            "home.shape-fill=FFC000",
+            "format.transparency=25",
+            r#"format.text-margins={"left":7.2}"#,
+        ] {
+            h.shell_action("cmd", cmd)
+                .unwrap_or_else(|e| panic!("{cmd}: {e:?}"));
+        }
+        let f = read(&mut h);
+        assert_eq!((&f["count"], &f["kind"]), (&1.into(), &"shape".into()));
+        assert_eq!((f["x"].as_f64(), f["y"].as_f64()), (Some(1.5), Some(-0.25)));
+        assert_eq!(
+            (f["height"].as_f64(), f["rotation"].as_f64()),
+            (Some(2.0), Some(30.0))
+        );
+        assert_eq!(
+            f["shadow"],
+            serde_json::json!({ "type": "outer", "blur": 6.0, "distance": 4.0, "angle": 225.0, "size": 100.0,
+                "transparency": 35.0, "color": "C00000", "preset": null, "scheme": null })
+        );
+        assert_eq!(
+            f["line"],
+            serde_json::json!({ "mode": "solid", "color": "00B050", "transparency": 40.0, "width": 3.0,
+                "dash": "solid", "head": "none", "tail": "none" })
+        );
+        assert_eq!(
+            f["fill"],
+            serde_json::json!({ "mode": "solid", "color": "FFC000", "transparency": 25.0 })
+        );
+        assert_eq!(
+            (f["text"]["left"].as_f64(), f["text"]["top"].as_f64()),
+            (Some(0.1), Some(0.05))
+        );
+        assert!(f["picture"].is_null());
+
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(read(&mut h)["fill"]["transparency"], 0.0);
+        // A second shape somewhere else, both selected: the position they do not share is blank, the fill too.
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        h.shell_action("cmd", "home.select-all")
+            .expect("select all");
+        let f = read(&mut h);
+        assert!(f["count"].as_u64() > Some(1) && f["x"].is_null(), "{f}");
+        // From the slide's centre, every shape goes to the same place.
+        h.shell_action("cmd", r#"format.position={"x":"-1","from":"center"}"#)
+            .expect("position");
+        let f = read(&mut h);
+        let (x, w) = (f["x"].as_f64(), f["slideWidth"].as_f64());
+        assert!(
+            x.zip(w)
+                .is_some_and(|(x, w)| (x - (w / 2.0 - 1.0)).abs() < 1e-3),
+            "{f}"
+        );
+    }
+
+    #[test]
     fn catches_shape_effects_from_the_ribbon_not_painted_on_the_live_slide() {
         // Catches: Shape Styles, Shadow, Transparency or Gradient from the ribbon (`format.shape-style=<row>:<colour>`
         // and the rest) not reaching the engine, or the live slide not showing the shadow, the see-through fill or the

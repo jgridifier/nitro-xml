@@ -202,7 +202,7 @@ ${
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? `<div class="cm-marks"></div>` : ""}</div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
-  ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="sel-pane anim-pane" aria-label="Animation Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="sel-pane anim-pane" aria-label="Animation Pane" hidden></aside>${edit ? `<aside class="sel-pane fmt-pane" aria-label="Format Shape" data-testid="format-pane" hidden></aside>` : ""}<aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
   ${o.format === "xlsx" && full && edit ? `<aside class="sel-pane pv-pane" aria-label="PivotTable Fields" data-testid="pivot-pane" hidden></aside>` : ""}
   ${o.format === "xlsx" && full ? `<aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
 </div>
@@ -554,10 +554,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   let pcmSync = null;
   // Excel's comments pane, told of every sync the same way.
   let xcmSync = null;
+  /** The Selection Pane; the panes beside it share its look. */
+  const SEL_PANE = ".sel-pane:not(.anim-pane,.fmt-pane)";
   // PowerPoint's Selection Pane (lazy/pptx-selection-pane.js), once opened.
   let selPane = null;
   // PowerPoint's Animation Pane (lazy/pptx-animation-pane.js), once opened.
   let animPane = null;
+  // PowerPoint's Format Shape pane (lazy/pptx-format-pane.js), once opened.
+  let formatPane = null;
   // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
   const showRedlines = () =>
     Promise.resolve(act("cmd", "review.view-" + reviewView)).catch((e) => {
@@ -649,6 +653,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (xcmSync) xcmSync();
     if (selPane) selPane.sync();
     if (animPane) animPane.sync();
+    if (formatPane) formatPane.sync();
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     pzTry();
@@ -731,7 +736,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         dis = false;
       } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
       else if (it.cp) on = !($(".cm-pane")?.hidden ?? true);
-      else if (it.sel) on = !($(".sel-pane:not(.anim-pane)")?.hidden ?? true);
+      else if (it.sel) on = !($(SEL_PANE)?.hidden ?? true);
+      else if (it.fp) on = !($(".fmt-pane")?.hidden ?? true);
       else if (it.ap) on = !($(".anim-pane")?.hidden ?? true);
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
@@ -1037,6 +1043,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.dlg?.startsWith("word:")) return void (group(null), wordDialog(it.dlg));
+      if (it.dlg === "autocorrect") return void (group(null), import("../pptx-autocorrect.js").then((d) => d.openAutocorrectDialog(root, o.el, docFocus), fail));
       if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
       if (it.dlg === "smartart") return void (group(null), import("./smartart-dialog.js").then((d) => d.openSmartArtDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
       if (it.dlg === "equation") return void (group(null), import("./equation-dialog.js").then((d) => d.openEquationDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
@@ -1064,6 +1071,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.cp) return void toggleCommentsPane();
       if (it.sel) return void (group(null), toggleSelectionPane());
       if (it.ap) return void (group(null), toggleAnimationPane());
+      if (it.fp) return void (group(null), toggleFormatPane());
       if (it.cs) return void stepComments(it.cs);
       if (it.cm) return void commentCommand(it.cm);
       if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
@@ -1358,7 +1366,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     sync();
   }
   async function toggleSelectionPane() {
-    const sp = $(".sel-pane:not(.anim-pane)");
+    const sp = $(SEL_PANE);
     if (!sp) return;
     try {
       if (!selPane) {
@@ -1389,6 +1397,27 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     sync();
   }
   root.addEventListener("nitro-animation-pane", () => sync());
+  /** `open` true only opens it (the right-click menu's Format Shape). */
+  async function toggleFormatPane(open) {
+    const fp = $(".fmt-pane");
+    if (!fp) return;
+    try {
+      if (!formatPane) {
+        const m = await import("../pptx-format-pane.js");
+        const pickColor = (b, pick, make) => pickers && pickers.press(b, { sp: "arrow", pick, make, back: b });
+        formatPane ||= m.mountFormatPane({ pane: fp, el: o.el, root, send: act, pickColor, leave: () => docFocus.focus(), signal });
+      }
+      const show = open === true || fp.hidden;
+      if (show) await formatPane.refresh(true);
+      formatPane.show(show);
+      if (show) fp.querySelector("input:not(:disabled)")?.focus({ preventScroll: true });
+    } catch (e) {
+      fail(e);
+    }
+    sync();
+  }
+  root.addEventListener("nitro-format-pane", () => sync());
+  if (o.format === "pptx" && edit && full) o.el._nxFormatPane = () => toggleFormatPane(true);
   async function stepComments(delta) {
     try {
       const m = await commentsModule();

@@ -117,7 +117,7 @@ export async function runPptxContextMenuChecks() {
 		m = await rightClick(title);
 		check(!!m && m.label === 'Shape', `right-click on a shape: menu ${JSON.stringify(m)}`);
 		check((await selCount(page)) === 1, `right-click on an unselected shape left ${await selCount(page)} selected`);
-		const want = ['Cut', 'Copy', 'Paste', 'Edit Text', 'Bring to Front', 'Send to Back', 'Duplicate', 'Delete'];
+		const want = ['Cut', 'Copy', 'Paste', 'Edit Text', 'Bring to Front', 'Send to Back', 'Duplicate', 'Delete', 'Format Shape'];
 		check(m && JSON.stringify(m.rows.map((x) => x.label)) === JSON.stringify(want), `shape menu rows: ${m && m.rows.map((x) => x.label)}`);
 		check(m && m.rows.every((x) => !x.disabled), `shape menu has a disabled row: ${m && JSON.stringify(m.rows.filter((x) => x.disabled))}`);
 		check(m && m.focusRow === 'Cut', `focus is not on the first row: ${m && m.focusRow}`);

@@ -147,6 +147,8 @@ try {
 		return !!veil && veil.hidden && [...document.querySelectorAll('div.drop')].every((d) => d.getClientRects().length === 0) && !!name && name.textContent === 'deck.pptx';
 	};
 	await page.waitForFunction(veilGone, null, { timeout: 60_000 });
+	// This test is about where typed characters land: AutoCorrect (pptx-autocorrect.mjs) would capitalize them.
+	await page.evaluate(() => document.querySelector('nitro-pptx').setAttribute('autocorrect', 'off'));
 	const errors = [];
 	await page.exposeFunction('__nxErr', (m) => errors.push(m));
 	await page.evaluate(() => document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__nxErr(String((e.detail && e.detail.code) || (e.detail && e.detail.message) || e.detail))));

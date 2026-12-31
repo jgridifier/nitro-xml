@@ -98,6 +98,8 @@ try {
 		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.pptxv-para span');
 	}, null, { timeout: 60_000 });
 	await page.waitForFunction(titleReady, null, { timeout: 60_000 });
+	// This test is about where typed characters land: AutoCorrect (pptx-autocorrect.mjs) would capitalize them.
+	await page.evaluate(() => document.querySelector('nitro-pptx').setAttribute('autocorrect', 'off'));
 
 	/** The caret offset in the engine, or -1. */
 	const caret = () => page.evaluate(async () => {

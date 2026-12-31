@@ -631,6 +631,7 @@ const EFFECT_COMMANDS: &[&str] = &[
     "format.wordart-style",
     "format.shadow",
     "format.transparency",
+    "format.line-transparency",
     "format.shape-style",
     "format.gradient",
 ];
@@ -726,6 +727,92 @@ fn effect_value(id: &str, args: &Value, key: &str) -> Result<String, EditError> 
                 format!("{id} needs a {key} (or value)"),
             )
         })
+}
+
+/// Shape Effects > Shadow: a preset's name (`preset` or `value`), or the numbers of the Format Shape pane, any of
+/// `blur` and `distance` (points), `angle` (degrees), `size` and `transparency` (percent), `type` (`outer` / `inner`) and
+/// a colour (`color`, or `scheme` with `lumMod` / `lumOff`). A number that is not given is the preset's, or that of
+/// Offset: Bottom Right.
+fn shadow_arg(id: &str, args: &Value) -> Result<String, EditError> {
+    use crate::edit::effects::{shadow_preset, shadow_spec, ShadowSpec};
+    let bad = |m: String| EditError::refused("shadow_invalid", format!("{id}: {m}"));
+    const NUMBERS: [&str; 6] = ["blur", "distance", "angle", "size", "transparency", "type"];
+    const COLOUR: [&str; 4] = ["color", "scheme", "lumMod", "lumOff"];
+    let custom = NUMBERS
+        .iter()
+        .chain(&COLOUR)
+        .any(|k| args.get(k).is_some_and(|v| !v.is_null()));
+    let named = args
+        .get("preset")
+        .or_else(|| args.get("value"))
+        .is_some_and(|v| !v.is_null());
+    let name = if named || !custom {
+        let name = effect_value(id, args, "preset")?;
+        if name != "none" && shadow_spec(&name).is_none() {
+            return Err(EditError::refused(
+                "shadow_unknown",
+                format!("{id}: no shadow called {name}"),
+            ));
+        }
+        name
+    } else {
+        "outer-bottom-right".to_owned()
+    };
+    if !custom || name == "none" {
+        return Ok(name);
+    }
+    let mut spec = shadow_spec(&name)
+        .or_else(|| shadow_preset("outer-bottom-right").map(ShadowSpec::from))
+        .ok_or_else(|| bad("no shadow to start from".to_owned()))?;
+    let number = |key: &str, from: f64, to: f64| -> Result<Option<f64>, EditError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                .filter(|n| (from..=to).contains(n))
+                .map(Some)
+                .ok_or_else(|| bad(format!("{key} is a number from {from} to {to}, not {v}"))),
+        }
+    };
+    if let Some(kind) = args.get("type").and_then(Value::as_str) {
+        spec.outer = match kind {
+            "outer" => true,
+            "inner" => false,
+            other => return Err(bad(format!("type is outer or inner, not {other}"))),
+        };
+    }
+    if let Some(pt) = number("blur", 0.0, 100.0)? {
+        spec.blur = (pt * EMU_PER_POINT).round() as i64;
+    }
+    if let Some(pt) = number("distance", 0.0, 200.0)? {
+        spec.dist = (pt * EMU_PER_POINT).round() as i64;
+    }
+    if let Some(deg) = number("angle", 0.0, 360.0)? {
+        spec.dir = (deg.rem_euclid(360.0) * 60_000.0).round() as i64 % 21_600_000;
+    }
+    if let Some(pct) = number("size", 1.0, 200.0)? {
+        spec.size = (pct * 1000.0).round() as i64;
+    }
+    if let Some(pct) = number("transparency", 0.0, 100.0)? {
+        spec.alpha = 100_000 - (pct * 1000.0).round() as i64;
+    }
+    let picked: serde_json::Map<String, Value> = COLOUR
+        .iter()
+        .filter_map(|k| {
+            args.get(k)
+                .filter(|v| !v.is_null())
+                .map(|v| ((*k).to_owned(), v.clone()))
+        })
+        .collect();
+    if let Some(color::ColorArgs {
+        paint: Some(color::Paint::Color(c)),
+        ..
+    }) = color::parse(id, &Value::Object(picked), color::FONT_COLOR)?
+    {
+        spec.color = Some(c);
+    }
+    Ok(spec.encode())
 }
 
 /// The address Insert > Link (#558) writes: `url` (or `address` / `value`), or `""` for `remove`. Web and mail addresses
@@ -893,6 +980,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.wordart-style",
     "format.shadow",
     "format.transparency",
+    "format.line-transparency",
     "format.shape-style",
     "format.gradient",
     "format.picture-fill",
@@ -922,6 +1010,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.width-step",
     "format.rotation",
     "format.lock-aspect",
+    "format.position",
     "home.align-text",
     "home.text-direction",
     "format.autofit",
@@ -1354,6 +1443,7 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "format.gradient"
         | "format.picture-fill" => Needs::Fill,
         "format.shadow" => Needs::Shadow,
+        "format.line-transparency" => Needs::Outline,
         "format.text-outline" | "format.text-shadow" | "format.wordart-style" => Needs::Text,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
@@ -1564,6 +1654,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     // SmartArt Design > Layouts: the selected diagram takes `value`'s layout, keeping its text.
     pptx_cmd!("smartart.layout", "Change Layout", None, true),
     pptx_cmd!("format.transparency", "Fill Transparency", None, true),
+    pptx_cmd!("format.line-transparency", "Line Transparency", None, true),
     pptx_cmd!("format.shape-style", "Shape Styles", None, true),
     pptx_cmd!("format.gradient", "Gradient Fill", None, true),
     // Shape Fill > Picture: `data` is the image file as base64; every selected shape takes it, one undo step.
@@ -1609,6 +1700,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.width-step", "Step Shape Width", None, true),
     pptx_cmd!("format.rotation", "Shape Rotation", None, true),
     pptx_cmd!("format.lock-aspect", "Lock Aspect Ratio", None, true),
+    pptx_cmd!("format.position", "Move Object", None, true),
     pptx_cmd!("home.align-text", "Align Text", None, true),
     pptx_cmd!("home.text-direction", "Text Direction", None, true),
     pptx_cmd!("format.autofit", "AutoFit Text", None, true),
@@ -4115,13 +4207,7 @@ impl PptxCommandSurface {
                 }
             }
             "format.shadow" => {
-                let name = effect_value(id, args, "preset")?;
-                if name != "none" && crate::edit::effects::shadow_preset(&name).is_none() {
-                    return Err(EditError::refused(
-                        "shadow_unknown",
-                        format!("{id}: no shadow called {name}"),
-                    ));
-                }
+                let name = shadow_arg(id, args)?;
                 for el in &els {
                     let mut patch = at(el);
                     patch["shadow"] = json!(name);
@@ -4144,7 +4230,12 @@ impl PptxCommandSurface {
                     ops.push(("setShapeEffects", patch));
                 }
             }
-            "format.transparency" => {
+            "format.transparency" | "format.line-transparency" => {
+                let key = if id == "format.transparency" {
+                    "fillTransparency"
+                } else {
+                    "lineTransparency"
+                };
                 let raw = effect_value(id, args, "percent")?;
                 let pct = raw
                     .trim()
@@ -4160,7 +4251,7 @@ impl PptxCommandSurface {
                     })?;
                 for el in &els {
                     let mut patch = at(el);
-                    patch["fillTransparency"] = json!(pct.round() as u64);
+                    patch[key] = json!(pct.round() as u64);
                     ops.push(("setShapeEffects", patch));
                 }
             }

@@ -61,6 +61,8 @@ const APPS = {
 			const t = await rectOf(page, 'pptx', '.pptxv-text', 0);
 			await page.mouse.dblclick(t.x + t.w / 2, midY(t));
 			await waitProxy(page, 'pptx');
+			// The order of the keys, not what AutoCorrect (pptx-autocorrect.mjs) makes of the apostrophe.
+			await page.evaluate(() => document.querySelector('nitro-pptx').setAttribute('autocorrect', 'off'));
 		},
 		read: async (page) => runsOf((await savedZip(page, 'pptx'))['ppt/slides/slide1.xml']().toString('utf8'), 'a:t').join(''),
 	},

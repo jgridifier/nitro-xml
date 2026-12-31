@@ -4,6 +4,7 @@
 pub mod align;
 mod commands;
 pub mod format;
+pub mod format_view;
 pub mod guides;
 mod ribbon;
 mod selection;

@@ -201,6 +201,70 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.pivot-edit.calculated-field-running-total-number-groups',
+		// Catches: a Calculated Field dialog that inserts nothing, says nothing of a wrong formula or leaves the field out of Values; a
+		// share added up instead of worked out again on the total line; a running total that asks for no base field; numbers that
+		// can't be grouped, and any of it lost in the saved file.
+		fn: async (page) => {
+			const name = await insert(page);
+			await page.getByTestId('pivot-field-0').check();
+			await area(page, 'rows', 'Region');
+			await page.getByTestId('pivot-field-3').check();
+			await area(page, 'values', 'Sum of Sales');
+			const g = await geom(page);
+			await select(page, g, 'A4');
+			await tab(page, 'PivotTable Analyze').click();
+			await cmd(page, 'pivot.calculated-field').click();
+			await page.getByTestId('pivot-calc-name').fill('Tax');
+			await page.getByTestId('pivot-calc-formula').fill('=Salez/10');
+			await page.keyboard.press('Enter');
+			await step('a wrong name is said', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="pivot-calc-error"]')?.textContent, null, (t) => /no field called Salez/.test(t || ''), { timeout: TIMEOUT, label: 'the formula error' }));
+			await page.getByTestId('pivot-calc-formula').fill('=IF(');
+			await page.getByTestId('pivot-calc-fields').selectOption({ label: 'Sales' });
+			await page.getByTestId('pivot-calc-insert').click();
+			await page.keyboard.type('>100,0.5,0.1)');
+			await page.keyboard.press('Enter');
+			await area(page, 'values', 'Sum of Sales,Sum of Tax');
+			await cells(page, 'worked out on every line, the total too', { B4: '80', C4: '0.1', C5: '0.1', B6: '150', C6: '0.5' });
+
+			await page.getByTestId('pivot-chip-values-0').click();
+			await page.getByRole('menuitem', { name: 'Value Field Settings...' }).click();
+			await page.getByTestId('pivot-value-show-as').selectOption('runTotal');
+			await step('it asks for a base field', page.getByTestId('pivot-value-base').waitFor({ timeout: TIMEOUT }));
+			await page.getByTestId('pivot-value-ok').click();
+			await cells(page, 'a running total', { B4: '80', B5: '150', B6: '' });
+
+			// A cell that stays in the report when its rows go: the pane follows the active cell.
+			await select(page, g, 'A3');
+			await page.getByTestId('pivot-field-0').uncheck();
+			await area(page, 'rows', '');
+			await page.locator('.pv-f', { hasText: /^Sales/ }).click({ button: 'right' });
+			await page.getByRole('menuitem', { name: 'Add to Rows' }).click();
+			await area(page, 'rows', 'Sales');
+			await select(page, g, 'A4');
+			await tab(page, 'PivotTable Analyze').click();
+			await cmd(page, 'pivot.group').click();
+			await step('Grouping offers the ends of the data', page.getByTestId('pivot-group-by').waitFor({ timeout: TIMEOUT }));
+			const ends = [await page.getByTestId('pivot-group-start').inputValue(), await page.getByTestId('pivot-group-end').inputValue()].join();
+			if (ends !== '10,50') return `the ends are ${ends}`;
+			await page.getByTestId('pivot-group-by').fill('20');
+			await page.keyboard.press('Enter');
+			await cells(page, 'numbers in steps', { A4: '10-29', A5: '30-50', A6: 'Grand Total' });
+			await snap(page, 'pivot-numbers');
+
+			const saved = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
+			await inEl(page, 'xlsx', async (el, sr, a) => { await el.loadBuffer(new Uint8Array(a).buffer, 'pivot-saved.xlsx'); }, saved);
+			await step('the saved report opens', sheetTab(page, name).waitFor({ timeout: TIMEOUT }));
+			await sheetTab(page, name).click();
+			await cells(page, 'as it was', { A4: '10-29', A5: '30-50' });
+			await select(page, await geom(page), 'A4');
+			await page.locator('.pv-f', { hasText: /^Tax/ }).click({ button: 'right' });
+			await page.getByRole('menuitem', { name: 'Delete Field' }).click();
+			await area(page, 'values', 'Sum of Sales');
+			return null;
+		},
+	},
 ];
 
 export const runXlsxPivotEditChecks = (browserNames) => runChecks(browserNames, 'xlsx pivot editing', CHECKS, (page, base) => open(page, base, 'Sales', ROWS, 'Region'));

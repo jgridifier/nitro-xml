@@ -12,6 +12,7 @@ pub mod chart;
 pub mod drawingml;
 pub mod edit;
 pub mod fonts;
+pub mod merge_xml;
 pub mod opc;
 pub mod small_sort;
 pub mod write;

@@ -1,14 +1,33 @@
 // SPDX-License-Identifier: MIT
-// Excel's Paste options that the editor can do, as the cells one Paste writes (`setCellBlock`: input texts only, so one
-// undo step). Paste writes the copied cells' formulas (references shift with the move) or, for text from outside, the
-// text. Values writes the text as displayed, never a formula. Formulas is the copied formulas without a cut's move.
-// Transpose swaps rows and columns of values; a block with formulas is refused (their references would have to be
-// rewritten) rather than pasted wrong. Formatting (formats, merges and conditional formats of cells copied in this
-// workbook, no values) and a plain Paste of cells copied here (formats, merges and validations along with the values) are
-// the engine's `pasteCells`, written by the input proxy, not blocks of text. Not done, because the model cannot: Paste
-// Special, Paste Link, Column Widths.
+// Excel's Paste options, by name. Cells copied in this workbook go to the engine's `pasteCells` as a spec (`specOf`): its mode,
+// Transpose, Keep Column Widths, and what the Paste Special dialog adds (Operation, Skip blanks). Text from outside, a cut
+// that has moved, and a copy too large for a snapshot are blocks of input texts (`setCellBlock`, `pasteBlock`), which can only do
+// Paste, Values, Formulas and Transpose of values.
 
-export const PASTE_MODES = Object.assign(Object.create(null), { "home.paste-values": "values", "home.paste-formulas": "formulas", "home.paste-transpose": "transpose", "home.paste-formatting": "formats" });
+/** The Paste commands of the ribbon and the menus, by the option each one is. */
+export const PASTE_MODES = Object.assign(Object.create(null), {
+  "home.paste-values": "values",
+  "home.paste-values-number": "valuesNumberFormats",
+  "home.paste-values-source": "valuesSourceFormats",
+  "home.paste-formulas": "formulas",
+  "home.paste-formulas-number": "formulasNumberFormats",
+  "home.paste-no-borders": "noBorders",
+  "home.paste-column-widths": "columnWidths",
+  "home.paste-transpose": "transpose",
+  "home.paste-formatting": "formats",
+  "home.paste-link": "link",
+});
+
+/** What the Paste Options button offers for cells copied here, in Excel's order. */
+export const CLIP_OPTIONS = ["all", "formulas", "formulasNumberFormats", "noBorders", "columnWidths", "transpose", "values", "valuesNumberFormats", "valuesSourceFormats", "formats", "link"];
+/** What a block of text can be pasted as. */
+export const TEXT_OPTIONS = ["all", "values", "formulas", "transpose"];
+
+/** The `pasteCells` arguments of an option; the dialog's own spec passes through. */
+export const specOf = (mode) => (typeof mode !== "string" ? mode : mode === "transpose" ? { mode: "all", transpose: true } : mode === "columnWidths" ? { mode: "all", keepColumnWidths: true } : { mode });
+
+/** Whether an engine mode writes the copied formulas. */
+export const needsFormulas = (mode) => mode === "all" || mode === "noBorders" || mode === "formulas" || mode === "formulasNumberFormats";
 
 /** @param {string} message @param {string} code */
 const refusal = (code, message) => Object.assign(new Error(message), { code });

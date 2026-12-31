@@ -280,7 +280,14 @@ const SHOW_AS = [
   ["percentOfTotal", "% of Grand Total"],
   ["percentOfCol", "% of Column Total"],
   ["percentOfRow", "% of Row Total"],
+  ["percent", "% Of", 2],
+  ["difference", "Difference From", 2],
+  ["percentDiff", "% Difference From", 2],
+  ["runTotal", "Running Total In", 1],
 ];
+/** How much of a base each way to show a value has: 1 a field, 2 a field and an item of it. */
+const baseOf = (show) => (SHOW_AS.find(([f]) => f === show) || [])[2] || 0;
+const isShare = (show) => /^percent/.test(show);
 const FORMATS = [
   ["General", "General"],
   ["#,##0", "1,234"],
@@ -294,15 +301,21 @@ const FORMATS = [
 /** Value Field Settings: the name, the function and the number format of one value. Resolves to the changed value, or null. */
 export async function valueSettings(el, info, index) {
   const v = info.values[index];
+  const calculated = info.fields[v.field].formula != null;
+  // The values are compared along a field of the report; the innermost row field first, as in Excel.
+  const bases = [...new Set([...(v.base == null ? [] : [v.base]), ...[...info.rows].reverse(), ...[...info.columns].reverse()])];
   const own = FORMATS.some(([f]) => f === v.numberFormat);
   const { dlg, done } = openDialog(el, {
     testid: "pivot-value-settings",
     title: "Value Field Settings",
     html: `<p style="margin:0 0 8px">Source name: ${esc(info.fields[v.field].name)}</p>
 <label style="margin-bottom:8px">Custom name<input type="text" autocomplete="off" data-testid="pivot-value-name"></label>
-<label style="margin-bottom:8px">Summarize values by<select data-testid="pivot-value-function">${FUNCTIONS.map(([f, l]) => `<option value="${f}"${f === v.function ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+<label style="margin-bottom:8px">Summarize values by<select data-testid="pivot-value-function"${calculated ? ' disabled title="A calculated field is always worked out from sums"' : ""}>${FUNCTIONS.map(([f, l]) => `<option value="${f}"${f === v.function ? " selected" : ""}>${l}</option>`).join("")}</select></label>
 <label style="margin-bottom:8px">Show values as<select data-testid="pivot-value-show-as">${SHOW_AS.map(([f, l]) => `<option value="${f}"${f === (v.showAs || "normal") ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+<div data-base hidden style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px"><label>Base field<select data-testid="pivot-value-base">${bases.map((f) => `<option value="${f}">${esc(info.fields[f].name)}</option>`).join("")}</select></label>
+<label data-base-item>Base item<select data-testid="pivot-value-base-item"></select></label></div>
 <label>Number format<select data-testid="pivot-value-format">${own ? "" : `<option value="${esc(v.numberFormat)}" selected>${esc(v.numberFormat)}</option>`}${FORMATS.map(([f, l]) => `<option value="${esc(f)}"${f === v.numberFormat ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+<p class="err" role="alert" data-testid="pivot-value-error"></p>
 <div class="foot"><button type="button" class="ok" data-testid="pivot-value-ok">OK</button><button type="button" data-testid="pivot-value-cancel">Cancel</button></div>`,
   });
   dlg.style.width = "min(340px,calc(100vw - 24px))";
@@ -311,15 +324,37 @@ export async function valueSettings(el, info, index) {
   let named = false;
   $("name").addEventListener("input", () => (named = true));
   let out = null;
+  /** The items the values can be compared with: the one before or after, or one by name. */
+  const fillItems = async () => {
+    const field = Number($("base").value);
+    const { items } = await query(el, { tool: "pivot-items", pivot: info.name, field });
+    const keep = field === v.base && v.baseItem ? v.baseItem : "previous";
+    if (Number($("base").value) !== field) return;
+    $("base-item").innerHTML = [["previous", "(previous)"], ["next", "(next)"], ...items.map((i) => [i.code, i.text])].map(([c, t]) => `<option value="${esc(c)}"${c === keep ? " selected" : ""}>${esc(t)}</option>`).join("");
+  };
+  const fail = (e) => ($("error").textContent = cleanMessage(e));
+  const showBase = () => {
+    const needs = baseOf($("show-as").value);
+    dlg.querySelector("[data-base]").hidden = !needs;
+    dlg.querySelector("[data-base-item]").hidden = needs < 2;
+    $("error").textContent = needs && !bases.length ? "Put a field in Rows or Columns first. The values are compared along it." : "";
+    $("ok").disabled = needs > 0 && !bases.length;
+  };
+  $("base").addEventListener("change", () => void fillItems().catch(fail));
+  showBase();
+  if (bases.length) void fillItems().catch(fail);
   // A share is a percentage; the box shows the format it will have.
   const percent = () => $("format").value.endsWith("%");
   $("show-as").addEventListener("change", () => {
-    const share = $("show-as").value !== "normal";
+    showBase();
+    const share = isShare($("show-as").value);
     if (share !== percent()) $("format").value = share ? "0.00%" : own ? v.numberFormat.endsWith("%") ? "General" : v.numberFormat : v.numberFormat;
   });
   const ok = () => {
     const fn = $("function").value;
     out = { field: v.field, function: fn, showAs: $("show-as").value, numberFormat: $("format").value };
+    if (baseOf(out.showAs)) out.base = Number($("base").value);
+    if (baseOf(out.showAs) > 1) out.baseItem = $("base-item").value || "previous";
     // Another function renames "Sum of Sales" by itself; a name of the person's own stays.
     const plain = new RegExp(`^(${FUNCTIONS.map(([, l]) => l).join("|")}) of `).test(v.name);
     if (named || (fn === v.function) || !plain) out.name = $("name").value.trim() || undefined;
@@ -330,7 +365,7 @@ export async function valueSettings(el, info, index) {
   dlg.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault();
-      ok();
+      if (!$("ok").disabled) ok();
     }
   });
   $("name").select();
@@ -338,14 +373,75 @@ export async function valueSettings(el, info, index) {
   return out;
 }
 
-// ---- dates in groups ----
+// ---- dates and numbers in groups ----
 
 const UNITS = [["days", "Days"], ["months", "Months"], ["quarters", "Quarters"], ["years", "Years"]];
 
-/** Grouping: which units the dates of the field `f` (or of the column it was made from) are shown by. */
-export async function groupDates(el, spec, info, f) {
+const isGrouped = (field) => field.group.length > 0 || !!field.steps;
+
+/** Grouping of a column of numbers: where the groups start and end, and how wide each one is. */
+async function groupNumbers(el, spec, field) {
+  const now = field.steps || field.numbers;
+  const box = (id, label, value, own) => `<label style="display:grid;grid-template-columns:auto 1fr 90px;align-items:center;gap:6px;margin-bottom:6px"><input type="checkbox" aria-label="${label}: from the data"${own ? "" : " checked"} data-testid="pivot-group-auto-${id}"><span>${label}</span><input type="text" inputmode="decimal" autocomplete="off" aria-label="${label}" value="${value}" data-testid="pivot-group-${id}"></label>`;
+  const { dlg, done } = openDialog(el, {
+    testid: "pivot-group",
+    title: "Grouping",
+    html: `<p style="margin:0 0 8px">Group ${esc(field.name)}. A tick keeps an end at the data's own.</p>
+${box("start", "Starting at", now.start, now.ownStart)}${box("end", "Ending at", now.end, now.ownEnd)}
+<label style="display:grid;grid-template-columns:1fr 90px;align-items:center;gap:6px">By<input type="text" inputmode="decimal" autocomplete="off" value="${now.by}" data-testid="pivot-group-by"></label>
+<p class="err" role="alert" data-testid="pivot-group-error"></p>
+<div class="foot"><button type="button" class="ok" data-testid="pivot-group-ok">OK</button><button type="button" data-testid="pivot-group-cancel">Cancel</button></div>`,
+  });
+  dlg.style.width = "min(300px,calc(100vw - 24px))";
+  const $ = (id) => dlg.querySelector(`[data-testid=pivot-group-${id}]`);
+  for (const id of ["start", "end"]) {
+    // Typing an end sets it; the tick gives it back to the data.
+    $(id).addEventListener("input", () => ($(`auto-${id}`).checked = false));
+    $(`auto-${id}`).addEventListener("change", (e) => {
+      if (e.target.checked) $(id).value = (field.numbers || now)[id];
+    });
+  }
+  const number = (id) => {
+    const text = $(id).value.trim();
+    const n = Number(text.replace(/,/g, ""));
+    if (!text || !Number.isFinite(n)) {
+      $(id).focus();
+      throw new Error("Type a number, for example 10.");
+    }
+    return n;
+  };
+  let busy = false;
+  const ok = async () => {
+    if (busy) return;
+    busy = true;
+    $("error").textContent = "";
+    try {
+      const steps = { by: number("by") };
+      for (const id of ["start", "end"]) if (!$(`auto-${id}`).checked) steps[id] = number(id);
+      if (await change(el, { ...spec, group: { [field.name]: steps } })) dlg.close();
+    } catch (e) {
+      $("error").textContent = cleanMessage(e);
+    } finally {
+      busy = false;
+    }
+  };
+  $("ok").addEventListener("click", ok);
+  $("cancel").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
+      e.preventDefault();
+      void ok();
+    }
+  });
+  $("by").select();
+  await done;
+}
+
+/** Grouping: which units the dates of the field `f` (or of the column it was made from) are shown by, or its numbers in steps. */
+export async function groupField(el, spec, info, f) {
   const field = info.fields[info.fields[f].groupOf ?? f];
-  if (!field.canGroup) return alertBox(el, TITLE, "Cannot group that selection. A column can be grouped when it holds only dates.");
+  if (!field.canGroup) return alertBox(el, TITLE, "Cannot group that selection. A column can be grouped when it holds only dates or only numbers.");
+  if (field.steps || field.numbers) return groupNumbers(el, spec, field);
   const on = field.group.length ? field.group : field.dates.length ? field.dates : ["months"];
   const { dlg, done } = openDialog(el, {
     testid: "pivot-group",
@@ -380,6 +476,93 @@ export async function groupDates(el, spec, info, f) {
     }
   });
   dlg.querySelector("input").focus();
+  await done;
+}
+
+// ---- calculated fields ----
+
+/** Calculated Field: a formula over the report's fields, made, changed or deleted. `field`: the one to show first. */
+export async function calculatedField(el, spec, info, field) {
+  const own = info.fields.filter((f) => f.formula != null);
+  const { dlg, done } = openDialog(el, {
+    testid: "pivot-calc",
+    title: "Calculated Field",
+    html: `<label style="margin-bottom:8px"${own.length ? "" : " hidden"}>Field to change<select data-testid="pivot-calc-pick"><option value="">New field</option>${own.map((f) => `<option>${esc(f.name)}</option>`).join("")}</select></label>
+<label style="margin-bottom:8px">Name<input type="text" autocomplete="off" maxlength="255" data-testid="pivot-calc-name"></label>
+<label style="margin-bottom:8px">Formula<input type="text" autocomplete="off" spellcheck="false" data-testid="pivot-calc-formula"></label>
+<label>Fields<select size="6" style="height:auto" data-testid="pivot-calc-fields"></select></label>
+<div class="bar" style="margin:6px 0 0"><button type="button" data-testid="pivot-calc-insert">Insert Field</button></div>
+<p class="err" role="alert" data-testid="pivot-calc-error"></p>
+<div class="foot"><button type="button" data-testid="pivot-calc-delete" style="margin-right:auto">Delete</button><button type="button" class="ok" data-testid="pivot-calc-ok">Add</button><button type="button" data-testid="pivot-calc-cancel">Cancel</button></div>`,
+  });
+  dlg.style.width = "min(380px,calc(100vw - 24px))";
+  const $ = (id) => dlg.querySelector(`[data-testid=pivot-calc-${id}]`);
+  const [pick, name, formula, list] = [$("pick"), $("name"), $("formula"), $("fields")];
+  const freeName = () => {
+    for (let n = 1; ; n++) if (!info.fields.some((f) => f.name.toLowerCase() === `field${n}`)) return `Field${n}`;
+  };
+  const load = () => {
+    const f = own.find((o) => o.name === pick.value);
+    name.value = f ? f.name : freeName();
+    formula.value = f ? `=${f.formula}` : "=";
+    // A field can't be part of its own formula, and a group of dates has no number to add up.
+    const usable = info.fields.filter((o) => o !== f && o.groupOf == null);
+    list.replaceChildren(...usable.map((o) => Object.assign(document.createElement("option"), { value: o.inFormula, textContent: o.name })));
+    list.selectedIndex = 0;
+    $("delete").hidden = !f;
+    $("ok").textContent = f ? "Change" : "Add";
+    $("error").textContent = "";
+  };
+  pick.value = own.some((f) => f.name === field) ? field : "";
+  load();
+  pick.addEventListener("change", load);
+  const insertField = () => {
+    if (!list.value) return;
+    const [a, b] = [formula.selectionStart, formula.selectionEnd];
+    formula.setRangeText(list.value, a, b, "end");
+    formula.focus();
+  };
+  $("insert").addEventListener("mousedown", (e) => e.preventDefault());
+  $("insert").addEventListener("click", insertField);
+  list.addEventListener("dblclick", insertField);
+  let busy = false;
+  const send = async (calculated) => {
+    if (busy) return;
+    busy = true;
+    $("error").textContent = "";
+    try {
+      if (await change(el, { ...spec, calculated })) dlg.close();
+    } catch (e) {
+      $("error").textContent = cleanMessage(e);
+      formula.focus();
+    } finally {
+      busy = false;
+    }
+  };
+  const ok = () => {
+    const was = pick.value;
+    const now = name.value.trim();
+    if (!now) {
+      $("error").textContent = "Type a name for the field.";
+      return name.focus();
+    }
+    // A new one never writes over one that is there: its name is taken.
+    if (!was && own.some((f) => f.name.toLowerCase() === now.toLowerCase())) {
+      $("error").textContent = "PivotTable field name already exists.";
+      return name.focus();
+    }
+    void send({ [was || now]: { name: now, formula: formula.value } });
+  };
+  $("ok").addEventListener("click", ok);
+  $("delete").addEventListener("click", () => void send({ [pick.value]: null }));
+  $("cancel").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.target instanceof HTMLButtonElement) return;
+    e.preventDefault();
+    e.target === list ? insertField() : ok();
+  });
+  if (pick.value) formula.focus();
+  else name.select();
   await done;
 }
 
@@ -455,15 +638,17 @@ export async function run(el, arg) {
       return fold(el, spec, true);
     case "pivot.group":
     case "pivot.ungroup": {
-      // The field under the active cell, else the first column of dates in the report.
+      // The field under the active cell, else the first column of dates or numbers in the report.
       const { cell } = await activeField(el);
       const base = (f) => state.fields[f]?.groupOf ?? f;
       const used = [cell.field, ...state.rows, ...state.columns, ...state.filters].filter((f) => f != null).map(base);
       const f = used.find((i) => state.fields[i].canGroup);
-      if (f === undefined) return alertBox(el, TITLE, "Cannot group that selection. Put a column of dates in the report first.");
-      if (id === "pivot.group") return groupDates(el, spec, state, f);
-      return state.fields[f].group.length ? tell(el, { ...spec, group: { [state.fields[f].name]: [] } }) : undefined;
+      if (f === undefined) return alertBox(el, TITLE, "Cannot group that selection. Put a column of dates or numbers in Rows or Columns first.");
+      if (id === "pivot.group") return groupField(el, spec, state, f);
+      return isGrouped(state.fields[f]) ? tell(el, { ...spec, group: { [state.fields[f].name]: [] } }) : undefined;
     }
+    case "pivot.calculated-field":
+      return calculatedField(el, spec, state);
     case "pivot.clear":
       return tell(el, { ...spec, rows: [], columns: [], filters: [], values: [] });
     case "pivot.remove":

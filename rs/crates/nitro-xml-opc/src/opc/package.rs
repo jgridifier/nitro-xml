@@ -143,6 +143,11 @@ impl<'a> Package<'a> {
         self.zip.actual(part_name)
     }
 
+    /// Size and CRC-32 of a part, to compare parts of two packages without inflating them.
+    pub fn fingerprint(&self, part_name: &str) -> Option<(u64, u32)> {
+        self.zip.fingerprint(part_name)
+    }
+
     /// Inflate a part's bytes. A full read is recorded on [`Self::parts_read`].
     pub fn read(&mut self, part_name: &str) -> Result<Option<Vec<u8>>, OpcError> {
         Ok(self.zip.read(part_name)?)

@@ -1370,11 +1370,14 @@ impl EditorSession {
     fn apply_op_wrapping(
         &mut self,
         id: &str,
-        args: Value,
+        mut args: Value,
         label: &str,
         structure: bool,
         wrap_newlines: bool,
     ) -> Result<(), EditError> {
+        if id == "pasteCells" {
+            crate::edit::paste_cells::resolve_source(&self.session.host, &mut args)?;
+        }
         if let Some(sheet) = args.get("sheet").and_then(Value::as_u64) {
             self.refuse_chart_sheet(sheet as u32)?;
         }
@@ -1676,7 +1679,8 @@ impl EditorSession {
         let typed = args.get("typed").and_then(Value::as_bool) == Some(true);
         let entered = match id {
             "setCellInput" => typed,
-            "setCellBlock" | "pasteCells" => true,
+            "setCellBlock" => true,
+            "pasteCells" => crate::edit::paste_special::enters(args),
             _ => false,
         };
         let [entry] = ranges.as_slice() else {
@@ -1858,6 +1862,7 @@ fn restored_scope_of(step: &nitro_xml_opc::edit::HistoryStep) -> Option<Restored
 fn changes_no_values(id: &str, args: &Value) -> bool {
     match id {
         "formatCells" => args.get("merge").is_none_or(Value::is_null),
+        "pasteCells" => crate::edit::paste_special::keeps_values(args),
         // SUBTOTAL and AGGREGATE skip hidden rows, never hidden columns.
         "setHidden" => args.get("axis").and_then(Value::as_str) == Some("col"),
         "setOutline" => {

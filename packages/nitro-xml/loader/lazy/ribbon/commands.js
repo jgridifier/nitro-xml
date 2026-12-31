@@ -757,16 +757,20 @@ const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the
 
 /** Excel's size list, in points. */
 const XLSX_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
-/**
- * Excel's Paste options the editor can do (xlsx-paste-modes.js). Paste Special and Paste Link are not here: the editor has
- * no dialog for the first and the model no link for the second.
- */
+/** Excel's Paste gallery as a list (xlsx-paste-modes.js). Its two pictures of cells are not here. */
 const XLSX_PASTE_MENU = [
   it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
-  it("home.paste-values", "paste", "Values", "Paste Values: the displayed text, never a formula"),
-  it("home.paste-formulas", "paste", "Formulas", "Paste Formulas: the copied formulas without a cut's move"),
-  it("home.paste-formatting", "paste", "Formatting", "Paste Formatting: only the formats, merges and conditional formats of the cells copied here"),
-  it("home.paste-transpose", "paste", "Transpose", "Paste Transpose: swap rows and columns of values"),
+  it("home.paste-formulas", "paste", "Formulas", "Paste the formulas; the cells keep their own look"),
+  it("home.paste-formulas-number", "paste", "Formulas & Number Formatting", "Paste the formulas with their number formats"),
+  it("home.paste-no-borders", "paste", "No Borders", "Paste everything except the borders"),
+  it("home.paste-column-widths", "paste", "Keep Source Column Widths", "Paste everything, and make the columns as wide as the copied ones"),
+  it("home.paste-transpose", "paste", "Transpose", "Paste the rows as columns and the columns as rows"),
+  it("home.paste-values", "paste", "Values", "Paste the results, not the formulas"),
+  it("home.paste-values-number", "paste", "Values & Number Formatting", "Paste the results with their number formats"),
+  it("home.paste-values-source", "paste", "Values & Source Formatting", "Paste the results with the whole look of the copied cells"),
+  it("home.paste-formatting", "paste", "Formatting", "Paste only the look of the copied cells"),
+  it("home.paste-link", "paste", "Paste Link", "Paste formulas that read the copied cells, so they follow every change"),
+  it("home.paste-special", "paste", "Paste Special…", "Paste Special: every option, operations and Skip blanks (Ctrl+Alt+V)"),
 ];
 /** Excel's Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
 const XLSX_CLIP = {
@@ -1650,8 +1654,8 @@ const XLSX_PIVOT_ANALYZE = [
   {
     g: "Group",
     big: [
-      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years"),
-      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date of the column again"),
+      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years, or a column of numbers in steps"),
+      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date or number of the column again"),
     ],
   },
   { g: "Filter", big: [it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this PivotTable by a field", { tid: "pivot.insert-slicer" })] },
@@ -1662,6 +1666,7 @@ const XLSX_PIVOT_ANALYZE = [
       it("pivot.change-source", "pivotSource", "Change Data Source", "Change Data Source: pick other cells or another table for this PivotTable"),
     ],
   },
+  { g: "Calculations", big: [it("pivot.calculated-field", "insertFunction", "Calculated Field", "Calculated Field: a formula over the fields of this PivotTable, for example Profit/Sales")] },
   {
     g: "Actions",
     big: [

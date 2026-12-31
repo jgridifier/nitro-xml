@@ -95,7 +95,10 @@ void (async () => {
   const c = merged.report.conflicts[0];
   if (c?.kind === "footerChangedBothSides") { const part: string = c.part; void part; }
   if (c?.kind === "noteChangedBothSides") { const note: "footnote" | "endnote" = c.note; void note; }
-  void out; void changed; void id; void notes;
+  if (c?.kind === "listChangedBothSides") { const list: string | null | undefined = c.numId; void list; }
+  if (c?.kind === "styleChangedBothSides") { const what: string[] | undefined = c.settings; void what; }
+  const moved: number = merged.report.applied.blocksMoved + merged.report.applied.listsChanged;
+  void out; void changed; void id; void notes; void moved;
   // @ts-expect-error prefer is "theirs" or "mine"
   await mergeDocx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
 })();
@@ -106,7 +109,9 @@ void (async () => {
   const out: Uint8Array = merged.bytes;
   const added: number = merged.report.applied.shapesInserted;
   const shape: number | null | undefined = merged.report.conflicts[0]?.shapeId;
-  void out; void added; void shape;
+  const layouts: number = merged.report.applied.layoutsChanged + merged.report.applied.shapesMoved;
+  const layout: string | undefined = merged.report.conflicts[0]?.layout;
+  void out; void added; void shape; void layouts; void layout;
   // @ts-expect-error prefer is "theirs" or "mine"
   await mergePptx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
 })();

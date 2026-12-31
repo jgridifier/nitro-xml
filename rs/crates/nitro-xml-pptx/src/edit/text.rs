@@ -79,6 +79,10 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
         let runs = drawing_para.map(|p| p.runs.as_slice()).unwrap_or(&[]);
         let xml_runs = paragraph_content_runs(p);
         if runs.is_empty() {
+            // An empty paragraph keeps the format of the text to come on its end mark.
+            let to_come = child_local(p, "endParaRPr", ns::A)
+                .map(end_segment)
+                .unwrap_or_default();
             out.segments.push(TextSegmentSnap {
                 bullet_info: bullet,
                 align,
@@ -87,7 +91,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 para_space,
                 para_ext,
                 level,
-                ..TextSegmentSnap::default()
+                ..to_come
             });
             continue;
         }
@@ -154,6 +158,18 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
     out
 }
 
+/// The `a:rPr` of text typed at the paragraph end `end` (an `a:endParaRPr`): all of it but a link, which ends with
+/// the text it was on.
+pub(crate) fn run_props_at_end(end: &Element) -> Element {
+    let mut rpr = end.clone();
+    rpr.local = "rPr".to_owned();
+    rpr.children.retain(|n| {
+        !matches!(n, Node::Element(e) if e.ns.as_deref() == Some(ns::A)
+            && matches!(e.local.as_str(), "hlinkClick" | "hlinkMouseOver"))
+    });
+    rpr
+}
+
 /// What text typed at the paragraph end `end` (an `a:endParaRPr`) looks like, as a run of the editor model.
 pub(super) fn end_segment(end: &Element) -> TextSegmentSnap {
     let a = |local: &str, children: Vec<Node>| Element {
@@ -162,8 +178,7 @@ pub(super) fn end_segment(end: &Element) -> TextSegmentSnap {
         attrs: Vec::new(),
         children,
     };
-    let mut rpr = end.clone();
-    rpr.local = "rPr".to_owned();
+    let rpr = run_props_at_end(end);
     let text = a("t", vec![Node::Text("x".into())]);
     let run = a("r", vec![Node::Element(rpr), Node::Element(text)]);
     let body = a(

@@ -6435,6 +6435,63 @@ mod tests {
             .collect()
     }
 
+    /// Slide 1 of the sample deck with its title emptied; the end mark `end` is what holds the format.
+    fn empty_title_state(end: &str) -> (PptxState, Arc<[u8]>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let bytes = std::fs::read(&path).expect("deck.pptx");
+        let name = "ppt/slides/slide1.xml";
+        let xml = slide_text(&bytes);
+        let from = xml.find("<a:p>").expect("paragraph");
+        let to = from + xml[from..].find("</a:p>").expect("end") + "</a:p>".len();
+        let xml = format!("{}<a:p>{end}</a:p>{}", &xml[..from], &xml[to..]);
+        let bytes: Arc<[u8]> = Arc::from(crate::chart_notice_tests::swap_part(
+            &bytes,
+            name,
+            xml.as_bytes(),
+        ));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let id = "ppt/slides/slide1.xml-shape-0";
+        state.selected_ids = vec![id.to_owned()];
+        state.set_text_caret(id, 0);
+        (state, bytes)
+    }
+
+    fn slide_text(bytes: &[u8]) -> String {
+        let mut p = nitro_xml::opc::opc::Package::open(bytes).expect("package");
+        p.text("ppt/slides/slide1.xml")
+            .expect("read")
+            .expect("slide")
+            .to_owned()
+    }
+
+    #[test]
+    fn catches_text_typed_in_an_empty_box_losing_the_format_the_box_holds() {
+        // Catches: the first text of an empty box, and of the paragraph Enter adds, shown and saved in the default size
+        // and weight though the box (its `a:endParaRPr`) holds 32 pt, bold, italic, a colour and a language.
+        let props = r#"b="1" i="1" lang="de-DE" sz="3200"><a:solidFill><a:srgbClr val="154A82"/></a:solidFill>"#;
+        let (mut state, original) =
+            empty_title_state(&format!("<a:endParaRPr {props}</a:endParaRPr>"));
+        type_str(&mut state, &["a", "b", "Enter", "c"]);
+        state.refresh_view(&original).expect("refresh_view");
+        state.selected_ids.clear();
+        let shown = painted_strings(&mut state);
+        for look in ["42.6667px", "#154a82", "italic"] {
+            assert!(
+                shown.iter().any(|s| s.eq_ignore_ascii_case(look)),
+                "{look} is not on the slide: {shown:?}"
+            );
+        }
+        let saved = state.save_bytes(&original).expect("save");
+        let xml = slide_text(&saved);
+        for text in ["ab", "c"] {
+            let run = format!("<a:r><a:rPr {props}</a:rPr><a:t>{text}</a:t></a:r>");
+            assert!(xml.contains(&run), "{text}: {xml}");
+        }
+        let reopened = painted_strings(&mut PptxState::open(Arc::from(saved)).unwrap());
+        assert_eq!(shown, reopened);
+    }
+
     #[test]
     fn catches_rotated_text_box_unrotated_and_autofit_height_changing_after_a_geometry_edit() {
         // Catches: a rotated text box painted without `rotate(..)` (the text kept its

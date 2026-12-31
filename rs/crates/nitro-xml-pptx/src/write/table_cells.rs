@@ -630,11 +630,7 @@ fn line_paragraph(old_paras: &[Element], template: usize, atoms: &[(char, Origin
 /// A run for text typed into a paragraph without runs: the paragraph's `a:endParaRPr` is its formatting.
 fn bare_run(template: &Element) -> Element {
     let rpr = match child_ref(template, "endParaRPr", ns::A) {
-        Some(end) => {
-            let mut rpr = end.clone();
-            rpr.local = "rPr".to_owned();
-            rpr
-        }
+        Some(end) => crate::edit::text::run_props_at_end(end),
         None => {
             let mut rpr = elem(ns::A, "rPr");
             set_attr(&mut rpr, "lang", "en-US");

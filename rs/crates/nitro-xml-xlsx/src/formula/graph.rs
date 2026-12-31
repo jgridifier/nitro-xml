@@ -7,6 +7,7 @@
 //! so `analyze` matches upstream `getFunction` for `volatile` / `unsupported`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::fast_hash::{SpreadMap, SpreadSet};
 
@@ -549,7 +550,8 @@ pub(crate) struct FormulaNode {
     pub sheet: u32,
     pub row: u32,
     pub col: u32,
-    pub formula: String,
+    /// Shared with the engine's copy of the cell.
+    pub formula: Arc<str>,
     /// The formula parsed. The tree is not kept (it was a third of a node's memory); `compute`
     /// parses the text again.
     pub parsed: bool,
@@ -563,11 +565,9 @@ pub(crate) struct FormulaNode {
     pub has_call: bool,
     /// See [`DepInfo::named`].
     pub named: bool,
-    pub array_range: Option<CellRange>,
     pub legacy: bool,
-    pub spill: Option<CellRange>,
-    pub blocked_spill: Option<CellRange>,
-    pub parse_error: Option<String>,
+    /// Most formulas have none of these, and there can be hundreds of thousands of formulas.
+    rare: Option<Box<NodeRare>>,
     pub rank: u32,
     pub cyclic: bool,
     pub ranked: bool,
@@ -577,8 +577,59 @@ pub(crate) struct FormulaNode {
     pub alive: bool,
 }
 
+/// What only array and spilling formulas, and ones that do not parse, carry.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct NodeRare {
+    array_range: Option<CellRange>,
+    spill: Option<CellRange>,
+    blocked_spill: Option<CellRange>,
+    parse_error: Option<String>,
+}
+
 impl FormulaNode {
-    pub(crate) fn blank(sheet: u32, row: u32, col: u32, formula: String) -> Self {
+    pub(crate) fn array_range(&self) -> Option<&CellRange> {
+        self.rare.as_ref()?.array_range.as_ref()
+    }
+
+    pub(crate) fn spill(&self) -> Option<&CellRange> {
+        self.rare.as_ref()?.spill.as_ref()
+    }
+
+    pub(crate) fn blocked_spill(&self) -> Option<&CellRange> {
+        self.rare.as_ref()?.blocked_spill.as_ref()
+    }
+
+    pub(crate) fn parse_error(&self) -> Option<&str> {
+        self.rare.as_ref()?.parse_error.as_deref()
+    }
+
+    pub(crate) fn set_array_range(&mut self, range: Option<CellRange>) {
+        self.set_rare(range.is_some(), |rare| rare.array_range = range);
+    }
+
+    pub(crate) fn set_spill(&mut self, range: Option<CellRange>) {
+        self.set_rare(range.is_some(), |rare| rare.spill = range);
+    }
+
+    pub(crate) fn set_blocked_spill(&mut self, range: Option<CellRange>) {
+        self.set_rare(range.is_some(), |rare| rare.blocked_spill = range);
+    }
+
+    pub(crate) fn set_parse_error(&mut self, code: Option<String>) {
+        self.set_rare(code.is_some(), |rare| rare.parse_error = code);
+    }
+
+    fn set_rare(&mut self, some: bool, set: impl FnOnce(&mut NodeRare)) {
+        if some || self.rare.is_some() {
+            let rare = self.rare.get_or_insert_with(Box::default);
+            set(rare);
+            if **rare == NodeRare::default() {
+                self.rare = None;
+            }
+        }
+    }
+
+    pub(crate) fn blank(sheet: u32, row: u32, col: u32, formula: Arc<str>) -> Self {
         Self {
             sheet,
             row,
@@ -593,11 +644,8 @@ impl FormulaNode {
             keep_cached: false,
             has_call: false,
             named: false,
-            array_range: None,
             legacy: false,
-            spill: None,
-            blocked_spill: None,
-            parse_error: None,
+            rare: None,
             rank: 0,
             cyclic: false,
             ranked: false,
@@ -1163,11 +1211,6 @@ where
         self.map.get_mut(key)
     }
 
-    fn reserve(&mut self, additional: usize) {
-        self.order.reserve(additional);
-        self.map.reserve(additional);
-    }
-
     fn or_default(&mut self, key: K) -> &mut V
     where
         V: Default,
@@ -1182,12 +1225,117 @@ where
     }
 }
 
-impl<K> InsMap<K, Vec<u32>>
-where
-    K: Copy + Eq + std::hash::Hash,
-{
-    fn push_node(&mut self, key: K, node: u32) {
-        self.or_default(key).push(node);
+/// The formulas that read one cell. Nearly every cell has one or two, which take no allocation.
+#[derive(Default)]
+enum NodeList {
+    #[default]
+    Empty,
+    One(u32),
+    Two([u32; 2]),
+    Many(Vec<u32>),
+}
+
+impl NodeList {
+    fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::Empty => &[],
+            Self::One(node) => std::slice::from_ref(node),
+            Self::Two(nodes) => nodes,
+            Self::Many(nodes) => nodes,
+        }
+    }
+
+    fn push(&mut self, node: u32) {
+        *self = match std::mem::take(self) {
+            Self::Empty => Self::One(node),
+            Self::One(first) => Self::Two([first, node]),
+            Self::Two([first, second]) => Self::Many(vec![first, second, node]),
+            Self::Many(mut nodes) => {
+                nodes.push(node);
+                Self::Many(nodes)
+            }
+        };
+    }
+
+    /// Drop the first `node`; the others keep their order.
+    fn remove(&mut self, node: u32) {
+        *self = match std::mem::take(self) {
+            Self::One(only) if only == node => Self::Empty,
+            Self::Two([first, second]) if first == node => Self::One(second),
+            Self::Two([first, second]) if second == node => Self::One(first),
+            Self::Many(mut nodes) => {
+                if let Some(at) = nodes.iter().position(|id| *id == node) {
+                    nodes.remove(at);
+                }
+                Self::Many(nodes)
+            }
+            other => other,
+        };
+    }
+}
+
+/// [`NodeList`]s by cell, in blocks of 64 rows of one column. Formulas filled down a column read cells that fill such
+/// blocks, so a cell takes little more than its list: one hash entry per cell took about six times as much, and a table
+/// of a million of them stopped the build each time it doubled.
+#[derive(Default)]
+struct CellLists {
+    /// Every cell that ever had a reader, in the order they came ([`cell_key`]).
+    order: Vec<u64>,
+    /// By [`cell_key`] of the block number and the column.
+    blocks: SpreadMap<u64, CellBlock>,
+}
+
+#[derive(Default)]
+struct CellBlock {
+    /// Bit `n`: the `n`th row of the block has a list, at the index that counts the bits below it.
+    present: u64,
+    lists: Vec<NodeList>,
+}
+
+impl CellBlock {
+    const SHIFT: u32 = 6;
+
+    /// The bit of `row` and the index of its list.
+    fn place(&self, row: u32) -> (u64, usize) {
+        let bit = 1u64 << (row & ((1 << Self::SHIFT) - 1));
+        (bit, (self.present & (bit - 1)).count_ones() as usize)
+    }
+}
+
+impl CellLists {
+    fn push(&mut self, row: u32, col: u32, node: u32) {
+        let block = self
+            .blocks
+            .entry(cell_key(row >> CellBlock::SHIFT, col))
+            .or_default();
+        let (bit, at) = block.place(row);
+        if block.present & bit == 0 {
+            block.present |= bit;
+            block.lists.insert(at, NodeList::Empty);
+            self.order.push(cell_key(row, col));
+        }
+        block.lists[at].push(node);
+    }
+
+    fn get(&self, row: u32, col: u32) -> &[u32] {
+        let Some(block) = self.blocks.get(&cell_key(row >> CellBlock::SHIFT, col)) else {
+            return &[];
+        };
+        let (bit, at) = block.place(row);
+        if block.present & bit == 0 {
+            return &[];
+        }
+        block.lists[at].as_slice()
+    }
+
+    /// An emptied list keeps its place in the order.
+    fn remove(&mut self, row: u32, col: u32, node: u32) {
+        if let Some(block) = self.blocks.get_mut(&cell_key(row >> CellBlock::SHIFT, col)) {
+            let (bit, at) = block.place(row);
+            if block.present & bit != 0 {
+                block.lists[at].remove(node);
+            }
+        }
     }
 }
 
@@ -1224,7 +1372,7 @@ impl InsSet {
 
 /// Items keyed by the areas they cover.
 pub(crate) struct AreaIndex {
-    cells: HashMap<u32, InsMap<u64, Vec<u32>>>,
+    cells: HashMap<u32, CellLists>,
     chunked: HashMap<u32, InsMap<u32, InsMap<u32, Vec<IxEntry>>>>,
     tall: HashMap<u32, InsMap<u32, Vec<IxEntry>>>,
     wide: HashMap<u32, Vec<IxEntry>>,
@@ -1240,12 +1388,6 @@ impl AreaIndex {
         }
     }
 
-    /// Make room for `keys` more single-cell entries on `sheet`, so a table that doubles in the
-    /// middle of an incremental build does not stall it.
-    pub(crate) fn reserve_cells(&mut self, sheet: u32, keys: usize) {
-        self.cells.entry(sheet).or_default().reserve(keys);
-    }
-
     pub(crate) fn add(&mut self, area: &Area, node: u32) {
         let start = area.range.start;
         let end = area.range.end;
@@ -1253,7 +1395,7 @@ impl AreaIndex {
         if start.row == end.row && width <= BUCKET_WIDTH {
             let cells = self.cells.entry(area.sheet).or_default();
             for col in start.col..=end.col {
-                cells.push_node(cell_key(start.row, col), node);
+                cells.push(start.row, col, node);
             }
             return;
         }
@@ -1293,11 +1435,6 @@ impl AreaIndex {
         let start = area.range.start;
         let end = area.range.end;
         let width = end.col - start.col + 1;
-        let drop_node = |list: &mut Vec<u32>| {
-            if let Some(at) = list.iter().position(|id| *id == node) {
-                list.remove(at);
-            }
-        };
         let drop_entry = |list: &mut Vec<IxEntry>| {
             if let Some(at) = list
                 .iter()
@@ -1309,9 +1446,7 @@ impl AreaIndex {
         if start.row == end.row && width <= BUCKET_WIDTH {
             if let Some(cells) = self.cells.get_mut(&area.sheet) {
                 for col in start.col..=end.col {
-                    if let Some(list) = cells.get_mut(&cell_key(start.row, col)) {
-                        drop_node(list);
-                    }
+                    cells.remove(start.row, col, node);
                 }
             }
             return;
@@ -1356,21 +1491,17 @@ impl AreaIndex {
             if size <= 4096 {
                 for row in start.row..=end.row {
                     for col in start.col..=end.col {
-                        if let Some(list) = cells.get(&cell_key(row, col)) {
-                            for &node in list {
-                                out.insert(node);
-                            }
+                        for &node in cells.get(row, col) {
+                            out.insert(node);
                         }
                     }
                 }
             } else {
-                for &key in cells.keys() {
+                for &key in &cells.order {
                     let (row, col) = key_to_rc(key);
                     if row >= start.row && row <= end.row && col >= start.col && col <= end.col {
-                        if let Some(list) = cells.get(&key) {
-                            for &node in list {
-                                out.insert(node);
-                            }
+                        for &node in cells.get(row, col) {
+                            out.insert(node);
                         }
                     }
                 }
@@ -1561,10 +1692,6 @@ impl ReverseIndex {
         }
     }
 
-    pub(crate) fn reserve_cells(&mut self, sheet: u32, keys: usize) {
-        self.index.reserve_cells(sheet, keys);
-    }
-
     /// Undo [`Self::add_node`] with the same precedents.
     pub(crate) fn remove_node(&mut self, node_id: u32, deps: &[Area], dynamic_deps: &[Area]) {
         for dep in deps {
@@ -1577,5 +1704,64 @@ impl ReverseIndex {
 
     pub(crate) fn dependents(&self, sheet: u32, range: &CellRange, out: &mut InsSet) {
         self.index.dependents_into(sheet, range, out);
+    }
+}
+
+#[cfg(test)]
+mod cell_list_tests {
+    use super::{Area, AreaIndex, InsSet};
+    use crate::model::{CellAddress, CellRange};
+
+    fn area(row: u32, from: u32, to: u32) -> Area {
+        let at = |col| CellAddress { row, col };
+        Area {
+            sheet: 0,
+            range: CellRange {
+                start: at(from),
+                end: at(to),
+            },
+        }
+    }
+
+    fn readers(index: &AreaIndex, rows: (u32, u32), cols: (u32, u32)) -> Vec<u32> {
+        let mut found = InsSet::default();
+        let at = |row, col| CellAddress { row, col };
+        let range = CellRange {
+            start: at(rows.0, cols.0),
+            end: at(rows.1, cols.1),
+        };
+        index.dependents_into(0, &range, &mut found);
+        found.order
+    }
+
+    #[test]
+    fn a_cell_keeps_all_its_readers_as_they_come_and_go() {
+        // Catches: a formula lost from (or left in) the list of a cell's readers when the third one is added, when one
+        // is edited away, or when cells of one block of rows come out of order, so typing in the cell leaves a result
+        // that is out of date.
+        let mut index = AreaIndex::new();
+        for (node, row) in [(1, 70), (2, 65), (3, 127), (4, 64), (5, 128), (6, 63)] {
+            index.add(&area(row, 2, 3), node);
+        }
+        for (node, row) in [(1, 70), (2, 65), (3, 127), (4, 64), (5, 128), (6, 63)] {
+            assert_eq!(readers(&index, (row, row), (2, 2)), [node]);
+            assert_eq!(readers(&index, (row, row), (3, 3)), [node]);
+        }
+        assert_eq!(readers(&index, (66, 69), (0, 9)), [0u32; 0]);
+        for node in [10, 11, 12] {
+            index.add(&area(65, 3, 3), node);
+        }
+        assert_eq!(readers(&index, (65, 65), (3, 3)), [2, 10, 11, 12]);
+        assert_eq!(readers(&index, (65, 65), (2, 2)), [2]);
+        index.remove(&area(65, 2, 3), 2);
+        index.remove(&area(65, 3, 3), 11);
+        assert_eq!(readers(&index, (65, 65), (2, 3)), [10, 12]);
+        index.remove(&area(70, 2, 3), 1);
+        index.add(&area(70, 2, 2), 1);
+        index.add(&area(70, 2, 2), 7);
+        index.remove(&area(70, 2, 2), 1);
+        assert_eq!(readers(&index, (70, 70), (2, 3)), [7]);
+        // A large range lists them in the order the cells first got a reader.
+        assert_eq!(readers(&index, (0, 9_999), (0, 9)), [7, 10, 12, 3, 4, 5, 6]);
     }
 }

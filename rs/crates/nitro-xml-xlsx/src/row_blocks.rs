@@ -103,22 +103,22 @@ enum Phase {
     Done,
 }
 
-enum TagKind {
+pub(crate) enum TagKind {
     Start,
     End,
     Empty,
 }
 
-struct Tag {
-    start: usize,
+pub(crate) struct Tag {
+    pub start: usize,
     /// Index one past the closing `>`.
-    end: usize,
-    kind: TagKind,
+    pub end: usize,
+    pub kind: TagKind,
     /// Qualified name range within the buffer.
-    name: (usize, usize),
+    pub name: (usize, usize),
 }
 
-enum Scan {
+pub(crate) enum Scan {
     /// More input is needed to classify the next tag; resume from this offset.
     NeedMore(usize),
     Tag(Tag),
@@ -457,7 +457,7 @@ fn root_open_name(head: &[u8]) -> Option<String> {
     }
 }
 
-fn local_name(qname: &[u8]) -> &[u8] {
+pub(crate) fn local_name(qname: &[u8]) -> &[u8] {
     qname
         .iter()
         .rposition(|&b| b == b':')
@@ -512,7 +512,7 @@ fn attr_value<'t>(tag: &'t [u8], key: &[u8]) -> Option<&'t [u8]> {
 
 /// Finds the next element tag at or after `from`, skipping comments, CDATA, PIs and the DOCTYPE.
 /// A tag cut off by the end of the buffer yields [`Scan::NeedMore`] with the offset to resume at.
-fn next_tag(buf: &[u8], from: usize) -> Scan {
+pub(crate) fn next_tag(buf: &[u8], from: usize) -> Scan {
     let mut pos = from;
     loop {
         let Some(rel) = memchr::memchr(b'<', &buf[pos..]) else {

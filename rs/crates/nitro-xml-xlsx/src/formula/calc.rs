@@ -251,7 +251,7 @@ impl LineShift {
 #[derive(Debug)]
 struct CarriedNode {
     /// The text before the shift: the new text must differ only in its references' letters and numbers.
-    formula: String,
+    formula: Arc<str>,
     deps: Vec<Area>,
     dynamic_deps: Vec<Area>,
     volatile: bool,
@@ -842,13 +842,13 @@ impl CalcEngine {
             };
             let formula = grid
                 .get(change.row, change.col)
-                .and_then(|cell| cell.formula().map(str::to_owned));
+                .and_then(|cell| cell.formula().cloned());
             let existing = self
                 .by_cell
                 .get(&(change.sheet, change.row, change.col))
                 .copied();
             if let Some(id) = existing {
-                if self.nodes[id as usize].formula != formula.as_deref().unwrap_or("") {
+                if *self.nodes[id as usize].formula != *formula.as_deref().unwrap_or("") {
                     self.remove_node(id);
                     structural = true;
                 }
@@ -883,7 +883,7 @@ impl CalcEngine {
             );
             for anchor in anchors.order {
                 let node = &self.nodes[anchor as usize];
-                let fp = node.spill.clone().or(node.blocked_spill.clone());
+                let fp = node.spill().or(node.blocked_spill()).cloned();
                 if let Some(fp) = fp {
                     if range_has(&fp, change.row, change.col)
                         && !(node.row == change.row && node.col == change.col)
@@ -1120,7 +1120,7 @@ impl CalcEngine {
             let mut more = InsSet::default();
             self.reverse
                 .dependents(node.sheet, &cell_range(node.row, node.col), &mut more);
-            if let Some(fp) = node.spill.clone().or(node.array_range.clone()) {
+            if let Some(fp) = node.spill().or(node.array_range()).cloned() {
                 self.reverse.dependents(node.sheet, &fp, &mut more);
             }
             for id in more.order {
@@ -1134,8 +1134,8 @@ impl CalcEngine {
             .filter(|node| node.alive)
             .map(|node| {
                 let range = node
-                    .array_range
-                    .clone()
+                    .array_range()
+                    .cloned()
                     .unwrap_or_else(|| cell_range(node.row, node.col));
                 (node.sheet, range)
             })
@@ -1192,7 +1192,7 @@ impl CalcEngine {
                     cell.col,
                     HostCell::new(
                         HostValue::from_scalar(scalar_from_dump(&cell.value)),
-                        cell.formula,
+                        cell.formula.map(Into::into),
                         cell.spill_anchor,
                         cell.legacy,
                         cell.array_range,
@@ -1479,7 +1479,7 @@ impl CalcEngine {
                     .dependents_into(dep.sheet, &dep.range, &mut anchors);
                 for anchor in anchors.order {
                     let other = &self.nodes[anchor as usize];
-                    if other.alive && (other.spill.is_some() || other.array_range.is_some()) {
+                    if other.alive && (other.spill().is_some() || other.array_range().is_some()) {
                         found.push(anchor);
                     }
                 }
@@ -1577,7 +1577,7 @@ impl CalcEngine {
         let mut carried = FastMap::default();
         if complete {
             for node in std::mem::take(&mut self.nodes) {
-                if !node.alive || !node.parsed || node.named || node.parse_error.is_some() {
+                if !node.alive || !node.parsed || node.named || node.parse_error().is_some() {
                     continue;
                 }
                 let Some(at) = shift.cell(node.sheet, node.row, node.col) else {
@@ -1675,9 +1675,9 @@ impl CalcEngine {
         }
         let scalar = scalar_from_dump(&input.value);
         if let Some(cell) = grid.get_mut(row, col) {
-            let formula_changed = cell.formula() != input.formula.as_deref();
+            let formula_changed = cell.formula().map(|f| &**f) != input.formula.as_deref();
             cell.value = HostValue::from_scalar(scalar);
-            cell.set_formula(input.formula);
+            cell.set_formula(input.formula.map(Into::into));
             cell.set_legacy(input.legacy);
             cell.set_array_range(input.array_range);
             if formula_changed {
@@ -1689,7 +1689,7 @@ impl CalcEngine {
                 col,
                 HostCell::new(
                     HostValue::from_scalar(scalar),
-                    input.formula,
+                    input.formula.map(Into::into),
                     None,
                     input.legacy,
                     input.array_range,
@@ -1731,15 +1731,6 @@ impl CalcEngine {
         self.nodes.reserve(formulas);
         self.by_cell.reserve(formulas);
         self.volatile_ids.reserve(formulas / 64);
-        let mut per_sheet = vec![0usize; self.sheets.len()];
-        for (sheet, _, _) in &self.formula_locs {
-            per_sheet[*sheet as usize] += 1;
-        }
-        for (sheet, count) in per_sheet.into_iter().enumerate() {
-            // Precedent cells outnumber formulas a few times over.
-            self.reverse
-                .reserve_cells(sheet as u32, count.saturating_mul(4));
-        }
     }
 
     /// Record which cells a recalculation changes, for [`Self::take_changed`].
@@ -1932,7 +1923,7 @@ impl CalcEngine {
             }
             Err(err) => {
                 if let Some(code) = err.code {
-                    node.parse_error = Some(code);
+                    node.set_parse_error(Some(code));
                 }
             }
         }
@@ -1949,22 +1940,22 @@ impl CalcEngine {
         value_empty: bool,
     ) -> u32 {
         let (sheet, row, col) = (node.sheet, node.row, node.col);
-        if let Some(range) = array_range.clone() {
-            node.array_range = Some(range);
+        if array_range.is_some() {
+            node.set_array_range(array_range);
         } else if legacy {
             node.legacy = true;
         }
         node.keep_cached = initial && (!node.parsed || node.unsupported) && !value_empty;
-        let dynamic = !node.legacy && node.array_range.is_none();
+        let dynamic = !node.legacy && node.array_range().is_none();
         let unvalued = value_empty && !node.keep_cached;
-        let deps = node.deps.clone();
-        let dynamic_deps = node.dynamic_deps.clone();
+        node.deps.shrink_to_fit();
+        node.dynamic_deps.shrink_to_fit();
         let id = self.nodes.len() as u32;
         let volatile = node.volatile;
         let footprint = footprint_of(&node);
+        self.reverse.add_node(id, &node.deps, &node.dynamic_deps);
         self.nodes.push(node);
         self.by_cell.insert((sheet, row, col), id);
-        self.reverse.add_node(id, &deps, &dynamic_deps);
         self.columns.insert(sheet, row, col, id);
         if let Some(range) = footprint {
             self.footprints.add(&Area { sheet, range }, id);
@@ -1986,7 +1977,7 @@ impl CalcEngine {
         let sheet = node.sheet;
         let row = node.row;
         let col = node.col;
-        if let Some(spill) = node.spill.clone() {
+        if let Some(spill) = node.spill().cloned() {
             self.clear_footprint(sheet, &spill, row, col);
         }
         let node = &self.nodes[id as usize];
@@ -1997,9 +1988,9 @@ impl CalcEngine {
         self.columns.remove(sheet, row, col, id);
         self.by_cell.remove(&(sheet, row, col));
         self.nodes[id as usize].alive = false;
-        self.nodes[id as usize].formula.clear();
-        self.nodes[id as usize].deps.clear();
-        self.nodes[id as usize].dynamic_deps.clear();
+        self.nodes[id as usize].formula = "".into();
+        self.nodes[id as usize].deps = Vec::new();
+        self.nodes[id as usize].dynamic_deps = Vec::new();
         self.ranked = false;
     }
 
@@ -2080,7 +2071,7 @@ impl CalcEngine {
             let mut found = InsSet::default();
             self.reverse
                 .dependents(node.sheet, &cell_range(node.row, node.col), &mut found);
-            if let Some(fp) = node.spill.clone().or(node.array_range.clone()) {
+            if let Some(fp) = node.spill().or(node.array_range()).cloned() {
                 self.reverse.dependents(node.sheet, &fp, &mut found);
             }
             for dep in found.order {
@@ -2137,7 +2128,7 @@ impl CalcEngine {
                     footprints.dependents_into(dep.sheet, &dep.range, &mut anchors);
                     for anchor in &anchors.order {
                         let node = &nodes[*anchor as usize];
-                        if node.alive && (node.spill.is_some() || node.array_range.is_some()) {
+                        if node.alive && (node.spill().is_some() || node.array_range().is_some()) {
                             found.push(*anchor);
                         }
                     }
@@ -2294,9 +2285,9 @@ impl CalcEngine {
         } else {
             None
         };
-        let parse_error = self.nodes[id as usize].parse_error.clone();
+        let parse_error = self.nodes[id as usize].parse_error().map(str::to_owned);
         let cell_formula = self.cell_formula(sheet, row, col);
-        if cell_formula.as_deref() != Some(formula.as_str()) || keep {
+        if cell_formula.as_deref() != Some(&*formula) || keep {
             return Ok(());
         }
         self.nodes[id as usize].computes += 1;
@@ -2402,9 +2393,9 @@ impl CalcEngine {
         let sheet = self.nodes[id as usize].sheet;
         let row = self.nodes[id as usize].row;
         let col = self.nodes[id as usize].col;
-        let array_range = self.nodes[id as usize].array_range.clone();
-        let before = self.nodes[id as usize].spill.clone();
-        let blocked_before = self.nodes[id as usize].blocked_spill.clone();
+        let array_range = self.nodes[id as usize].array_range().cloned();
+        let before = self.nodes[id as usize].spill().cloned();
+        let blocked_before = self.nodes[id as usize].blocked_spill().cloned();
         let footprint_before = footprint_of(&self.nodes[id as usize]);
         match result {
             Stored::Scalar(scalar) => {
@@ -2415,8 +2406,8 @@ impl CalcEngine {
                 if let Some(spill) = before.clone() {
                     self.clear_footprint(sheet, &spill, row, col);
                 }
-                self.nodes[id as usize].spill = None;
-                self.nodes[id as usize].blocked_spill = None;
+                self.nodes[id as usize].set_spill(None);
+                self.nodes[id as usize].set_blocked_spill(None);
                 self.set_cell(sheet, row, col, scalar);
             }
             Stored::Matrix(matrix) => {
@@ -2435,17 +2426,17 @@ impl CalcEngine {
                                 self.clear_footprint(sheet, &spill, row, col);
                             }
                         }
-                        self.nodes[id as usize].blocked_spill = None;
+                        self.nodes[id as usize].set_blocked_spill(None);
                         self.write_footprint(sheet, &footprint, &matrix);
-                        self.nodes[id as usize].spill = Some(footprint.clone());
+                        self.nodes[id as usize].set_spill(Some(footprint.clone()));
                         self.note_spill(id, sheet, &before, &footprint);
                     }
                     other => {
                         if let Some(spill) = before.clone() {
                             self.clear_footprint(sheet, &spill, row, col);
                         }
-                        self.nodes[id as usize].spill = None;
-                        self.nodes[id as usize].blocked_spill = other.or_else(|| {
+                        self.nodes[id as usize].set_spill(None);
+                        let blocked = other.or_else(|| {
                             Some(CellRange {
                                 start: CellAddress { row, col },
                                 end: CellAddress {
@@ -2458,13 +2449,14 @@ impl CalcEngine {
                                 },
                             })
                         });
+                        self.nodes[id as usize].set_blocked_spill(blocked);
                         self.set_cell(sheet, row, col, Scalar::error("#SPILL!"));
                     }
                 }
             }
         }
-        let spill_now = self.nodes[id as usize].spill.clone();
-        let blocked_now = self.nodes[id as usize].blocked_spill.clone();
+        let spill_now = self.nodes[id as usize].spill().cloned();
+        let blocked_now = self.nodes[id as usize].blocked_spill().cloned();
         if !same_range(&before, &spill_now) || !same_range(&blocked_before, &blocked_now) {
             self.ranked = false;
         }
@@ -2535,12 +2527,12 @@ impl CalcEngine {
         }
     }
 
-    fn cell_formula(&self, sheet: u32, row: u32, col: u32) -> Option<String> {
+    fn cell_formula(&self, sheet: u32, row: u32, col: u32) -> Option<Arc<str>> {
         self.sheets
             .get(sheet as usize)?
             .get(row, col)?
             .formula()
-            .map(str::to_owned)
+            .cloned()
     }
 
     fn cell_legacy(&self, sheet: u32, row: u32, col: u32) -> bool {
@@ -2983,8 +2975,7 @@ impl CalcEngine {
             return false;
         }
         self.nodes[other as usize]
-            .spill
-            .as_ref()
+            .spill()
             .is_some_and(|spill| range_has(spill, row, col))
     }
 
@@ -3088,7 +3079,7 @@ impl CalcEngine {
         if self.eval_active && self.pending.contains(&id) {
             self.compute_nested(id)?;
         }
-        Ok(self.nodes[id as usize].spill.clone())
+        Ok(self.nodes[id as usize].spill().cloned())
     }
 
     fn eval_name(
@@ -3700,7 +3691,9 @@ impl EvalHost for EngineHost {
             return None;
         }
         let engine = unsafe { &*self.engine };
-        engine.cell_formula(sheet as u32, row as u32, col as u32)
+        engine
+            .cell_formula(sheet as u32, row as u32, col as u32)
+            .map(|formula| formula.to_string())
     }
 
     fn sheet_count(&self) -> usize {
@@ -3931,7 +3924,7 @@ impl DepHost for CalcEngine {
 fn host_cell_of(cell: &crate::model::DumpCell) -> HostCell {
     HostCell::new(
         HostValue::from_scalar(scalar_from_dump(&cell.value)),
-        cell.formula.clone(),
+        cell.formula.as_deref().map(Into::into),
         cell.spill_anchor().cloned(),
         cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
         cell.array_range().cloned(),
@@ -3947,10 +3940,10 @@ fn same_shape(before: &str, after: &str) -> bool {
 }
 
 fn footprint_of(node: &FormulaNode) -> Option<CellRange> {
-    node.spill
-        .clone()
-        .or(node.blocked_spill.clone())
-        .or(node.array_range.clone())
+    node.spill()
+        .or(node.blocked_spill())
+        .or(node.array_range())
+        .cloned()
 }
 
 fn is_cell(area: &Area) -> bool {
@@ -5129,7 +5122,7 @@ pub(crate) fn lone_formula_value(
         || node.unsupported
         || node.has_call
         || !node.dynamic_deps.is_empty()
-        || node.array_range.is_some()
+        || node.array_range().is_some()
     {
         return None;
     }
@@ -5145,7 +5138,7 @@ pub(crate) fn lone_formula_value(
     engine.recalculate_all();
     let id = *engine.by_cell.get(&(sheet, cell.row, cell.col))?;
     let node = &engine.nodes[id as usize];
-    if node.spill.is_some() || node.blocked_spill.is_some() {
+    if node.spill().is_some() || node.blocked_spill().is_some() {
         return None;
     }
     Some(scalar_to_dump(
@@ -5180,7 +5173,7 @@ mod tests {
                 *col,
                 HostCell::new(
                     HostValue::Number(*value),
-                    formula.map(str::to_owned),
+                    formula.map(Into::into),
                     None,
                     formula.is_some(),
                     None,

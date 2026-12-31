@@ -358,7 +358,8 @@ impl PendingRunFormat {
 }
 
 /// The format text typed at `offset` takes when nothing is pending: the run the caret follows, else the run that
-/// starts at the caret, else (an empty paragraph) the shape's own text style. A copy: it is only read.
+/// starts at the caret, else (an empty paragraph) the format the paragraph holds or the shape's own text style. A copy:
+/// it is only read.
 pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
     let mut pos = 0;
     let mut following: Option<&TextSegmentSnap> = None;
@@ -366,6 +367,11 @@ pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
         let (start, end) = (pos, pos + width(seg));
         pos = end;
         if !is_styled_text(seg) {
+            // The text to come in an empty paragraph, when the paragraph says how it looks.
+            let empty = seg.text.is_empty() && !seg.is_list_marker && seg.field.is_none();
+            if empty && start == offset && seg.copy_run_style() != TextSegmentSnap::default() {
+                return seg.clone();
+            }
             continue;
         }
         if start < offset && offset <= end {

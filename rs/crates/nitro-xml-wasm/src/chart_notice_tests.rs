@@ -19,7 +19,7 @@ fn read_part(bytes: &[u8], part: &str) -> Vec<u8> {
 }
 
 /// The package with `part` replaced by `replacement`.
-fn swap_part(bytes: &[u8], part: &str, replacement: &[u8]) -> Vec<u8> {
+pub(crate) fn swap_part(bytes: &[u8], part: &str, replacement: &[u8]) -> Vec<u8> {
     let mut ar = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).expect("zip");
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default()

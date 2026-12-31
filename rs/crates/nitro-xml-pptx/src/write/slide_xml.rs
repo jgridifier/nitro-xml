@@ -28,6 +28,7 @@ use nitro_xml_opc::xml::{parse_xml_str, Attr, Document, Element, Node};
 use crate::edit::host::{EditableElement, EditableSlide};
 use crate::edit::line_end::LineEnd;
 use crate::edit::shapes::{BulletInfoSnap, EffectsSnap, TextStyleSnap};
+use crate::edit::text::run_props_at_end;
 
 use super::clones::CloneSources;
 
@@ -3476,19 +3477,26 @@ fn rewrite_paragraph(
             copied_style = Some(rpr_style(&rpr));
             r.children.push(Node::Element(rpr));
         } else if runs.is_empty() {
-            // First text in an empty paragraph, as PowerPoint writes it.
-            let mut rpr = elem(ns::A, "rPr");
-            set_attr(&mut rpr, "lang", "en-US");
-            r.children.push(Node::Element(rpr));
-            // The first typed text has no run to copy: only the formats a caret can hold (bold, italic, ...) are
-            // written, not the size or colour the model carries from the paragraph.
+            // First text in an empty paragraph: it takes the format its end mark holds, as in PowerPoint.
+            let end = child_ref(&p, "endParaRPr", ns::A);
+            let mut rpr = end.map_or_else(|| elem(ns::A, "rPr"), run_props_at_end);
+            if end.is_none() {
+                set_attr(&mut rpr, "lang", "en-US");
+            }
+            // What the end mark does not say is written only for the formats a caret can hold (bold, italic, ...), not
+            // for the size or colour the model carries from the paragraph.
             let own = segment_style(seg);
+            let held = rpr_style(&rpr);
             copied_style = Some(TextStyleSnap {
-                font_size: own.font_size,
-                color: own.color,
-                typeface: own.typeface,
-                ..TextStyleSnap::default()
+                font_size: held.font_size.or(own.font_size),
+                color: match held.ext.fill {
+                    Some(_) => None,
+                    None => held.color.clone().or(own.color),
+                },
+                typeface: held.typeface.clone().or(own.typeface),
+                ..held
             });
+            r.children.push(Node::Element(rpr));
         }
         if seg.format_cleared {
             strip_rpr(&mut r);

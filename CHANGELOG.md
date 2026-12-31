@@ -9,6 +9,20 @@
 - PowerPoint: AutoCorrect as you type: the first letter of a sentence, TWo INitial capitals, days, curly quotes, fractions, dashes, (c) and common slips, and `* ` or `1. ` starts a list. Ctrl+Z right after a correction takes it back and keeps what you typed. Review > AutoCorrect Options turns each one off, and `autocorrect="off"` on the element all of them.
 - PowerPoint: a list started in a text box has PowerPoint's space between the bullet and the text, one level in too; the bullet touched the text.
 - PowerPoint: the first right-click on a text box just drawn opens the shape menu; it opened the slide's menu and dropped the selection.
+- Word: cells selected in a table copy as a table, with its borders, shading, widths and merged cells, in the document and to other programs. Only their text was copied.
+- Word: Home > ¶ (Ctrl+Shift+8) shows the formatting marks: spaces, tabs, line and page breaks, paragraph and section ends, and hidden text. They are drawn over the page, so copying, Find and printing leave them out. Their color is the CSS variable `--marks`.
+- Word: Insert > Drop Cap sets the first letter of a paragraph over its first lines or in the margin, with a choice of lines and distance. Drop caps that came in a file are drawn that way too; they were a line of their own.
+- Word: text goes around a picture whose wrapping is Square or Tight, and starts under one that is Top and Bottom; it ran under the picture.
+- Word: Home > Multilevel List has a gallery: 1, 1.1, 1.1.1 and three other lists, and four that number the headings of the whole document, those typed later too. Tab and Shift+Tab move an item to another level, and your own lists can be put in from code. Each level is saved with its own look; every level used to be saved with the look of the first.
+- Word: pictures can be cropped and turned. Crop puts handles on the picture, or cuts it to a shape such as 16:9; a handle above the picture turns it by hand, and Picture Format has Rotate, Flip, an angle box and Reset Picture. Pictures that came cropped, turned or mirrored in a file are drawn that way; they used to show whole and upright. The arrows of the picture size boxes work.
+- Word: headers and footers are typed right on the page. A double-click at the top or bottom of a page (or Insert > Header > Edit Header) opens one with a cursor, everything Home and Insert offer works in it, and Esc goes back to the text. A Header & Footer tab has page numbers and dates at the cursor, pictures, Different First Page, Different Odd & Even Pages and the distance from the edge of the page. A key takes about a millisecond, in a long document too.
+- Word: headers and footers are drawn by the same layout as the text: tables, tabs, pictures, borders and lists in them look as they do in Word, and a tall header pushes the text down.
+- Word: Ctrl+A and Home > Select > Select All select the whole document, or the header or footer that is open; the key did nothing. Delete over a selection takes the tables and pictures in it (it did nothing when there was a table), and a selection of cells is emptied.
+- Word: tab stops that belong to a style are used, so the left, middle and right parts of a header made in Word stand where Word puts them. The cursor at the start of a list item stands at its text and not at its number.
+- Word: the cursor stands where the letters go in a paragraph with tabs or line breaks, and a click there types where you clicked; each tab or break before it put it one letter off. A selection covers the tabs in it, and its text has them.
+- Word: Shift+Enter starts a new line in the same paragraph; it started a new paragraph.
+- Word: with the formatting marks showing, the first letter typed in a new header keeps the cursor in the header; it went to the text and Tab did nothing.
+- Spelling: the built-in dictionary takes 520 KB in place of 1,158 KB in the package, and half the download. A word list of your own (`spellDictionaryUrl`) stays one word per line.
 
 ## 0.7.0 — 2026-12-30
 

@@ -69,7 +69,9 @@ export function attach(el) {
   let goalX = null;
   let reveal = false;
 
-  const spanText = (s) => (s.firstChild && s.firstChild.nodeType === 3 ? s.firstChild.data : "");
+  /** A tab is painted as an empty span as wide as it reaches, or as its leader (a contents line's dots). */
+  const isTab = (s) => s.classList.contains("dve-print-leader") || (s.dataset.run !== undefined && !s.firstElementChild && !s.textContent);
+  const spanText = (s) => (isTab(s) ? "\t" : s.firstChild && s.firstChild.nodeType === 3 ? s.firstChild.data : "");
   const cpLen = (s) => {
     let n = 0;
     for (const _ of s) n++;
@@ -100,13 +102,15 @@ export function attach(el) {
   /**
    * Rendered spans of a paragraph in order, with cumulative char starts. A wrapped line's `data-trail` counts
    * the source spaces it breaks at, which are not painted: they are counted here so positions after a wrap
-   * line up with the model (#1044). A position inside that gap reads as the end of the wrapped line.
+   * line up with the model (#1044). A position inside that gap reads as the end of the wrapped line. `data-brk` marks a
+   * line that ends at a break typed into the text, which is a character of its own. `tail` is both, as text.
    */
   const shownIndex = (bid) => {
     let acc = 0;
     const list = [];
     for (const b of blocksOf(bid)) {
       for (const line of b.querySelectorAll(".dve-print-line")) {
+        const before = list.length;
         for (const s of line.children) {
           if (s.tagName !== "SPAN") continue;
           const t = spanText(s);
@@ -115,14 +119,35 @@ export function attach(el) {
           list.push({ s, start: acc, n });
           acc += n;
         }
-        acc += Number(line.dataset.trail) || 0;
+        // An empty line after a break: the caret can stand on it.
+        if (acc && list.length === before) list.push({ s: line, start: acc, n: 0 });
+        const tail = " ".repeat(Number(line.dataset.trail) || 0) + (line.dataset.brk === undefined ? "" : "\n");
+        if (tail && list.length) list[list.length - 1].tail = tail;
+        acc += tail.length;
       }
     }
     return { list, total: acc };
   };
+  /** The box of a tab: as wide as it reaches and as tall as the text beside it (its own span is empty). */
+  const tabRect = (span) => {
+    const { left, right } = span.getBoundingClientRect();
+    let by = span.previousElementSibling;
+    while (by && (by.tagName !== "SPAN" || isTab(by) || !spanText(by))) by = by.previousElementSibling;
+    if (!by) for (by = span.nextElementSibling; by && (by.tagName !== "SPAN" || isTab(by) || !spanText(by)); ) by = by.nextElementSibling;
+    const { top, bottom } = (by || span.parentNode).getBoundingClientRect();
+    return { left, right, top, bottom };
+  };
   /** Client rect of the boundary before code point `ci` of a span (after the last one when ci == n). */
   const boundaryRect = (span, ci) => {
+    if (isTab(span)) {
+      const b = tabRect(span);
+      return { x: ci ? b.right : b.left, top: b.top, h: b.bottom - b.top };
+    }
     const node = span.firstChild;
+    if (span.classList.contains("dve-print-line")) {
+      const b = span.getBoundingClientRect();
+      return { x: b.left, top: b.top, h: b.height };
+    }
     const cps = Array.from(node.data);
     let u = 0;
     for (let i = 0; i < Math.min(ci, cps.length); i++) u += cps[i].length;
@@ -194,10 +219,9 @@ export function attach(el) {
       const pEnd = bid === to.bid ? to.shown : total;
       let chunk = "";
       for (const e of list) {
-        if (e.start + e.n <= pStart || e.start >= pEnd) continue;
-        const t = spanText(e.s);
+        const t = spanText(e.s) + (e.tail || "");
         const s0 = cpToUtf16(t, Math.max(0, pStart - e.start));
-        const s1 = cpToUtf16(t, Math.min(e.n, pEnd - e.start));
+        const s1 = cpToUtf16(t, Math.max(0, pEnd - e.start));
         chunk += t.slice(s0, s1);
       }
       parts.push(chunk);
@@ -304,9 +328,15 @@ export function attach(el) {
       const byLine = new Map();
       for (const e of list) {
         if (e.start + e.n <= pStart || e.start >= pEnd) continue;
+        const lineEl = e.s.parentNode;
+        let arr = byLine.get(lineEl);
+        if (!arr) { arr = []; byLine.set(lineEl, arr); }
+        if (isTab(e.s)) {
+          arr.push(tabRect(e.s));
+          continue;
+        }
         const tn = e.s.firstChild;
         if (!tn || tn.nodeType !== 3) continue;
-        const lineEl = e.s.parentNode;
         const s0 = cpToUtf16(tn.data, Math.max(0, pStart - e.start));
         const s1 = cpToUtf16(tn.data, Math.min(e.n, pEnd - e.start));
         // setEnd throws only for an offset past the node (a stale index against a text node mid-repaint): skip it.
@@ -314,8 +344,6 @@ export function attach(el) {
         const rng = document.createRange();
         rng.setStart(tn, s0);
         rng.setEnd(tn, s1);
-        let arr = byLine.get(lineEl);
-        if (!arr) { arr = []; byLine.set(lineEl, arr); }
         for (const r of rng.getClientRects()) {
           if (r.width >= 0.5 && r.height >= 1) arr.push(r);
         }
@@ -342,6 +370,8 @@ export function attach(el) {
     const mine = new Set(spansOf(line));
     const first = list.findIndex((e) => mine.has(e.s));
     if (first < 0) {
+      const own = list.find((e) => e.s === line);
+      if (own) return { bid, shown: own.start, total, lineStart: false };
       const before = list.length ? list[list.length - 1].start + list[list.length - 1].n : 0;
       return { bid, shown: before, total, lineStart: false };
     }
@@ -468,11 +498,7 @@ export function attach(el) {
     }
     const next = list[k + 1];
     // Before the first letter of a list item: at the text, not against its number.
-    const gap = e.s.nextElementSibling;
-    if (t === labelled && t === e.start + e.n && gap && gap.tagName === "SPAN" && !spanText(gap)) {
-      if (next && next.s.parentNode === e.s.parentNode) return boundaryRect(next.s, 0);
-      return { ...boundaryRect(e.s, e.n), x: gap.getBoundingClientRect().right };
-    }
+    if (t === labelled && t === e.start + e.n && next && next.s.parentNode === e.s.parentNode) return boundaryRect(next.s, 0);
     if (lineStart && next && t === e.start + e.n && next.s.parentNode !== e.s.parentNode) e = next;
     return boundaryRect(e.s, Math.max(0, Math.min(e.n, t - e.start)));
   };
@@ -573,6 +599,7 @@ export function attach(el) {
     if (move && caret) announceCaret(el, move, caretLine(), selText());
   };
 
+  let placed = null; // the caret as setFromK last put it, until something else moves it
   const setFromK = (k, keepGoal, runs) => {
     caretK = k || null;
     if (runs !== undefined) caretRuns = runs || null;
@@ -589,10 +616,19 @@ export function attach(el) {
     const shown = labelled + chars;
     if (caret && caret.bid !== bid) lineStart = lineEnd = false;
     caret = { bid, shown };
+    placed = caret;
     updateSel();
     drawHighlights();
     place(true);
     speakCaret();
+  };
+  /** The page changed under a caret the engine placed: a list number before it can have grown, or the text be new. */
+  const reindex = () => {
+    if (!caret || caret !== placed || !caretK || caretK[0] !== caret.bid) return;
+    const { total } = shownIndex(caret.bid);
+    if (!total) return;
+    labelled = Math.max(0, total - caretK[2]);
+    caret.shown = labelled + caretK[1];
   };
 
   const syncModel = async (hit) => {
@@ -615,7 +651,7 @@ export function attach(el) {
   /** Select the word around the given hit position. */
   const selectWord = async (hit) => {
     const { list, total } = shownIndex(hit.bid);
-    const text = list.map((e) => spanText(e.s)).join("");
+    const text = list.map((e) => spanText(e.s) + (e.tail || "")).join("");
     const pos = Math.min(hit.shown, Array.from(text).length);
     // The engine's word rules (UAX #29, the same list Ctrl+Arrow walks), trailing spaces left out.
     const { w: [start, end] } = await el.shellAction("docx-word-at", JSON.stringify({ text, at: pos }));
@@ -1130,6 +1166,7 @@ export function attach(el) {
     blockMap = null;
     if (appendOnly(records)) return;
     if (anchor) rehold();
+    else reindex();
     updateSel(); place(true); drawHighlights();
     story?.place();
     if (el._nxPicked) pictures.painted();

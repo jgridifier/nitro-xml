@@ -304,7 +304,10 @@ pub fn layout_paragraph(
             advance
         };
     }
-    let force_final_line = lines.is_empty();
+    // Word stands the paragraph mark on a line of its own after a break that ends the text.
+    let after_break = lines.last().and_then(|l| l.ends.as_deref()) == Some("line")
+        && paragraph.spacing_rule != super::input::SpacingRule::Reference;
+    let force_final_line = lines.is_empty() || after_break;
     flush_paragraph_line(
         &mut box_state,
         &mut placed,

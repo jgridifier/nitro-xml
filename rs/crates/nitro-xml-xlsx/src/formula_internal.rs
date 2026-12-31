@@ -120,6 +120,64 @@ pub fn translate_formula(formula: &str, d_row: i32, d_col: i32) -> String {
     join_tokens(&tokens)
 }
 
+/// The formula of a cell copied from `from` and pasted transposed at `to` (row, column): what was `n` rows below the
+/// cell is now `n` columns to its right, and the other way round. A reference that is fixed both ways (`$A$1`) stays.
+pub fn transpose_formula(formula: &str, from: (u32, u32), to: (u32, u32)) -> String {
+    let Some(mut tokens) = safe_tokens(formula) else {
+        return formula.to_owned();
+    };
+    let (from, to) = ((from.0 as i32, from.1 as i32), (to.0 as i32, to.1 as i32));
+    for token in tokens.iter_mut().filter(|t| t.kind == TokenKind::Ref) {
+        let Some(spec) = token.ref_spec.clone() else {
+            continue;
+        };
+        let fixed = |c: &RefCorner| match spec.kind {
+            RefKind::Cols => c.col_abs,
+            RefKind::Rows => c.row_abs,
+            _ => c.col_abs && c.row_abs,
+        };
+        if fixed(&spec.start) && fixed(&spec.end) {
+            continue;
+        }
+        let turn = |c: RefCorner| {
+            let row = if c.col_abs {
+                c.col
+            } else {
+                to.0 + c.col - from.1
+            };
+            let col = if c.row_abs {
+                c.row
+            } else {
+                to.1 + c.row - from.0
+            };
+            let (row, col) = match spec.kind {
+                RefKind::Cols => (row, 0),
+                RefKind::Rows => (0, col),
+                _ => (row, col),
+            };
+            ((0..=MAX_ROW as i32).contains(&row) && (0..=MAX_COL as i32).contains(&col)).then_some(
+                RefCorner {
+                    row,
+                    col,
+                    row_abs: c.col_abs,
+                    col_abs: c.row_abs,
+                },
+            )
+        };
+        let kind = match spec.kind {
+            RefKind::Cols => RefKind::Rows,
+            RefKind::Rows => RefKind::Cols,
+            kind => kind,
+        };
+        let next = match (turn(spec.start), turn(spec.end)) {
+            (Some(start), Some(end)) => Some(RefSpec { kind, start, end }),
+            _ => None,
+        };
+        token.text = rewrite_ref(&token.prefix, token.spill, next.as_ref());
+    }
+    join_tokens(&tokens)
+}
+
 fn same_spec(a: &RefSpec, b: &RefSpec) -> bool {
     a.kind == b.kind
         && a.start.row == b.start.row

@@ -761,7 +761,11 @@ pub fn source_json(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> Value {
     if let Some((s, i)) = super::pivot_slicers::named(host, &at) {
         let pivot = &host.sheets[s].pivot_tables[i];
         return match super::pivots::def_of(pivot) {
-            Ok(def) => json!({ "name": pivot.name, "fields": def.fields, "at": at }),
+            Ok(def) => {
+                // A calculated field has no items to press.
+                let columns = &def.fields[..def.fields.len() - def.calcs.len()];
+                json!({ "name": pivot.name, "fields": columns, "at": at })
+            }
             Err(e) => json!({ "message": e.to_string() }),
         };
     }

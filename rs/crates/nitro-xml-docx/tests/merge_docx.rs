@@ -1016,3 +1016,738 @@ fn a_header_added_here_arrives_with_its_section_under_a_free_name() {
     assert!(pkg.content_type(&part).is_some());
     DocxEditor::open(&bytes).unwrap();
 }
+
+// ---------------------------------------------------------------- lists, styles, settings, moves
+
+const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+/// A two-level numbered list definition with Word's `nsid` for it.
+fn list_def(id: u32, nsid: &str, fmt: &str, text: &str, left: u32) -> String {
+    format!(
+        "<w:abstractNum w:abstractNumId=\"{id}\"><w:nsid w:val=\"{nsid}\"/><w:multiLevelType w:val=\"multilevel\"/>\
+         <w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{fmt}\"/><w:lvlText w:val=\"{text}\"/><w:lvlJc w:val=\"left\"/>\
+         <w:pPr><w:ind w:left=\"{left}\" w:hanging=\"360\"/></w:pPr></w:lvl>\
+         <w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"lowerLetter\"/><w:lvlText w:val=\"%2.\"/><w:lvlJc w:val=\"left\"/>\
+         <w:pPr><w:ind w:left=\"1440\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum>"
+    )
+}
+
+fn with_numbering(bytes: &[u8], inner: &str) -> Vec<u8> {
+    let xml = format!("<w:numbering xmlns:w=\"{W_NS}\">{inner}</w:numbering>");
+    let mut w = PackageWriter::open(bytes).unwrap();
+    if Package::open(bytes).unwrap().has("word/numbering.xml") {
+        w.replace("word/numbering.xml", xml.into_bytes());
+        return w.finish().unwrap();
+    }
+    w.add_text(
+        "word/numbering.xml",
+        xml,
+        Some("application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"),
+    );
+    let rels = relationships_part_for("word/document.xml");
+    let r = part_text(bytes, &rels).replace(
+        "</Relationships>",
+        "<Relationship Id=\"rId900\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/></Relationships>",
+    );
+    w.replace(&rels, r.into_bytes());
+    w.finish().unwrap()
+}
+
+fn num(id: u32, abs: u32) -> String {
+    format!("<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{abs}\"/></w:num>")
+}
+
+#[test]
+fn a_list_changed_on_each_side_keeps_both_changes() {
+    // Catches: a list's new number format or indent lost because the other side saved first, or
+    // put into another list because Word renumbered the definitions when it saved.
+    let base = with_numbering(
+        &fixture("generated/docx/pages_10.docx"),
+        &format!(
+            "{}{}{}{}",
+            list_def(0, "0A0A0A0A", "decimal", "%1.", 720),
+            list_def(1, "0B0B0B0B", "bullet", "-", 720),
+            num(1, 0),
+            num(2, 1)
+        ),
+    );
+    // Here: roman numbers on the first level of list 1, and a wider second level.
+    let mine = rewrite(
+        &base,
+        &|_, x| {
+            x.replacen("\"decimal\"", "\"upperRoman\"", 1)
+                .replacen("\"%1.\"", "\"%1)\"", 1)
+                .replacen("w:left=\"1440\"", "w:left=\"2000\"", 1)
+        },
+        &["word/numbering.xml"],
+    );
+    // There: Word put a new list first and renumbered; the first level of list 1 moved right and
+    // turned bold.
+    let theirs = with_numbering(
+        &base,
+        &format!(
+            "{}{}{}{}{}{}",
+            list_def(0, "01010101", "decimal", "%1", 100),
+            list_def(1, "0A0A0A0A", "decimal", "%1.", 1080).replacen(
+                "</w:pPr></w:lvl>",
+                "</w:pPr><w:rPr><w:b/></w:rPr></w:lvl>",
+                1
+            ),
+            list_def(2, "0B0B0B0B", "bullet", "-", 720),
+            num(1, 1),
+            num(2, 2),
+            num(3, 0)
+        ),
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(report["applied"]["listsChanged"], 1, "{report}");
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let want = part_text(&theirs, "word/numbering.xml");
+    let list1 = want.find("0A0A0A0A").unwrap();
+    let want = format!(
+        "{}{}",
+        &want[..list1],
+        want[list1..]
+            .replacen("\"decimal\"", "\"upperRoman\"", 1)
+            .replacen("\"%1.\"", "\"%1)\"", 1)
+            .replacen("w:left=\"1440\"", "w:left=\"2000\"", 1)
+    );
+    assert_eq!(part_text(&bytes, "word/numbering.xml"), want);
+    DocxEditor::open(&bytes).unwrap();
+}
+
+#[test]
+fn a_list_changed_here_and_renumbered_there_keeps_words_numbers() {
+    // Catches: a list only this side changed bringing its old definition number with it, so two
+    // definitions share one number (Word shows the wrong list or repairs the file).
+    let base = with_numbering(
+        &fixture("generated/docx/pages_10.docx"),
+        &format!(
+            "{}{}",
+            list_def(0, "0A0A0A0A", "decimal", "%1.", 720),
+            num(1, 0)
+        ),
+    );
+    let mine = rewrite(
+        &base,
+        &|_, x| x.replacen("\"decimal\"", "\"upperRoman\"", 1),
+        &["word/numbering.xml"],
+    );
+    let theirs = with_numbering(
+        &base,
+        &format!(
+            "{}{}{}{}",
+            list_def(0, "01010101", "bullet", "-", 100),
+            list_def(1, "0A0A0A0A", "decimal", "%1.", 720),
+            num(1, 1),
+            num(2, 0)
+        ),
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(report["applied"]["listsChanged"], 1, "{report}");
+    assert_eq!(
+        part_text(&bytes, "word/numbering.xml"),
+        part_text(&theirs, "word/numbering.xml").replacen("\"decimal\"", "\"upperRoman\"", 1)
+    );
+}
+
+#[test]
+fn a_list_setting_changed_on_both_sides_is_one_conflict() {
+    // Catches: the same level's number format merged half from each side, or a clash not listed.
+    let base = with_numbering(
+        &fixture("generated/docx/pages_10.docx"),
+        &format!(
+            "{}{}",
+            list_def(0, "0A0A0A0A", "decimal", "%1.", 720),
+            num(4, 0)
+        ),
+    );
+    let set = |fmt: &'static str, text: &'static str| {
+        rewrite(
+            &base,
+            &move |_, x| {
+                x.replacen("\"decimal\"", &format!("\"{fmt}\""), 1)
+                    .replacen("\"%1.\"", &format!("\"{text}\""), 1)
+            },
+            &["word/numbering.xml"],
+        )
+    };
+    let (mine, theirs) = (set("upperRoman", "%1."), set("upperLetter", "(%1)"));
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let c = &report["conflicts"][0];
+    assert_eq!(report["conflictCount"], 1, "{report}");
+    assert_eq!(c["kind"], "listChangedBothSides", "{report}");
+    assert_eq!(c["numId"], "4");
+    assert_eq!(c["settings"], json!(["lvl:0/number"]));
+    assert_eq!(
+        part_text(&bytes, "word/numbering.xml"),
+        part_text(&theirs, "word/numbering.xml")
+    );
+    let (bytes, _) = merge(&base, &mine, &theirs, Prefer::Mine);
+    assert_eq!(
+        part_text(&bytes, "word/numbering.xml"),
+        part_text(&mine, "word/numbering.xml")
+    );
+}
+
+#[test]
+fn a_list_pointed_at_a_new_definition_here_brings_it_along() {
+    // Catches: Define New Multilevel List on an existing list (its `w:num` points at a definition
+    // made here) leaving the list on a definition of the other side with the same id.
+    let first = format!(
+        "{}{}",
+        list_def(0, "0A0A0A0A", "decimal", "%1.", 720),
+        num(1, 0)
+    );
+    let base = with_numbering(&fixture("generated/docx/pages_10.docx"), &first);
+    let two = |nsid: &str, fmt: &str, nums: &str| {
+        with_numbering(
+            &base,
+            &format!(
+                "{}{}{nums}",
+                list_def(0, "0A0A0A0A", "decimal", "%1.", 720),
+                list_def(1, nsid, fmt, "%1", 300)
+            ),
+        )
+    };
+    let mine = two("0C0C0C0C", "upperRoman", &num(1, 1));
+    let theirs = two(
+        "0D0D0D0D",
+        "upperLetter",
+        &format!("{}{}", num(1, 0), num(2, 1)),
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let xml = part_text(&bytes, "word/numbering.xml");
+    assert!(
+        xml.contains("0C0C0C0C") && xml.contains("0D0D0D0D"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"2\"/></w:num>"),
+        "{xml}"
+    );
+    assert!(xml.contains("<w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>"));
+    assert!(xml.rfind("<w:abstractNum ").unwrap() < xml.find("<w:num ").unwrap());
+    assert_eq!(report["conflictCount"], 0, "{report}");
+}
+
+const STYLES: &str = "word/styles.xml";
+
+/// Replace the definition of style `id` in the styles part.
+fn set_style(bytes: &[u8], id: &str, inner: &str) -> Vec<u8> {
+    rewrite(
+        bytes,
+        &|_, x| {
+            let at = x.find(&format!("w:styleId=\"{id}\"")).unwrap();
+            let from = at + x[at..].find('>').unwrap() + 1;
+            let to = from + x[from..].find("</w:style>").unwrap();
+            format!("{}{inner}{}", &x[..from], &x[to..])
+        },
+        &[STYLES],
+    )
+}
+
+fn style_of(bytes: &[u8], id: &str) -> String {
+    let x = part_text(bytes, STYLES);
+    let at = x.find(&format!("w:styleId=\"{id}\"")).unwrap();
+    let from = at + x[at..].find('>').unwrap() + 1;
+    x[from..from + x[from..].find("</w:style>").unwrap()].to_owned()
+}
+
+#[test]
+fn a_style_changed_on_each_side_keeps_both_changes() {
+    // Catches: a heading's new color here lost because someone made it larger there, or a style
+    // property written out of Word's order.
+    let base = fixture("real/docx/python-docx-comments-rich-para.docx");
+    let id = "Heading2";
+    let name = "<w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/>";
+    let base = set_style(
+        &base,
+        id,
+        &format!("{name}<w:pPr><w:keepNext/><w:spacing w:before=\"480\" w:after=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr>"),
+    );
+    let mine = set_style(
+        &base,
+        id,
+        &format!("{name}<w:pPr><w:keepNext/><w:spacing w:before=\"480\" w:after=\"120\"/></w:pPr><w:rPr><w:b/><w:color w:val=\"C00000\"/><w:sz w:val=\"28\"/></w:rPr>"),
+    );
+    let theirs = set_style(
+        &base,
+        id,
+        &format!("{name}<w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"0\"/><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr>"),
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(report["applied"]["stylesChanged"], 1, "{report}");
+    assert_eq!(
+        style_of(&bytes, id),
+        format!("{name}<w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:b/><w:color w:val=\"C00000\"/><w:sz w:val=\"36\"/></w:rPr>")
+    );
+
+    let theirs = set_style(
+        &theirs,
+        id,
+        &format!("{name}<w:rPr><w:b/><w:color w:val=\"00B050\"/></w:rPr>"),
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let c = &report["conflicts"][0];
+    assert_eq!(c["kind"], "styleChangedBothSides", "{report}");
+    assert_eq!(c["style"], id);
+    assert_eq!(c["name"], "heading 2");
+    assert!(c["settings"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("rPr/color")));
+    assert!(style_of(&bytes, id).contains("00B050"));
+}
+
+#[test]
+fn settings_and_theme_changed_here_are_carried() {
+    // Catches: Track Changes turned on, or the theme's accent color picked, here being dropped
+    // (they were only listed), or one side's setting replacing the whole part.
+    let base = fixture("real/docx/python-docx-blk-paras-and-tables.docx");
+    let mut pkg = Package::open(&base).unwrap();
+    let theme = pkg
+        .part_names()
+        .find(|n| n.contains("theme/theme"))
+        .unwrap()
+        .to_owned();
+    let settings = "word/settings.xml";
+    let accent = |x: &str, name: &str, to: &str| {
+        let at = x.find(&format!("<a:{name}>")).unwrap();
+        let v = at + x[at..].find("val=\"").unwrap() + 5;
+        format!("{}{to}{}", &x[..v], &x[v + 6..])
+    };
+    let t0 = pkg.text(&theme).unwrap().unwrap().to_owned();
+    let s0 = pkg.text(settings).unwrap().unwrap().to_owned();
+    let tab = s0
+        .find("<w:defaultTabStop")
+        .expect("the fixture sets tab stops");
+    let mine = rewrite(
+        &base,
+        &|p, _| {
+            if p == settings {
+                format!("{}<w:trackRevisions/>{}", &s0[..tab], &s0[tab..])
+            } else {
+                accent(&t0, "accent1", "112233")
+            }
+        },
+        &[settings, &theme],
+    );
+    let theirs = rewrite(
+        &base,
+        &|p, x| {
+            if p == settings {
+                x.replacen(
+                    "<w:defaultTabStop w:val=\"720\"/>",
+                    "<w:defaultTabStop w:val=\"360\"/>",
+                    1,
+                )
+            } else {
+                accent(&x, "accent2", "445566")
+            }
+        },
+        &[settings, &theme],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let s = part_text(&bytes, settings);
+    assert!(
+        s.contains("<w:trackRevisions/><w:defaultTabStop w:val=\"360\"/>"),
+        "{s}"
+    );
+    let t = part_text(&bytes, &theme);
+    assert!(t.contains("112233") && t.contains("445566"), "{t}");
+}
+
+#[test]
+fn page_color_picked_here_is_carried() {
+    // Catches: the page color, which sits beside the body, dropped without a word.
+    let base = fixture("generated/docx/pages_10.docx");
+    let color = |c: &str| {
+        let bg = format!("<w:background w:color=\"{c}\"/><w:body>");
+        rewrite(
+            &base,
+            &move |_, x| x.replacen("<w:body>", &bg, 1),
+            &["word/document.xml"],
+        )
+    };
+    let mine = color("FFF2CC");
+    let theirs = edit(
+        &base,
+        &[(
+            "setParagraphText",
+            json!({"blockIndex": block_of(&base, "Page 8 seed=4"), "text": "There"}),
+        )],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert!(part_text(&bytes, "word/document.xml").contains("<w:background w:color=\"FFF2CC\"/>"));
+    assert!(texts(&bytes).contains(&"There".into()));
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    let (_, report) = merge(&base, &mine, &color("DDEBF7"), Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 1, "{report}");
+}
+
+/// Move the paragraph holding `text` to just before the one holding `before` (cut and paste), as
+/// Word or this editor saves it. `fresh` gives it a new paragraph id.
+fn move_para(bytes: &[u8], text: &str, before: &str, fresh: bool) -> Vec<u8> {
+    let find = |x: &str, t: &str| {
+        let at = x
+            .find(&format!(">{t}<"))
+            .unwrap_or_else(|| panic!("no {t}"));
+        let from = x[..at].rfind("<w:p>").max(x[..at].rfind("<w:p ")).unwrap();
+        (from, at + x[at..].find("</w:p>").unwrap() + 6)
+    };
+    rewrite(
+        bytes,
+        &|_, x| {
+            let (a, b) = find(&x, text);
+            let mut p = x[a..b].to_owned();
+            if fresh {
+                let id = p.find("w14:paraId=\"").unwrap() + 12;
+                p.replace_range(id..id + 8, "7ABCDEF0");
+            }
+            let rest = format!("{}{}", &x[..a], &x[b..]);
+            let (to, _) = find(&rest, before);
+            format!("{}{p}{}", &rest[..to], &rest[to..])
+        },
+        &["word/document.xml"],
+    )
+}
+
+/// The generated ten-page file with every paragraph's id written out.
+fn with_ids() -> Vec<u8> {
+    word_like_ids(&fixture("generated/docx/pages_10.docx"), 7)
+}
+
+fn order(bytes: &[u8]) -> Vec<String> {
+    texts(bytes)
+        .into_iter()
+        .filter(|t| t.starts_with("Page ") || t.starts_with("There"))
+        .collect()
+}
+
+fn page(n: u32) -> String {
+    format!("Page {n} seed=4")
+}
+
+#[test]
+fn a_paragraph_moved_here_takes_the_other_sides_edit_with_it() {
+    // Catches: a move made here undone by the merge, or the moved paragraph arriving with its old
+    // text (or twice) after the other side rewrote it.
+    let base = with_ids();
+    for fresh in [false, true] {
+        let mine = move_para(&base, &page(3), &page(7), fresh);
+        let theirs = set_body_text(&base, &page(3), "There: page 3 rewritten");
+        let theirs = set_body_text(&theirs, &page(8), "There: page 8");
+        let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+        let mut want: Vec<String> = (1..=10).map(page).collect();
+        want[7] = "There: page 8".into();
+        want.remove(2);
+        want.insert(5, "There: page 3 rewritten".into());
+        assert_eq!(order(&bytes), want, "fresh id: {fresh}, {report}");
+        assert_eq!(texts(&bytes).len(), texts(&base).len());
+        assert_eq!(report["applied"]["blocksMoved"], 1, "{report}");
+        assert_eq!(report["conflictCount"], 0, "{report}");
+        assert!(
+            report["unmerged"].as_array().unwrap().is_empty(),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn an_edit_here_follows_a_paragraph_moved_there() {
+    // Catches: an edit lost, or a second copy left behind, because Word gave the pasted paragraph
+    // a new id.
+    let base = with_ids();
+    for fresh in [false, true] {
+        let theirs = move_para(&base, &page(9), &page(2), fresh);
+        let mine = set_body_text(&base, &page(9), "There now: nine");
+        let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+        let got = order(&bytes);
+        assert_eq!(got[1], "There now: nine", "fresh id: {fresh}, {got:?}");
+        assert_eq!(got.len(), 10, "{got:?}");
+        assert_eq!(report["conflictCount"], 0, "{report}");
+    }
+}
+
+#[test]
+fn paragraphs_moved_on_both_sides() {
+    // Catches: two different moves of different paragraphs losing one of them, and two moves of
+    // the same paragraph merged into two copies or without a conflict.
+    let base = with_ids();
+    let mine = move_para(&base, &page(2), &page(9), false);
+    let theirs = move_para(&base, &page(6), &page(4), false);
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let want: Vec<String> = [1, 3, 6, 4, 5, 7, 8, 2, 9, 10].map(page).to_vec();
+    assert_eq!(order(&bytes), want, "{report}");
+    assert_eq!(report["conflictCount"], 0, "{report}");
+
+    // The same move on both sides is no conflict.
+    let (bytes, report) = merge(
+        &base,
+        &set_body_text(&mine, &page(10), "There: ten"),
+        &mine,
+        Prefer::Theirs,
+    );
+    assert_eq!(order(&bytes)[7], page(2));
+    assert_eq!(report["conflictCount"], 0, "{report}");
+
+    let theirs = move_para(&base, &page(2), &page(5), false);
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(order(&bytes), order(&theirs), "{report}");
+    assert_eq!(report["conflicts"][0]["kind"], "movedBothSides", "{report}");
+    let (bytes, _) = merge(&base, &mine, &theirs, Prefer::Mine);
+    assert_eq!(order(&bytes), order(&mine));
+}
+
+#[test]
+fn a_paragraph_moved_on_one_side_and_deleted_on_the_other_is_a_conflict() {
+    // Catches: text one side moved to keep it gone without a word because the other deleted it.
+    let base = with_ids();
+    let moved = move_para(&base, &page(2), &page(9), false);
+    let deleted = rewrite(
+        &base,
+        &|_, x| {
+            let at = x.find(&format!(">{}<", page(2))).unwrap();
+            let from = x[..at].rfind("<w:p ").unwrap();
+            let to = at + x[at..].find("</w:p>").unwrap() + 6;
+            format!("{}{}", &x[..from], &x[to..])
+        },
+        &["word/document.xml"],
+    );
+    let (bytes, report) = merge(&base, &moved, &deleted, Prefer::Theirs);
+    assert_eq!(
+        report["conflicts"][0]["kind"], "deletedThereMovedHere",
+        "{report}"
+    );
+    assert!(!order(&bytes).contains(&page(2)));
+    let (bytes, _) = merge(&base, &moved, &deleted, Prefer::Mine);
+    assert_eq!(order(&bytes), order(&moved));
+
+    let (bytes, report) = merge(&base, &deleted, &moved, Prefer::Theirs);
+    assert_eq!(
+        report["conflicts"][0]["kind"], "deletedHereMovedThere",
+        "{report}"
+    );
+    assert_eq!(order(&bytes), order(&moved));
+}
+
+#[test]
+fn renumbered_relationships_are_not_a_change() {
+    // Catches: a false conflict on a paragraph with a link or picture because Word gave its
+    // relationships new ids when it saved.
+    let base = fixture("real/docx/python-docx-having-images.docx");
+    let rels = relationships_part_for("word/document.xml");
+    let renumber = |x: String| {
+        let mut out = x;
+        for n in (1..40).rev() {
+            out = out.replace(&format!("\"rId{n}\""), &format!("\"rId{}\"", n + 50));
+        }
+        out
+    };
+    let theirs = rewrite(&base, &|_, x| renumber(x), &["word/document.xml", &rels]);
+    // Here: the paragraph with the picture is centred.
+    let mine = rewrite(
+        &base,
+        &|_, x| {
+            let at = x.find("<w:drawing>").unwrap();
+            let p = x[..at].rfind("<w:p ").max(x[..at].rfind("<w:p>")).unwrap();
+            let gt = p + x[p..].find('>').unwrap() + 1;
+            assert!(!x[gt..].starts_with("<w:pPr"), "the paragraph has settings");
+            format!(
+                "{}<w:pPr><w:jc w:val=\"center\"/></w:pPr>{}",
+                &x[..gt],
+                &x[gt..]
+            )
+        },
+        &["word/document.xml"],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(report["applied"]["blocksChanged"], 1, "{report}");
+    assert_eq!(report["applied"]["media"], 0, "{report}");
+    let doc = part_text(&bytes, "word/document.xml");
+    assert!(doc.contains("<w:jc w:val=\"center\"/>"));
+    assert!(!doc.contains("r:embed=\"rId4\""), "{doc}");
+}
+
+/// Spans of the paragraphs directly in the body, which starts at `body`.
+fn top_paragraphs(doc: &str, body: usize) -> Vec<(usize, usize)> {
+    let (mut out, mut depth, mut start, mut at) = (Vec::new(), 0usize, 0usize, body);
+    while let Some(lt) = doc[at..].find('<').map(|k| at + k) {
+        let gt = lt + doc[lt..].find('>').unwrap() + 1;
+        let tag = &doc[lt..gt];
+        at = gt;
+        if tag.starts_with("</") {
+            if depth == 0 {
+                break;
+            }
+            depth -= 1;
+            if depth == 0 && tag == "</w:p>" {
+                out.push((start, gt));
+            }
+        } else if !tag.ends_with("/>") {
+            if depth == 0 {
+                start = lt;
+            }
+            depth += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn corpus_lists_styles_and_moves_merge_on_real_word_files() {
+    // Catches: the list, style and move merge losing either side, or writing a file that does not
+    // open, on documents saved by Word and other tools.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/real/docx");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".docx") || n.ends_with(".docm"))
+        .collect();
+    names.sort();
+    // The first element `open`...`close` of `x` after `from`.
+    fn span(x: &str, from: usize, open: &str, close: &str) -> Option<(usize, usize)> {
+        let a = from + x[from..].find(open)?;
+        Some((a, a + x[a..].find(close)? + close.len()))
+    }
+    let (mut styled, mut listed, mut moved) = (0, 0, 0);
+    for name in names {
+        let base = std::fs::read(dir.join(&name)).unwrap();
+        if DocxEditor::open(&base).is_err() {
+            continue;
+        }
+        let has = |p: &str| Package::open(&base).unwrap().has(p);
+        let mut parts = vec!["word/document.xml"];
+        // Default paragraph style: spacing here, alignment there.
+        let style = part_text(&base, STYLES);
+        let style_at = style
+            .find("w:default=\"1\"")
+            .and_then(|a| Some(a + style[a..].find("</w:style>")?))
+            .filter(|at| {
+                let from = style[..*at].rfind("<w:style ").unwrap();
+                !style[from..*at].contains("<w:pPr") && !style[from..*at].contains("<w:rPr")
+            });
+        if style_at.is_some() {
+            parts.push(STYLES);
+        }
+        // First list with two levels: the first level's indent here, the second's text there.
+        let lists = if has("word/numbering.xml") {
+            part_text(&base, "word/numbering.xml")
+        } else {
+            String::new()
+        };
+        let list_at = span(&lists, 0, "<w:abstractNum ", "</w:abstractNum>").and_then(|(a, _)| {
+            let l0 = span(&lists, a, "<w:lvl ", "</w:lvl>")?;
+            let l1 = span(&lists, l0.1, "<w:lvl ", "</w:lvl>")?;
+            let ind = span(&lists[..l0.1], l0.0, "<w:ind ", "/>")?;
+            let text = span(&lists[..l1.1], l1.0, "<w:lvlText ", "/>")?;
+            Some((ind, text))
+        });
+        if list_at.is_some() {
+            parts.push("word/numbering.xml");
+        }
+        let put =
+            |x: &str, (a, b): (usize, usize), new: &str| format!("{}{new}{}", &x[..a], &x[b..]);
+        // The last top-level paragraph with text moves up to the front here.
+        let doc = part_text(&word_like_ids(&base, 11), "word/document.xml");
+        let body = doc.find("<w:body>").unwrap() + 8;
+        let last = top_paragraphs(&doc, body)
+            .into_iter()
+            .rfind(|&(i, e)| {
+                let p = &doc[i..e];
+                p.contains("</w:t>") && !p.contains("w:sectPr") && !p.contains("<w:pict")
+            })
+            .filter(|(i, _)| *i > body && doc[body..*i].contains("</w:t>"));
+        let based = {
+            let d = doc.clone();
+            rewrite(&base, &move |_, _| d.clone(), &["word/document.xml"])
+        };
+        let mine = rewrite(
+            &based,
+            &|p, x| match p {
+                STYLES => {
+                    let at = style_at.unwrap();
+                    put(&x, (at, at), "<w:pPr><w:spacing w:after=\"77\"/></w:pPr>")
+                }
+                "word/numbering.xml" => put(
+                    &x,
+                    list_at.unwrap().0,
+                    "<w:ind w:left=\"777\" w:hanging=\"77\"/>",
+                ),
+                _ => match last {
+                    Some((a, b)) => {
+                        let p = x[a..b].to_owned();
+                        let rest = put(&x, (a, b), "");
+                        put(&rest, (body, body), &p)
+                    }
+                    None => x,
+                },
+            },
+            &parts,
+        );
+        let theirs = rewrite(
+            &based,
+            &|p, x| match p {
+                STYLES => {
+                    let at = style_at.unwrap();
+                    put(&x, (at, at), "<w:pPr><w:jc w:val=\"both\"/></w:pPr>")
+                }
+                "word/numbering.xml" => {
+                    put(&x, list_at.unwrap().1, "<w:lvlText w:val=\"THEIRS\"/>")
+                }
+                _ => match last {
+                    Some((a, b)) => {
+                        let t = a + x[a..b].rfind("</w:t>").unwrap();
+                        put(&x, (t, t), "THEIRS")
+                    }
+                    None => x,
+                },
+            },
+            &parts,
+        );
+        let (bytes, report) = merge(&based, &mine, &theirs, Prefer::Theirs);
+        assert_eq!(report["conflictCount"], 0, "{name}: {report}");
+        assert_eq!(report["unmerged"], json!([]), "{name}: {report}");
+        DocxEditor::open(&bytes).unwrap_or_else(|e| panic!("{name}: merged file: {e:?}"));
+        if style_at.is_some() {
+            let x = part_text(&bytes, STYLES);
+            assert!(
+                x.contains("<w:pPr><w:spacing w:after=\"77\"/><w:jc w:val=\"both\"/></w:pPr>"),
+                "{name}"
+            );
+            styled += 1;
+        }
+        if list_at.is_some() {
+            let x = part_text(&bytes, "word/numbering.xml");
+            assert!(
+                x.contains("w:left=\"777\" w:hanging=\"77\"") && x.contains("\"THEIRS\""),
+                "{name}"
+            );
+            listed += 1;
+        }
+        if last.is_some() {
+            let (m, t) = (texts(&mine), texts(&bytes));
+            assert_eq!(m.len(), t.len(), "{name}: {report}");
+            assert_eq!(t[0], format!("{}THEIRS", m[0]), "{name}: {report}");
+            assert_eq!(m[1..], t[1..], "{name}");
+            moved += 1;
+        }
+    }
+    assert!(
+        styled >= 12 && listed >= 5 && moved >= 12,
+        "too few files exercised: {styled} styled, {listed} with lists, {moved} moved"
+    );
+}

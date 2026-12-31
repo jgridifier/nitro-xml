@@ -439,7 +439,7 @@ fn write_sections(pres: &str, order: &[u32], list: &[DeckSection], of: &[Option<
 /// (#1433): a deleted slide leaves its section, a new slide joins the section of the slide before it (the first
 /// section when it comes first), and each section lists its slides in deck order. PowerPoint repairs a deck whose
 /// sections name a slide it does not have or leave one out. Without sections the XML is returned as it is.
-fn sync_sections(pres: &str, order: &[u32]) -> String {
+pub(crate) fn sync_sections(pres: &str, order: &[u32]) -> String {
     let Some(open) = pres.find("sectionLst") else {
         return pres.to_owned();
     };

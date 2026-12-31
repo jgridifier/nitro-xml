@@ -85,6 +85,12 @@ const CLIPBOARD_PASTE_MENU: &[MenuEntry] = &[
     MenuEntry::Cmd("home.paste-formulas"),
     MenuEntry::Cmd("home.paste-formatting"),
     MenuEntry::Cmd("home.paste-transpose"),
+    MenuEntry::Cmd("home.paste-values-number"),
+    MenuEntry::Cmd("home.paste-values-source"),
+    MenuEntry::Cmd("home.paste-formulas-number"),
+    MenuEntry::Cmd("home.paste-no-borders"),
+    MenuEntry::Cmd("home.paste-column-widths"),
+    MenuEntry::Cmd("home.paste-link"),
     MenuEntry::Sep,
     MenuEntry::Cmd("home.paste-special"),
 ];

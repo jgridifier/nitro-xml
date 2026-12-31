@@ -121,6 +121,13 @@ fn needs(id: &str, args: &Value) -> Needs {
         "protectSheet" | "setSheetView" | "setPageLayout" | "setPrintArea" | "setPrintTitles"
         | "defineName" | "addSheet" | "renameSheet" | "deleteSheet" | "moveSheet"
         | "duplicateSheet" | "setSheetState" | "setTabColor" | "showAllNotes" => Needs::Nothing,
+        "pasteCells" if super::paste_special::sizes_columns(args) => {
+            if args.get("mode").and_then(Value::as_str) == Some("columnWidths") {
+                Needs::Flag("formatColumns")
+            } else {
+                Needs::FlagAndOpenCells("formatColumns")
+            }
+        }
         "setCellInput" | "setCellValue" | "setCellBlock" | "replaceCells" | "convertToNumber"
         | "fillRange" | "fillSeries" | "pasteCells" | "moveCells" => Needs::OpenCells,
         // Turning Locked off would be a way round the protection, and Excel has no merging on a protected sheet:

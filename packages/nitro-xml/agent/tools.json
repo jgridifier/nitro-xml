@@ -1507,6 +1507,105 @@
       }
     },
     {
+      "name": "paste_cells",
+      "format": "xlsx",
+      "command": "pasteCells",
+      "description": "Copy a block of cells to another place, as Copy and Paste Special do: formats, merges and formulas come along and relative references follow. `from` is the block ({ sheet: 0, range: 'A1:D20' }), `sheet`, `row` and `col` its new top left cell. `mode` narrows it: values, formulas, formats, noBorders, columnWidths, or link for formulas that keep reading the copied cells. `operation` adds to, subtracts from, multiplies or divides the numbers already there.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "from"
+        ],
+        "properties": {
+          "from": {
+            "type": "object",
+            "required": [
+              "sheet",
+              "range"
+            ],
+            "properties": {
+              "sheet": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "range": {
+                "type": "string",
+                "description": "A1 range without a sheet name, e.g. 'A1:D20'"
+              }
+            }
+          },
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "formats",
+              "noBorders",
+              "formulas",
+              "formulasNumberFormats",
+              "values",
+              "valuesNumberFormats",
+              "valuesSourceFormats",
+              "columnWidths",
+              "validation",
+              "comments",
+              "link"
+            ]
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "add",
+              "subtract",
+              "multiply",
+              "divide"
+            ]
+          },
+          "skipBlanks": {
+            "type": "boolean"
+          },
+          "transpose": {
+            "type": "boolean"
+          },
+          "keepColumnWidths": {
+            "type": "boolean"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "create_pivot_table",
       "format": "xlsx",
       "command": "createPivotTable",
@@ -1601,9 +1700,23 @@
                     "normal",
                     "percentOfTotal",
                     "percentOfCol",
-                    "percentOfRow"
+                    "percentOfRow",
+                    "runTotal",
+                    "difference",
+                    "percent",
+                    "percentDiff"
                   ],
-                  "description": "Show the number as its share of a total"
+                  "description": "A share of a total; or along the field `base`: a running total, or the difference from (difference, percentDiff) or share of (percent) `baseItem`"
+                },
+                "base": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ],
+                  "description": "A field in rows or columns; the innermost row field when left out"
+                },
+                "baseItem": {
+                  "description": "'previous' (when left out), 'next', or an item as the report shows it"
                 },
                 "name": {
                   "type": "string"
@@ -1625,7 +1738,10 @@
           "group": {
             "type": "object",
             "additionalProperties": {
-              "type": "array",
+              "type": [
+                "array",
+                "object"
+              ],
               "items": {
                 "type": "string",
                 "enum": [
@@ -1634,9 +1750,40 @@
                   "quarters",
                   "years"
                 ]
+              },
+              "properties": {
+                "start": {
+                  "type": "number"
+                },
+                "end": {
+                  "type": "number"
+                },
+                "by": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
               }
             },
-            "description": "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too."
+            "description": "By field name: the units to show a column of dates by (months of several years need years too), or { by, start, end } to cut a column of numbers into steps; start and end are the data's own when left out. [] shows single dates or numbers again."
+          },
+          "calculated": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "object",
+                "null"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "formula": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Calculated fields by name: a formula over the other fields, worked out from their sums on every line ({ Margin: 'Profit/Sales' }; names with spaces in single quotes). They go in values. { name, formula } renames one, null deletes it."
           },
           "sort": {
             "type": "object",
@@ -1734,7 +1881,7 @@
       "name": "set_pivot_table",
       "format": "xlsx",
       "command": "setPivotTable",
-      "description": "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `group` shows dates by month, quarter or year ({ Date: ['months', 'years'] }), `collapse` folds a row field.",
+      "description": "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `group` shows dates by month, quarter or year ({ Date: ['months', 'years'] }) and numbers in steps ({ Age: { by: 10 } }), `calculated` adds a formula over the fields ({ Margin: 'Profit/Sales' }), `collapse` folds a row field.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1825,9 +1972,23 @@
                     "normal",
                     "percentOfTotal",
                     "percentOfCol",
-                    "percentOfRow"
+                    "percentOfRow",
+                    "runTotal",
+                    "difference",
+                    "percent",
+                    "percentDiff"
                   ],
-                  "description": "Show the number as its share of a total"
+                  "description": "A share of a total; or along the field `base`: a running total, or the difference from (difference, percentDiff) or share of (percent) `baseItem`"
+                },
+                "base": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ],
+                  "description": "A field in rows or columns; the innermost row field when left out"
+                },
+                "baseItem": {
+                  "description": "'previous' (when left out), 'next', or an item as the report shows it"
                 },
                 "name": {
                   "type": "string"
@@ -1849,7 +2010,10 @@
           "group": {
             "type": "object",
             "additionalProperties": {
-              "type": "array",
+              "type": [
+                "array",
+                "object"
+              ],
               "items": {
                 "type": "string",
                 "enum": [
@@ -1858,9 +2022,40 @@
                   "quarters",
                   "years"
                 ]
+              },
+              "properties": {
+                "start": {
+                  "type": "number"
+                },
+                "end": {
+                  "type": "number"
+                },
+                "by": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
               }
             },
-            "description": "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too."
+            "description": "By field name: the units to show a column of dates by (months of several years need years too), or { by, start, end } to cut a column of numbers into steps; start and end are the data's own when left out. [] shows single dates or numbers again."
+          },
+          "calculated": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "object",
+                "null"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "formula": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Calculated fields by name: a formula over the other fields, worked out from their sums on every line ({ Margin: 'Profit/Sales' }; names with spaces in single quotes). They go in values. { name, formula } renames one, null deletes it."
           },
           "sort": {
             "type": "object",

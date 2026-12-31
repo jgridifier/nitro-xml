@@ -86,6 +86,8 @@ const put = (page, ref, text) =>
 		const col = a.ref.charCodeAt(0) - 65;
 		await el.document.applyEdit(JSON.stringify({ command: 'setCellInput', sheet: 0, row: Number(a.ref.slice(1)) - 1, col, text: a.text }));
 	}, { ref, text });
+/** What the arrow of Home > Paste lists, in Excel's order. */
+const PASTES = ['Paste', 'Formulas', 'Formulas & Number Formatting', 'No Borders', 'Keep Source Column Widths', 'Transpose', 'Values', 'Values & Number Formatting', 'Values & Source Formatting', 'Formatting', 'Paste Link', 'Paste Special…'];
 const boxValue = (page, sel) => visible(page, sel).inputValue();
 const waitBox = (page, sel, want, label) =>
 	step(label, pollUntil(page, (s) => [...document.querySelectorAll(s)].find((n) => n.offsetParent)?.value, sel, (v) => v === want, { timeout: TIMEOUT, label }));
@@ -181,7 +183,7 @@ try {
 	check((await errorCount(page)) > 0 && (await page.evaluate(() => window.__errors.every((c) => c === 'font_size_invalid'))), 'a refused size raised an error other than font_size_invalid');
 
 	// ---- Split Paste ----
-	// Catches: the arrow listing a mode the editor cannot do (Formatting, Paste Special, Link), or missing one it can.
+	// Catches: the arrow missing one of Excel's ways to paste.
 	await put(page, 'M52', '5');
 	await put(page, 'N52', '=M52*2');
 	await selectCell(page, 'M52', 'N52');
@@ -189,7 +191,7 @@ try {
 	await visible(page, BTN('paste-options')).click();
 	await expanded(page, BTN('paste-options'), true, 'the Paste arrow opens');
 	const names = await page.getByRole('menuitem').evaluateAll((n) => n.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
-	check(JSON.stringify(names) === JSON.stringify(['Paste', 'Values', 'Formulas', 'Formatting', 'Transpose']), `the Paste arrow lists ${JSON.stringify(names)}`);
+	check(JSON.stringify(names) === JSON.stringify(PASTES), `the Paste arrow lists ${JSON.stringify(names)}`);
 	await page.keyboard.press('Escape');
 	await expanded(page, BTN('paste-options'), false, 'the Paste arrow closes');
 
@@ -209,12 +211,11 @@ try {
 	await visible(page, BTN('home.paste')).click();
 	await waitCell(page, 'N58', 'the Paste face pastes the formula', (x) => /<f>M58\*2<\/f>/.test(x ?? ''));
 
-	// Catches: Transpose pasting formulas (their references would point at the wrong cells) instead of refusing.
+	// Catches: Transpose pasting formulas whose references point at the wrong cells: the cell on the left is now the one above.
 	await selectCell(page, 'M60');
-	const errors = await errorCount(page);
 	await (await menuItem(page, BTN('paste-options'), 'Transpose')).click();
-	await waitErrors(page, errors, 'Transpose of formulas raises an error');
-	check((await cellXml(page, 'M60')) === null && (await cellXml(page, 'M61')) === null, 'a refused Transpose wrote cells');
+	await waitCell(page, 'M61', 'Transpose turns the formula with its cells', (x) => /<f>M60\*2<\/f>/.test(x ?? ''));
+	check((await cellXml(page, 'N60')) === null, 'Transpose of formulas did not turn a row into a column');
 
 	// Catches: Transpose not swapping rows and columns, or taking more than one undo step.
 	await put(page, 'M62', '1');

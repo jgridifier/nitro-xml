@@ -634,6 +634,7 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                         (row, col),
                         block_h,
                         block_w,
+                        false,
                     )?)
                 }
                 (Some(_), None) => {

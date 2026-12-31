@@ -20,6 +20,7 @@ use crate::model::ActiveWorksheet;
 
 use super::charts::SheetPlanCharts;
 use super::fragments::direct_child_xml;
+use super::sheet_source::SheetSources;
 use super::table_parts::TablePlan;
 use super::{owned_rels, RelSet};
 
@@ -231,7 +232,7 @@ pub(super) fn rels_for<'a>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plan(
     host: &XlsxHost,
-    sheet_sources: &HashMap<String, String>,
+    sheet_sources: &SheetSources<'_>,
     source_rels: HashMap<u32, Vec<Relationship>>,
     parts: &[&str],
     reused: &[bool],

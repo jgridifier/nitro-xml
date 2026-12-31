@@ -9,6 +9,8 @@
 //!   formats, merges, data validations and conditional formats of the source. It does not bring row heights or
 //!   column widths.
 //! - `formats`: the same without values or validations (Paste Special > Formats).
+//! - the other choices of Paste Special (values, no borders, column widths, a link, …) and its Operation, Skip blanks
+//!   and Transpose: [`super::paste_special`].
 //!
 //! The conditional formats are read from the source cells when the paste runs. On the same sheet each rule that covers
 //! the block is extended over the target (a rule reads its cell relatively, so the extended rule is what a copy of it
@@ -19,8 +21,9 @@
 //! A selection that is a whole multiple of the copied block (a single cell over any selection included) is filled
 //! with copies of it, as Excel does: `fill` gives the selection's size.
 //!
-//! Not copied yet: comments, hyperlinks, array and spill formulas (a block holding one carries no snapshot, so it
-//! pastes as text, as before). Refused with a message, before anything changes: a target off the sheet, in a
+//! Not copied yet: hyperlinks, and array and spill formulas (the snapshot of a block holding one is marked `array`: its
+//! values, formats and links paste, its formulas do not). A transposed paste leaves conditional formats and column
+//! widths behind. Refused with a message, before anything changes: a target off the sheet, in a
 //! PivotTable or part of an array, a merge the target cuts in two, a rule stored in the file's extension data, a
 //! sheet whose conditional formats were edited in this session (for a paste onto another sheet), and a fill larger
 //! than a copy can be.
@@ -30,20 +33,26 @@ use serde_json::{json, Value};
 
 use crate::address::{format_range, MAX_COL, MAX_ROW};
 use crate::cf::manage::plan_set_range;
-use crate::formula_translate::translate_formula;
+use crate::formula_translate::{translate_formula, transpose_formula};
 use crate::model::{CellAddress, CellRange, CellStyle, ConditionalFormat, DataValidation};
+use crate::numfmt::CellValue;
 use crate::styles::style_at;
 
 use super::cells::{
-    base_style_id, ensure_cell, get_cell, host_mut, prune_cell, refuse_in_pivot, set_style_id,
-    write_input,
+    base_style_id, cell_style_id, ensure_cell, get_cell, host_mut, prune_cell, refuse_in_pivot,
+    set_style_id, write_input, write_value,
 };
 use super::cf_journal::CfEvent;
 use super::host::{
-    validation_from_snap, validation_to_snap, XlsxHost, DV_PART, NOTES_PART, SPARK_PART,
+    validation_from_snap, validation_to_snap, XlsxHost, DV_PART, LAYOUT_PART, NOTES_PART,
+    SPARK_PART,
 };
 use super::move_cells::{overlap, range_of, rect_of, subtract, MoveRect, Rect};
 use super::move_cells_cfdv::copied_cf_cross;
+use super::paste_special::{
+    combine, link_formula, styled, turned, value_from_clip, value_of, value_to_clip, Combined,
+    Content, Look, Operand, Operation, PasteMode,
+};
 use super::shift_cells::apply_moved;
 use super::style_patch::{cell_style_from_json, intern_style};
 
@@ -56,6 +65,8 @@ pub const PASTE_REFUSAL_CODES: &[&str] = &[
     "paste_cells_too_large",
     "paste_cells_cf",
     "paste_cells_cf_split",
+    "paste_cells_array_source",
+    "paste_cells_link_self",
 ];
 
 /// Most copies a paste of cells with conditional formats makes in one step (each is replayed at save).
@@ -108,25 +119,8 @@ fn refuse(code: &'static str, message: impl AsRef<str>) -> EditError {
     EditError::refused(code, message.as_ref())
 }
 
-fn bad(message: impl AsRef<str>) -> EditError {
+pub(super) fn bad(message: impl AsRef<str>) -> EditError {
     refuse("paste_cells_bad_argument", message)
-}
-
-/// What `pasteCells` writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasteMode {
-    All,
-    Formats,
-}
-
-impl PasteMode {
-    fn parse(v: &Value) -> Result<Self, EditError> {
-        match v.as_str() {
-            Some("all") => Ok(Self::All),
-            Some("formats") => Ok(Self::Formats),
-            _ => Err(bad("`mode` must be \"all\" or \"formats\"")),
-        }
-    }
 }
 
 /// The snapshot a copy takes, as `pasteCells` reads it back.
@@ -143,6 +137,14 @@ pub struct CopyClip {
     pub merges: Vec<CellRange>,
     /// Validations over the block, with ranges relative to its top-left cell.
     pub validations: Vec<DataValidation>,
+    /// The values the cells held (a formula's result, a number with all its digits).
+    pub values: Vec<Vec<CellValue>>,
+    /// The width of each copied column (`None`: the sheet's default).
+    pub widths: Vec<Option<f64>>,
+    /// An array or spill formula is in the block, so its formulas cannot be pasted.
+    pub array: bool,
+    /// Rows and columns are swapped: what `rows`, `values`, … hold is the block as it will be pasted.
+    pub turned: bool,
 }
 
 impl CopyClip {
@@ -154,13 +156,77 @@ impl CopyClip {
         self.rows.first().map_or(0, Vec::len) as u32
     }
 
+    /// Height and width of the block on its own sheet.
+    fn source_size(&self) -> (u32, u32) {
+        if self.turned {
+            (self.width(), self.height())
+        } else {
+            (self.height(), self.width())
+        }
+    }
+
     fn source(&self) -> Rect {
+        let (h, w) = self.source_size();
         (
             i64::from(self.row),
             i64::from(self.col),
-            i64::from(self.row + self.height() - 1),
-            i64::from(self.col + self.width() - 1),
+            i64::from(self.row + h - 1),
+            i64::from(self.col + w - 1),
         )
+    }
+
+    /// Where the cell pasted `i` down and `j` across was copied from.
+    fn source_cell(&self, i: u32, j: u32) -> (u32, u32) {
+        if self.turned {
+            (self.row + j, self.col + i)
+        } else {
+            (self.row + i, self.col + j)
+        }
+    }
+
+    /// Paste Special's Transpose: rows become columns.
+    fn transposed(self) -> Self {
+        fn swap<T: Clone>(rows: &[Vec<T>]) -> Vec<Vec<T>> {
+            let width = rows.first().map_or(0, Vec::len);
+            (0..width)
+                .map(|c| rows.iter().map(|r| r[c].clone()).collect())
+                .collect()
+        }
+        let flip = |r: &CellRange| CellRange {
+            start: CellAddress {
+                row: r.start.col,
+                col: r.start.row,
+            },
+            end: CellAddress {
+                row: r.end.col,
+                col: r.end.row,
+            },
+        };
+        Self {
+            rows: swap(&self.rows),
+            values: swap(&self.values),
+            style_ids: swap(&self.style_ids),
+            styles: self
+                .styles
+                .into_iter()
+                .map(|s| CellStyle {
+                    border: turned(&s.border),
+                    ..s
+                })
+                .collect(),
+            merges: self.merges.iter().map(flip).collect(),
+            validations: self
+                .validations
+                .into_iter()
+                .map(|v| DataValidation {
+                    ranges: v.ranges.iter().map(flip).collect(),
+                    ..v
+                })
+                .collect(),
+            widths: Vec::new(),
+            turned: !self.turned,
+            ..self
+        }
     }
 }
 
@@ -248,7 +314,44 @@ impl CopyClip {
             .iter()
             .map(|r| validation_from_snap(r).map_err(|e| bad(format!("clip validation: {e}"))))
             .collect::<Result<Vec<_>, _>>()?;
+        let values = match v.get("values") {
+            Some(values) => array(values, "clip.values")?
+                .iter()
+                .map(|line| {
+                    array(line, "a clip value row")?
+                        .iter()
+                        .map(value_from_clip)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            None => return Err(bad("missing `values` in the clip")),
+        };
+        if values.len() != rows.len() || values.iter().any(|r| r.len() != width) {
+            return Err(bad("clip.values must be as large as clip.rows"));
+        }
+        let widths = match v.get("widths") {
+            Some(list) => array(list, "clip.widths")?
+                .iter()
+                .map(|w| {
+                    if w.is_null() {
+                        return Ok(None);
+                    }
+                    w.as_f64()
+                        .filter(|w| w.is_finite() && *w >= 0.0)
+                        .map(Some)
+                        .ok_or_else(|| bad("a clip width must be a number or null"))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            None => vec![None; width],
+        };
+        if widths.len() != width {
+            return Err(bad("clip.widths must name every copied column"));
+        }
         Ok(Self {
+            values,
+            widths,
+            array: v.get("array").and_then(Value::as_bool) == Some(true),
+            turned: false,
             sheet: u32_of(field(v, "sheet")?, "clip.sheet")?,
             row: u32_of(field(v, "row")?, "clip.row")?,
             col: u32_of(field(v, "col")?, "clip.col")?,
@@ -283,8 +386,8 @@ fn relative(r: Rect, origin: Rect) -> CellRange {
     ))
 }
 
-/// The snapshot of the block `range` of `sheet`, or `None` when the block cannot be snapshotted (it holds an array
-/// or spill formula, or more than `cap` cells): the copy then pastes as text only.
+/// The snapshot of the block `range` of `sheet`, or `None` when it holds more than `cap` cells: the copy then pastes as
+/// text only. A block with an array or spill formula is marked `array`.
 pub fn capture_clip(
     host: &XlsxHost,
     sheet: u32,
@@ -309,13 +412,10 @@ pub fn capture_clip(
         )
         .is_some()
     };
-    if ws
+    let array = ws
         .cells
         .iter()
-        .any(|c| inside(c) && (c.array_range().is_some() || c.spill_anchor().is_some()))
-    {
-        return Ok(None);
-    }
+        .any(|c| inside(c) && (c.array_range().is_some() || c.spill_anchor().is_some()));
     let Some(rows) = crate::editor::cell_inputs_block(&host.workbook, ws, &range_of(src), cap)
     else {
         return Ok(None);
@@ -323,12 +423,16 @@ pub fn capture_clip(
     let mut palette: Vec<Value> = Vec::new();
     let mut known: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     let mut style_ids: Vec<Vec<Value>> = Vec::with_capacity(h as usize);
+    let mut values: Vec<Vec<Value>> = Vec::with_capacity(h as usize);
     for row in src.0..=src.2 {
         let mut line = Vec::with_capacity(w as usize);
+        let mut held = Vec::with_capacity(w as usize);
         for col in src.1..=src.3 {
             let (row, col) = (row as u32, col as u32);
+            let cell = get_cell(ws, row, col);
+            held.push(cell.map_or(Value::Null, |c| value_to_clip(&value_of(&c.value))));
             // A cell that is not stored shows its row's, else its column's, format.
-            let id = match get_cell(ws, row, col) {
+            let id = match cell {
                 Some(cell) => cell.style_id,
                 None => base_style_id(ws, row, col),
             }
@@ -342,7 +446,17 @@ pub fn capture_clip(
             });
         }
         style_ids.push(line);
+        values.push(held);
     }
+    let widths: Vec<Option<f64>> = (src.1..=src.3)
+        .map(|col| {
+            let col = col as u32;
+            ws.columns
+                .iter()
+                .find(|c| col >= c.min && col <= c.max)
+                .and_then(|c| c.width)
+        })
+        .collect();
     let merges: Vec<Value> = ws
         .merges
         .iter()
@@ -365,11 +479,29 @@ pub fn capture_clip(
             continue;
         }
         let mut next = rule.clone();
+        // Its formulas are written for its first cell: they read the same from the first copied one.
+        let first = |ranges: &[CellRange]| {
+            (
+                ranges.iter().map(|r| r.start.row).min().unwrap_or(0),
+                ranges.iter().map(|r| r.start.col).min().unwrap_or(0),
+            )
+        };
+        let (was, now) = (first(&rule.ranges), first(&pieces));
+        let (dr, dc) = (
+            now.0 as i32 + src.0 as i32 - was.0 as i32,
+            now.1 as i32 + src.1 as i32 - was.1 as i32,
+        );
+        for f in [&mut next.formula1, &mut next.formula2]
+            .into_iter()
+            .flatten()
+        {
+            *f = translate_formula(f, dr, dc);
+        }
         next.from_ext = false;
         next.ranges = pieces;
         validations.push(validation_to_snap(&next));
     }
-    Ok(Some(json!({
+    let mut clip = json!({
         "sheet": sheet,
         "row": src.0,
         "col": src.1,
@@ -378,7 +510,38 @@ pub fn capture_clip(
         "styleIds": style_ids,
         "merges": merges,
         "validations": validations,
-    })))
+        "values": values,
+        "widths": widths,
+    });
+    if array {
+        clip["array"] = json!(true);
+    }
+    Ok(Some(clip))
+}
+
+/// A `pasteCells` that names the cells to copy (`from`: `{ "sheet", "range" }`) gets their snapshot as its `clip`, so a
+/// host or an agent can copy and paste in one command.
+pub(crate) fn resolve_source(host: &XlsxHost, args: &mut Value) -> Result<(), EditError> {
+    if args.get("clip").is_some_and(|c| !c.is_null()) {
+        return Ok(());
+    }
+    let Some(from) = args.get("from").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let sheet = u32_of(field(from, "sheet")?, "`from.sheet`")?;
+    let range = from
+        .get("range")
+        .and_then(Value::as_str)
+        .and_then(crate::address::parse_range)
+        .ok_or_else(|| bad("`from.range` must be a cell range"))?;
+    let clip = capture_clip(host, sheet, &range, CLIP_CELL_CAP)?.ok_or_else(|| {
+        refuse(
+            "paste_cells_too_large",
+            "You can't copy this many cells in one step.",
+        )
+    })?;
+    args["clip"] = clip;
+    Ok(())
 }
 
 struct Plan {
@@ -386,12 +549,36 @@ struct Plan {
     row: u32,
     col: u32,
     mode: PasteMode,
+    operation: Option<Operation>,
+    skip_blanks: bool,
+    /// The copied columns' widths come along.
+    widths: bool,
     clip: CopyClip,
     /// How many copies of the block go down and across (1 and 1 for a plain paste).
     tiles: (u32, u32),
 }
 
 impl Plan {
+    /// Whether the conditional formats of the copied cells come along (a transposed paste leaves them behind: their
+    /// formulas are written for the block as it stood).
+    fn brings_rules(&self) -> bool {
+        self.mode.whole_look() && !self.clip.turned
+    }
+
+    /// The formula text `text` of the cell pasted `i` down and `j` across, read from its new place.
+    fn moved(&self, text: &str, i: u32, j: u32) -> String {
+        let (from, to) = (self.clip.source_cell(i, j), (self.row + i, self.col + j));
+        if self.clip.turned {
+            transpose_formula(text, from, to)
+        } else {
+            translate_formula(
+                text,
+                to.0 as i32 - from.0 as i32,
+                to.1 as i32 - from.1 as i32,
+            )
+        }
+    }
+
     /// Rows and columns the paste covers.
     fn span(&self) -> (u32, u32) {
         (
@@ -417,6 +604,9 @@ impl Plan {
             row: self.row + i * self.clip.height(),
             col: self.col + j * self.clip.width(),
             mode: self.mode,
+            operation: self.operation,
+            skip_blanks: self.skip_blanks,
+            widths: self.widths,
             clip: self.clip.clone(),
             tiles: (1, 1),
         }
@@ -442,13 +632,38 @@ fn tiles_of(args: &Value, clip: &CopyClip) -> Result<(u32, u32), EditError> {
 }
 
 fn parse_args(args: &Value) -> Result<Plan, EditError> {
-    let clip = CopyClip::from_json(field(args, "clip")?)?;
+    let mut clip = CopyClip::from_json(field(args, "clip")?)?;
+    let mode = PasteMode::parse(field(args, "mode")?)?;
+    let flag = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| bad(format!("`{key}` must be true or false"))),
+    };
+    if flag("transpose")? {
+        clip = clip.transposed();
+    }
+    let operation = Operation::parse(args.get("operation"))?;
+    if operation.is_some() && !matches!(mode.content(), Content::Formulas | Content::Values) {
+        return Err(bad(
+            "`operation` needs a mode that pastes values or formulas",
+        ));
+    }
+    if clip.array && mode.content() == Content::Formulas {
+        return Err(refuse(
+            "paste_cells_array_source",
+            "The copied cells hold an array formula, which can only be pasted with Paste, Values, Formats or Paste Link.",
+        ));
+    }
     let tiles = tiles_of(args, &clip)?;
     let plan = Plan {
         sheet: u32_of(field(args, "sheet")?, "`sheet`")?,
         row: u32_of(field(args, "row")?, "`row`")?,
         col: u32_of(field(args, "col")?, "`col`")?,
-        mode: PasteMode::parse(field(args, "mode")?)?,
+        mode,
+        operation,
+        skip_blanks: flag("skipBlanks")?,
+        widths: (mode == PasteMode::ColumnWidths || flag("keepColumnWidths")?) && !clip.turned,
         clip,
         tiles,
     };
@@ -484,17 +699,19 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
     let (rows, cols) = plan.span();
     let area = u64::from(rows) * u64::from(cols);
     let ws = host.sheet(plan.sheet).map_err(bad)?;
-    let merged = !plan.clip.merges.is_empty()
-        || ws
-            .merges
-            .iter()
-            .any(|m| overlap(rect_of(m), dest).is_some());
-    let kind = match plan.mode {
-        PasteMode::All => ChangeKind::Cells,
-        PasteMode::Formats => ChangeKind::Format,
+    let merged = plan.mode.whole_look()
+        && (!plan.clip.merges.is_empty()
+            || ws
+                .merges
+                .iter()
+                .any(|m| overlap(rect_of(m), dest).is_some()));
+    let kind = if plan.mode.content() == Content::Nothing {
+        ChangeKind::Format
+    } else {
+        ChangeKind::Cells
     };
     // Conditional formats copied onto another sheet change both sheets' rule models: the whole workbook is snapshotted.
-    if plan.clip.sheet != plan.sheet {
+    if plan.clip.sheet != plan.sheet && plan.brings_rules() {
         let src = plan.clip.source();
         let covers = |sheet: u32, area: Rect| {
             host.sheet(sheet).map_err(bad).map(|s| {
@@ -511,11 +728,20 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
         Some(ranges) if !merged && area <= CELL_SCOPE_CAP => ranges,
         _ => return Ok((kind, vec![EditScope::Sheet { sheet: plan.sheet }])),
     };
-    let mut scopes = vec![EditScope::Cells {
-        sheet: plan.sheet,
-        ranges,
-    }];
-    if plan.mode == PasteMode::All
+    let mut scopes = Vec::new();
+    if plan.mode.writes_cells() {
+        scopes.push(EditScope::Cells {
+            sheet: plan.sheet,
+            ranges,
+        });
+    }
+    if plan.widths {
+        scopes.push(EditScope::Parts {
+            sheet: plan.sheet,
+            parts: vec![LAYOUT_PART.to_owned()],
+        });
+    }
+    if plan.mode.validations()
         && (!plan.clip.validations.is_empty()
             || ws
                 .data_validations
@@ -534,10 +760,16 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
         });
     }
     // A paste copies the notes of the copied cells and replaces the ones it lands on: the sheet's notes are snapshotted.
-    if plan.mode == PasteMode::All {
+    if plan.mode.notes() {
         scopes.push(EditScope::Parts {
             sheet: plan.sheet,
             parts: vec![NOTES_PART.to_owned()],
+        });
+    }
+    if scopes.is_empty() {
+        scopes.push(EditScope::Parts {
+            sheet: plan.sheet,
+            parts: vec![DV_PART.to_owned()],
         });
     }
     Ok((kind, scopes))
@@ -576,10 +808,6 @@ fn paste_validations(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> 
     if plan.clip.validations.is_empty() && !touched {
         return Ok(());
     }
-    let (dr, dc) = (
-        plan.row as i32 - plan.clip.row as i32,
-        plan.col as i32 - plan.clip.col as i32,
-    );
     let copies: Vec<DataValidation> = plan
         .clip
         .validations
@@ -591,12 +819,15 @@ fn paste_validations(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> 
                 .iter()
                 .map(|r| shift_range(r, plan.row, plan.col))
                 .collect();
+            let first =
+                |pick: fn(&CellRange) -> u32| rule.ranges.iter().map(pick).min().unwrap_or(0);
+            let (i, j) = (first(|r| r.start.row), first(|r| r.start.col));
             // A rule's formulas are written for its first cell: they read relatively, as in a copied formula.
             for f in [&mut next.formula1, &mut next.formula2]
                 .into_iter()
                 .flatten()
             {
-                *f = translate_formula(f, dr, dc);
+                *f = plan.moved(f, i, j);
             }
             next
         })
@@ -712,7 +943,16 @@ pub fn occupied(
 pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
     let plan = parse_args(args)?;
     let dest = plan.dest();
+    if plan.mode == PasteMode::Link
+        && plan.clip.sheet == plan.sheet
+        && overlap(plan.clip.source(), dest).is_some()
     {
+        return Err(refuse(
+            "paste_cells_link_self",
+            "You can't link cells to themselves. Select a place outside the copied cells.",
+        ));
+    }
+    if plan.mode.writes_cells() {
         let ws = host.sheet(plan.sheet).map_err(bad)?;
         for cell in &ws.cells {
             let at = (
@@ -732,7 +972,10 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         }
     }
     let (down, across) = plan.tiles;
-    if u64::from(down) * u64::from(across) > CF_TILE_CAP && covers_rules(host, &plan)? {
+    if u64::from(down) * u64::from(across) > CF_TILE_CAP
+        && plan.brings_rules()
+        && covers_rules(host, &plan)?
+    {
         return Err(refuse(
             "paste_cells_cf",
             "You can't paste here: the copied cells have conditional formatting and the selection holds too many copies of them. Select fewer cells.",
@@ -741,7 +984,7 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
     // Paste (not Paste Formatting) copies the notes of the copied cells. Every copy is planned before the first cell is
     // written, so a refusal (a threaded comment) changes nothing and the source is read before any tile lands on it.
     let mut note_copies = Vec::new();
-    if plan.mode == PasteMode::All {
+    if plan.mode.notes() {
         for i in 0..down {
             for j in 0..across {
                 let tile = plan.tile(i, j);
@@ -753,16 +996,19 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
                     (tile.row, tile.col),
                     tile.clip.height(),
                     tile.clip.width(),
+                    tile.clip.turned,
                 )?;
                 note_copies.push((tile, copies));
             }
         }
     }
-    for i in 0..down {
-        for j in 0..across {
-            paste_one(host, &plan.tile(i, j))?;
-        }
-    }
+    // The formulas that read the block are marked once, after the last cell.
+    host.begin_value_batch();
+    let written = (0..down)
+        .flat_map(|i| (0..across).map(move |j| (i, j)))
+        .try_for_each(|(i, j)| paste_one(host, &plan.tile(i, j)));
+    host.end_value_batch();
+    written?;
     for (tile, copies) in note_copies {
         super::notes::apply_paste(
             host,
@@ -774,13 +1020,25 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         )?;
     }
     paste_sparklines(host, &plan);
+    if plan.widths {
+        let pairs: Vec<(u32, Option<f64>)> = plan
+            .clip
+            .widths
+            .iter()
+            .cycle()
+            .take(plan.span().1 as usize)
+            .enumerate()
+            .map(|(j, w)| (plan.col + j as u32, *w))
+            .collect();
+        super::structure::set_column_widths(host, plan.sheet, &pairs)?;
+    }
     host.dirty_sheets.insert(plan.sheet);
     host.styles_dirty = true;
     Ok(plan.sheet)
 }
 
 fn copies_sparklines(host: &XlsxHost, plan: &Plan) -> bool {
-    plan.mode == PasteMode::All
+    plan.mode.sparklines()
         && super::sparkline_ops::any_in(host, plan.clip.sheet, &range_of(plan.clip.source()))
 }
 
@@ -795,10 +1053,8 @@ fn paste_sparklines(host: &mut XlsxHost, plan: &Plan) {
     let pairs: Vec<_> = (0..rows)
         .flat_map(|i| (0..cols).map(move |j| (i, j)))
         .map(|(i, j)| {
-            (
-                at(plan.clip.row + i % h, plan.clip.col + j % w),
-                at(plan.row + i, plan.col + j),
-            )
+            let from = plan.clip.source_cell(i % h, j % w);
+            (at(from.0, from.1), at(plan.row + i, plan.col + j))
         })
         // The copied block pasted over itself.
         .filter(|(a, b)| plan.clip.sheet != plan.sheet || a != b)
@@ -820,44 +1076,190 @@ fn covers_rules(host: &XlsxHost, plan: &Plan) -> Result<bool, EditError> {
 
 /// One copy of the block written at the plan's cell (a plan of one tile).
 fn paste_one(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> {
-    paste_merges(host, plan)?;
-    let ids: Vec<u32> = plan
-        .clip
-        .styles
+    if plan.mode.whole_look() {
+        paste_merges(host, plan)?;
+    }
+    if plan.mode.writes_cells() {
+        paste_block(host, plan)?;
+    }
+    if plan.mode.validations() {
+        paste_validations(host, plan)?;
+    }
+    if plan.brings_rules() {
+        paste_conditional_formats(host, plan)?;
+    }
+    Ok(())
+}
+
+/// The merges of the target a paste without the copied look keeps, or the reason to refuse it: a value under a merge
+/// would be there and never seen.
+fn kept_merges(host: &XlsxHost, plan: &Plan) -> Result<Vec<Rect>, EditError> {
+    if plan.mode.whole_look() {
+        return Ok(Vec::new());
+    }
+    let dest = plan.dest();
+    Ok(host
+        .sheet(plan.sheet)
+        .map_err(bad)?
+        .merges
         .iter()
-        .map(|s| intern_style(&mut host.workbook.styles, &mut host.style_cache, s.clone()))
-        .collect();
-    let (dr, dc) = (
-        plan.row as i32 - plan.clip.row as i32,
-        plan.col as i32 - plan.clip.col as i32,
-    );
-    for (i, line) in plan.clip.rows.iter().enumerate() {
-        for (j, text) in line.iter().enumerate() {
-            let (row, col) = (plan.row + i as u32, plan.col + j as u32);
+        .map(rect_of)
+        .filter(|m| overlap(*m, dest).is_some())
+        .collect())
+}
+
+fn paste_block(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> {
+    let clip = &plan.clip;
+    let ids: Vec<u32> = if plan.mode.look() == Look::Full {
+        clip.styles
+            .iter()
+            .map(|s| intern_style(&mut host.workbook.styles, &mut host.style_cache, s.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let source_sheet = (clip.sheet != plan.sheet)
+        .then(|| host.sheet(clip.sheet).map(|s| s.name.clone()).map_err(bad))
+        .transpose()?;
+    let single = clip.height() == 1 && clip.width() == 1;
+    let merges = kept_merges(host, plan)?;
+    let plain = style_at(&host.workbook.styles, None).clone();
+    // A mixed format by what the cell had and what was copied: a block has few of them.
+    let mut mixed: std::collections::HashMap<(Option<u32>, Option<usize>), u32> =
+        std::collections::HashMap::new();
+    let content = plan.mode.content();
+    for i in 0..clip.height() {
+        for j in 0..clip.width() {
+            let (row, col) = (plan.row + i, plan.col + j);
+            let (text, value) = (
+                &clip.rows[i as usize][j as usize],
+                &clip.values[i as usize][j as usize],
+            );
+            let blank = text.is_empty() && matches!(value, CellValue::Blank);
+            if plan.skip_blanks && blank && content != Content::Nothing {
+                continue;
+            }
+            let hidden = merges.iter().any(|m| {
+                (m.0..=m.2).contains(&i64::from(row))
+                    && (m.1..=m.3).contains(&i64::from(col))
+                    && (m.0, m.1) != (i64::from(row), i64::from(col))
+            });
+            if hidden && content != Content::Nothing {
+                if blank || single {
+                    continue;
+                }
+                return Err(refuse(
+                    "paste_cells_merge",
+                    "To do this, all the merged cells need to be the same size. Unmerge the cells first.",
+                ));
+            }
             refuse_in_pivot(host, plan.sheet, row, col)?;
             host.mark_touched(plan.sheet, row, col);
-            let id = plan.clip.style_ids[i][j].map_or(0, |n| ids[n]);
-            {
+            let had = {
+                let ws = host.sheet(plan.sheet).map_err(bad)?;
+                plan.operation
+                    .map(|_| Operand::of_cell(get_cell(ws, row, col)))
+            };
+            let source_style = clip.style_ids[i as usize][j as usize];
+            let look = match plan.mode.look() {
+                // A linked date would read as a serial number in a cell nobody formatted.
+                Look::Keep if content == Content::Link => {
+                    let ws = host.sheet(plan.sheet).map_err(bad)?;
+                    let own = cell_style_id(ws, row, col);
+                    if style_at(&host.workbook.styles, own).num_fmt == "General" {
+                        Look::NumberFormat
+                    } else {
+                        Look::Keep
+                    }
+                }
+                look => look,
+            };
+            let id = match look {
+                Look::Keep => None,
+                Look::Full => Some(source_style.map_or(0, |n| ids[n])),
+                look => {
+                    let own = cell_style_id(host.sheet(plan.sheet).map_err(bad)?, row, col);
+                    let id = match mixed.get(&(own, source_style)) {
+                        Some(id) => *id,
+                        None => {
+                            let source = source_style.map_or(&plain, |n| &clip.styles[n]);
+                            let next = styled(look, style_at(&host.workbook.styles, own), source);
+                            let id = intern_style(
+                                &mut host.workbook.styles,
+                                &mut host.style_cache,
+                                next,
+                            );
+                            mixed.insert((own, source_style), id);
+                            id
+                        }
+                    };
+                    Some(id)
+                }
+            };
+            if let Some(id) = id {
                 let ws = host.sheet_mut(plan.sheet).map_err(bad)?;
                 ws.ensure_cell_pos();
                 set_style_id(ensure_cell(ws, row, col), id);
             }
-            if plan.mode == PasteMode::All {
-                // The format is in place first, so a Text-format cell keeps what the text says.
-                if text.starts_with('=') {
-                    write_input(host, plan.sheet, row, col, &translate_formula(text, dr, dc))?;
-                } else {
-                    write_input(host, plan.sheet, row, col, text)?;
+            // The format is in place first, so a Text-format cell keeps what the text says.
+            let formula = || plan.moved(text, i, j);
+            match (content, plan.operation, had) {
+                (Content::Nothing, ..) => {}
+                (Content::Link, ..) => {
+                    let (r, c) = clip.source_cell(i, j);
+                    let link = link_formula(source_sheet.as_deref(), r, c, single);
+                    write_formula(host, plan.sheet, row, col, &link)?;
+                }
+                (_, Some(op), Some(had)) => {
+                    let take = if content == Content::Formulas && text.starts_with('=') {
+                        Operand::Formula(formula()[1..].to_owned())
+                    } else {
+                        Operand::of_value(value)
+                    };
+                    match combine(op, &had, &take) {
+                        None => {}
+                        Some(Combined::Value(v)) => write_value(host, plan.sheet, row, col, &v)?,
+                        Some(Combined::Formula(f)) => {
+                            write_formula(host, plan.sheet, row, col, &f)?;
+                        }
+                    }
+                }
+                (Content::Values, ..) => write_value(host, plan.sheet, row, col, value)?,
+                (Content::Formulas, ..) => {
+                    if text.starts_with('=') {
+                        write_input(host, plan.sheet, row, col, &formula())?;
+                    } else if look == Look::Full {
+                        write_input(host, plan.sheet, row, col, text)?;
+                    } else {
+                        // The text of a date or a percentage would bring its number format along.
+                        write_value(host, plan.sheet, row, col, value)?;
+                    }
                 }
             }
             let ws = host.sheet_mut(plan.sheet).map_err(bad)?;
             prune_cell(ws, row, col);
         }
     }
-    if plan.mode == PasteMode::All {
-        paste_validations(host, plan)?;
+    Ok(())
+}
+
+/// A formula made by the paste itself (a link, an operation): a formula in a Text-format cell too.
+fn write_formula(
+    host: &mut XlsxHost,
+    sheet: u32,
+    row: u32,
+    col: u32,
+    text: &str,
+) -> Result<(), EditError> {
+    write_input(host, sheet, row, col, text)?;
+    let ws = host.sheet_mut(sheet).map_err(bad)?;
+    let cell = ensure_cell(ws, row, col);
+    if cell.formula.is_none() {
+        cell.formula = Some(text.trim_start_matches('=').to_owned());
+        cell.value = crate::model::DumpCellValue::Null;
+        host.note_value_edit(sheet, row, col);
     }
-    paste_conditional_formats(host, plan)
+    Ok(())
 }
 
 pub fn register_paste_cells_commands(registry: &mut CommandRegistry) {

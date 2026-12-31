@@ -13,9 +13,13 @@
 //! - paragraphs changed, inserted or deleted here;
 //! - tables: a table changed here is taken whole; when both sides changed the same table and its
 //!   rows and cells still line up, the merge goes cell by cell;
+//! - paragraphs and tables moved here: the block goes to its new place with whatever the other
+//!   side changed in it;
 //! - section properties (page size, margins, columns) changed here;
 //! - hyperlinks and pictures in carried paragraphs (their relationships and image parts are added
 //!   to the stored copy), and paragraph styles this side added;
+//! - list definitions, styles, document settings and theme colors and fonts changed here, setting
+//!   by setting, so one side's new number format and the other's new indent both stay;
 //! - footnotes and endnotes added here (under a fresh id when the stored copy took the same one)
 //!   or edited here;
 //! - headers and footers edited here, and new ones added with a section (under a fresh part name
@@ -23,21 +27,26 @@
 //!
 //! A block both sides changed differently is a conflict: [`Prefer`] picks the side that wins
 //! (the stored copy by default) and the report lists every conflict with each side's text. A
-//! note or header both sides edited is a conflict too. A carried block that refers to something
-//! the stored copy cannot take in the same form (a comment that is gone there, a chart) stays as
-//! the stored copy has it and is listed under `unmerged`, as are other changes outside the body
-//! (settings, changed list definitions) and paragraphs moved here. Nothing is dropped silently.
+//! note or header both sides edited is a conflict too, and so is a list, style or setting both
+//! changed differently, or a block both moved to different places. A carried block that refers to
+//! something the stored copy cannot take in the same form (a comment that is gone there, a chart)
+//! stays as the stored copy has it and is listed under `unmerged`, as are changes in parts the
+//! merge does not know. Nothing is dropped silently.
 
 use nitro_xml_opc::small_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
+use nitro_xml_opc::merge_xml::{
+    longest_run, merge_part, Carry, NoRels, Outcome, Rules, ThemeRules,
+};
 use nitro_xml_opc::opc::rel_types::{
-    COMMENTS, ENDNOTES, FOOTER, FOOTNOTES, HEADER, HYPERLINK, IMAGE, NUMBERING, STYLES,
+    COMMENTS, ENDNOTES, FONT_TABLE, FOOTER, FOOTNOTES, HEADER, HYPERLINK, IMAGE, NUMBERING,
+    SETTINGS, STYLES, THEME,
 };
 use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship};
 use nitro_xml_opc::write::{PackageWriter, PartWrite};
-use nitro_xml_opc::xml::{ns, parse_xml_str, Element, Node};
+use nitro_xml_opc::xml::{ns, parse_xml_str, Attr, Element, Node};
 use serde_json::{json, Value};
 
 use crate::merge3_fnotes::{merge_note_part, NoteInputs, NoteKind, NotePlanner};
@@ -45,6 +54,7 @@ use crate::merge3_notes::{
     merge_comments, reply_parents, CommentCanon, CommentPlanner, ListPlanner, NoteParts, NotesOut,
     PartOut, XmlPart,
 };
+use crate::merge3_parts::{report, WordRules};
 use crate::para_ids::{format_para_id, parse_para_id, W14};
 use crate::write::apply::mark_w14_ignorable;
 use crate::write::document_xml::build_document_xml_from;
@@ -126,19 +136,14 @@ pub fn merge3(
     for n in notes.b.names().into_iter().chain(notes.m.names()) {
         skip.push(n.to_owned());
     }
+    for type_ in [THEME, SETTINGS, FONT_TABLE] {
+        for side in [&mut b, &mut m] {
+            let part = side.pkg.target_of_type(DOCUMENT, type_);
+            skip.extend(part.map_err(|e| e.to_string())?);
+        }
+    }
     for entry in other_part_changes(&mut b, &mut m, &skip)? {
         report.unmerged(entry);
-    }
-    // Lists defined in both that this side redefined: not carried.
-    let mut redefined: Vec<&String> = b
-        .nums
-        .iter()
-        .filter(|(id, c)| m.nums.get(*id).is_some_and(|mc| mc != *c))
-        .map(|(id, _)| id)
-        .collect();
-    redefined.small_sort();
-    for id in redefined {
-        report.unmerged(json!({ "what": "numbering", "numId": id }));
     }
     let base_body = std::mem::take(&mut b.body);
     let mut ctx = Ctx::new(m, t, notes, &b, opts.prefer, report);
@@ -151,8 +156,12 @@ pub fn merge3(
     let theirs_body = std::mem::take(&mut ctx.t.body);
     let base_refs: Vec<&Element> = base_body.iter().collect();
     let mut merged = ctx.merge_seq(&base_refs, mine_body, theirs_body);
-    ctx.merge_styles(&b);
+    ctx.merge_background(&b);
+    ctx.merge_styles(&mut b)?;
     ctx.merge_headers(&mut b)?;
+    ctx.merge_part(&mut b, SETTINGS, "settings", &WordRules::default())?;
+    ctx.merge_part(&mut b, THEME, "theme", &ThemeRules)?;
+    ctx.merge_part(&mut b, FONT_TABLE, "fontTable", &WordRules::default())?;
     let parts = ctx.merge_notes(&mut merged, &b);
     if !ctx.dirty && parts.is_empty() {
         return Ok(ctx.report.finish(theirs.to_vec(), "merged"));
@@ -179,12 +188,15 @@ struct Side<'a> {
     root: Element,
     body: Vec<Element>,
     rels: IndexMap<String, Relationship>,
+    /// What each relationship id stands for, the same in every copy: Word renumbers the ids and
+    /// the picture files when it saves.
+    names: HashMap<String, String>,
     /// `w:id` → canonical form, per notes part.
     comments: HashMap<String, String>,
     footnotes: HashMap<String, String>,
     endnotes: HashMap<String, String>,
-    /// `w:numId` → canonical `w:num` plus its `w:abstractNum`.
-    nums: HashMap<String, String>,
+    /// Every `w:numId` defined.
+    nums: HashSet<String>,
     styles: IndexMap<String, Element>,
     styles_part: Option<String>,
 }
@@ -207,10 +219,26 @@ impl<'a> Side<'a> {
             })
             .collect();
         let rels = pkg.rels(DOCUMENT).map_err(|e| e.to_string())?.clone();
+        let names = rels
+            .values()
+            .map(|r| {
+                let part = pkg.target(DOCUMENT, r);
+                let bytes = part
+                    .as_deref()
+                    .filter(|_| r.type_ == IMAGE)
+                    .and_then(|p| pkg.fingerprint(p));
+                let to = match (bytes, part) {
+                    (Some((size, crc)), _) => format!("{size}:{crc}"),
+                    (None, Some(p)) => p,
+                    (None, None) => r.target.clone(),
+                };
+                (r.id.clone(), format!("{}|{to}", r.type_))
+            })
+            .collect();
         let comments = notes_by_id(&mut pkg, COMMENTS, "comment")?;
         let footnotes = notes_by_id(&mut pkg, FOOTNOTES, "footnote")?;
         let endnotes = notes_by_id(&mut pkg, ENDNOTES, "endnote")?;
-        let nums = numbering_by_id(&mut pkg)?;
+        let nums = list_ids(&mut pkg)?;
         let styles_part = pkg
             .target_of_type(DOCUMENT, STYLES)
             .map_err(|e| e.to_string())?;
@@ -235,6 +263,7 @@ impl<'a> Side<'a> {
             root,
             body,
             rels,
+            names,
             comments,
             footnotes,
             endnotes,
@@ -278,44 +307,26 @@ fn notes_by_id(
     Ok(out)
 }
 
-fn numbering_by_id(pkg: &mut Package<'_>) -> Result<HashMap<String, String>, String> {
-    let mut out = HashMap::new();
+fn list_ids(pkg: &mut Package<'_>) -> Result<HashSet<String>, String> {
     let Some(part) = pkg
         .target_of_type(DOCUMENT, NUMBERING)
         .map_err(|e| e.to_string())?
     else {
-        return Ok(out);
+        return Ok(HashSet::new());
     };
     let Some(xml) = pkg.text(&part).map_err(|e| e.to_string())? else {
-        return Ok(out);
+        return Ok(HashSet::new());
     };
     let doc = parse_xml_str(xml).map_err(|e| e.to_string())?;
-    let mut abstracts = HashMap::new();
-    for e in elems(&doc.root) {
-        if is_w(e, "abstractNum") {
-            if let Some(id) = w_attr(e, "abstractNumId") {
-                abstracts.insert(id, canon(e));
-            }
-        }
-    }
-    for e in elems(&doc.root) {
-        if is_w(e, "num") {
-            if let Some(id) = w_attr(e, "numId") {
-                let abs = elems(e)
-                    .find(|c| is_w(c, "abstractNumId"))
-                    .and_then(|c| w_attr(c, "val"))
-                    .and_then(|a| abstracts.get(&a).cloned())
-                    .unwrap_or_default();
-                out.insert(id, format!("{}{abs}", canon(e)));
-            }
-        }
-    }
-    Ok(out)
+    Ok(elems(&doc.root)
+        .filter(|e| is_w(e, "num"))
+        .filter_map(|e| w_attr(e, "numId"))
+        .collect())
 }
 
-/// Parts this side changed that the merge does not carry: settings, themes, and any other part
-/// added or removed. The body, its relationships, styles, comments, notes, lists, headers and
-/// footers (merged separately), pictures (carried with their paragraphs) and document properties
+/// Parts this side changed that the merge does not carry: web settings, custom XML and any other
+/// part added or removed. The body, its relationships, styles, comments, notes, lists, settings,
+/// theme, headers and footers (merged separately), pictures (carried with their paragraphs) and document properties
 /// are left out.
 fn other_part_changes(
     b: &mut Side<'_>,
@@ -455,6 +466,24 @@ fn first_para_id(el: &Element) -> Option<String> {
     None
 }
 
+/// Drop a paragraph id used earlier in the body: a paragraph moved into a table on one side and
+/// kept on the other is there twice, and an id names one paragraph.
+fn unique_para_ids(el: &mut Element, seen: &mut HashSet<String>) {
+    let mut stack = vec![el];
+    while let Some(e) = stack.pop() {
+        if let Some(id) = is_w(e, "p").then(|| para_id(e)).flatten() {
+            if !seen.insert(id) {
+                e.attrs
+                    .retain(|a| !(a.local == "paraId" && a.ns.as_deref() == Some(W14)));
+            }
+        }
+        stack.extend(e.children.iter_mut().rev().filter_map(|n| match n {
+            Node::Element(c) => Some(c),
+            Node::Text(_) => None,
+        }));
+    }
+}
+
 /// What identifies a block across copies: properties by name (there is one of each), paragraphs
 /// by their own id, tables and content controls by the first paragraph id inside them.
 fn block_id(el: &Element) -> Option<String> {
@@ -479,12 +508,17 @@ fn ignored_attr(a: &nitro_xml_opc::xml::Attr) -> bool {
 
 /// A form of `el` that two copies share exactly when their content is the same.
 fn canon(el: &Element) -> String {
+    canon_named(el, &HashMap::new())
+}
+
+/// [`canon`] with relationship ids replaced by what they stand for.
+fn canon_named(el: &Element, names: &HashMap<String, String>) -> String {
     let mut out = String::new();
-    canon_into(el, &mut out);
+    canon_into(el, names, &mut out);
     out
 }
 
-fn canon_into(el: &Element, out: &mut String) {
+fn canon_into(el: &Element, names: &HashMap<String, String>, out: &mut String) {
     out.push('<');
     if let Some(ns) = &el.ns {
         out.push('{');
@@ -504,7 +538,11 @@ fn canon_into(el: &Element, out: &mut String) {
         }
         out.push_str(&a.local);
         out.push_str("=\"");
-        out.push_str(&a.value.replace('"', "&quot;"));
+        let value = match a.ns.as_deref() {
+            Some(ns::R) => names.get(&a.value).unwrap_or(&a.value),
+            _ => &a.value,
+        };
+        out.push_str(&value.replace('"', "&quot;"));
         out.push('"');
     }
     out.push('>');
@@ -516,7 +554,7 @@ fn canon_into(el: &Element, out: &mut String) {
                     out.push_str(&s.replace('<', "&lt;"));
                 }
             }
-            Node::Element(e) => canon_into(e, out),
+            Node::Element(e) => canon_into(e, names, out),
         }
     }
     out.push_str("</>");
@@ -551,13 +589,28 @@ fn match_blocks(b: &[&Element], bc: &[String], o: &[Element], oc: &[String]) -> 
             }
         }
     }
-    // Gaps between id matches that keep their order.
+    // A block cut and pasted in Word comes back with a new id: the same text once on each side is
+    // the same block, wherever it went.
+    let bi: Vec<usize> = (0..b.len())
+        .filter(|&i| !used[i] && has_text(b[i]))
+        .collect();
+    let oj: Vec<usize> = (0..o.len())
+        .filter(|&j| out[j].is_none() && has_text(&o[j]))
+        .collect();
+    for (x, y) in once_each(&bi, &oj, bc, oc) {
+        if b[bi[x]].local == o[oj[y]].local {
+            out[oj[y]] = Some(bi[x]);
+            used[bi[x]] = true;
+        }
+    }
+    // Gaps between matches that keep their order.
     let pairs: Vec<(usize, usize)> = out
         .iter()
         .enumerate()
         .filter_map(|(j, m)| m.map(|i| (i, j)))
         .collect();
-    let mut anchors: Vec<(usize, usize)> = lis(&pairs).into_iter().map(|k| pairs[k]).collect();
+    let mut anchors: Vec<(usize, usize)> =
+        longest_run(&pairs).into_iter().map(|k| pairs[k]).collect();
     anchors.push((b.len(), o.len()));
     let (mut bs, mut os) = (0usize, 0usize);
     for (ba, oa) in anchors {
@@ -633,8 +686,28 @@ fn match_gap(
     }
 }
 
+fn has_text(el: &Element) -> bool {
+    let mut stack = vec![el];
+    while let Some(e) = stack.pop() {
+        for n in &e.children {
+            match n {
+                Node::Text(s) if !s.trim().is_empty() => return true,
+                Node::Element(c) => stack.push(c),
+                Node::Text(_) => {}
+            }
+        }
+    }
+    false
+}
+
 /// Pairs of blocks whose content occurs exactly once on each side, kept in order.
 fn unique_pairs(bi: &[usize], oj: &[usize], bc: &[String], oc: &[String]) -> Vec<(usize, usize)> {
+    let pairs = once_each(bi, oj, bc, oc);
+    longest_run(&pairs).into_iter().map(|k| pairs[k]).collect()
+}
+
+/// Pairs of blocks whose content occurs exactly once on each side.
+fn once_each(bi: &[usize], oj: &[usize], bc: &[String], oc: &[String]) -> Vec<(usize, usize)> {
     let mut seen: HashMap<&str, (u32, usize, u32, usize)> = HashMap::new();
     for (x, &i) in bi.iter().enumerate() {
         let e = seen.entry(bc[i].as_str()).or_insert((0, 0, 0, 0));
@@ -653,7 +726,7 @@ fn unique_pairs(bi: &[usize], oj: &[usize], bc: &[String], oc: &[String]) -> Vec
         .map(|e| (e.1, e.3))
         .collect();
     pairs.small_sort_by_key(|p| p.1);
-    lis(&pairs).into_iter().map(|k| pairs[k]).collect()
+    pairs
 }
 
 /// Longest common subsequence of two index ranges under `same`, as index pairs in order.
@@ -685,32 +758,6 @@ fn lcs(n: usize, m: usize, same: &dyn Fn(usize, usize) -> bool) -> Vec<(usize, u
     out
 }
 
-/// Indices into `pairs` (ordered by their second value) whose first values increase: the longest
-/// such run.
-fn lis(pairs: &[(usize, usize)]) -> Vec<usize> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut prev: Vec<Option<usize>> = vec![None; pairs.len()];
-    for (k, &(i, _)) in pairs.iter().enumerate() {
-        let pos = tails.partition_point(|&t| pairs[t].0 < i);
-        if pos > 0 {
-            prev[k] = Some(tails[pos - 1]);
-        }
-        if pos == tails.len() {
-            tails.push(k);
-        } else {
-            tails[pos] = k;
-        }
-    }
-    let mut out = Vec::new();
-    let mut cur = tails.last().copied();
-    while let Some(k) = cur {
-        out.push(k);
-        cur = prev[k];
-    }
-    out.reverse();
-    out
-}
-
 // ---------------------------------------------------------------- merge
 
 struct Ctx<'a> {
@@ -723,6 +770,10 @@ struct Ctx<'a> {
     new_rels: Vec<Relationship>,
     new_parts: Vec<(String, Vec<u8>, String)>,
     added_styles: Vec<String>,
+    /// The stored styles part with this side's changes to existing styles in.
+    styles_xml: Option<String>,
+    /// [`Side::names`] of the copy both sides started from.
+    base_names: HashMap<String, String>,
     next_rel: u32,
     notes: Notes,
     /// Comment and list ids of the copy both sides started from: anything else is new here.
@@ -920,6 +971,76 @@ struct Slot {
     base: Option<usize>,
 }
 
+/// Base blocks each side moved: the ones outside the longest run that kept its order.
+struct Moves {
+    mine: HashSet<usize>,
+    theirs: HashSet<usize>,
+}
+
+impl Moves {
+    fn find(
+        m2b: &[Option<usize>],
+        t2b: &[Option<usize>],
+        b2m: &[Option<usize>],
+        b2t: &[Option<usize>],
+    ) -> Self {
+        // Blocks the other side still has decide first which ones count as moved: a block that is
+        // gone there has no place to compare.
+        let find = |s2b: &[Option<usize>], other: &[Option<usize>]| {
+            let pairs: Vec<(usize, usize)> = s2b
+                .iter()
+                .enumerate()
+                .filter_map(|(j, i)| i.map(|i| (i, j)))
+                .collect();
+            let shared: Vec<(usize, usize)> = pairs
+                .iter()
+                .copied()
+                .filter(|(i, _)| other[*i].is_some())
+                .collect();
+            let mut moved: HashSet<usize> = shared.iter().map(|p| p.0).collect();
+            for k in longest_run(&shared) {
+                moved.remove(&shared[k].0);
+            }
+            let rest: Vec<(usize, usize)> = pairs
+                .iter()
+                .copied()
+                .filter(|(i, _)| !moved.contains(i))
+                .collect();
+            let kept: HashSet<usize> = longest_run(&rest).into_iter().map(|k| rest[k].0).collect();
+            for (i, _) in &rest {
+                if !kept.contains(i) && other[*i].is_none() {
+                    moved.insert(*i);
+                }
+            }
+            moved
+        };
+        Self {
+            mine: find(m2b, b2t),
+            theirs: find(t2b, b2m),
+        }
+    }
+
+    /// Whether base block `i`, moved on both sides, follows the same block in each.
+    fn same_place(
+        &self,
+        i: usize,
+        m2b: &[Option<usize>],
+        t2b: &[Option<usize>],
+        mj: usize,
+        tj: Option<usize>,
+    ) -> bool {
+        let before = |s2b: &[Option<usize>], j: usize| {
+            s2b[..j]
+                .iter()
+                .rev()
+                .flatten()
+                .copied()
+                .find(|b| *b != i && !self.mine.contains(b) && !self.theirs.contains(b))
+        };
+        tj.is_some_and(|tj| before(m2b, mj) == before(t2b, tj))
+    }
+}
+
 impl<'a> Ctx<'a> {
     fn new(
         m: Side<'a>,
@@ -944,11 +1065,13 @@ impl<'a> Ctx<'a> {
             new_rels: Vec::new(),
             new_parts: Vec::new(),
             added_styles: Vec::new(),
+            styles_xml: None,
+            base_names: b.names.clone(),
             next_rel,
             base_comments: b.comments.keys().cloned().collect(),
-            base_nums: b.nums.keys().cloned().collect(),
+            base_nums: b.nums.clone(),
             comments: CommentPlanner::new(&notes.m, &notes.t),
-            lists: ListPlanner::new(&notes.m, &notes.t),
+            lists: ListPlanner::new(&notes.b, &notes.m, &notes.t),
             base_footnotes: b.footnotes.keys().cloned().collect(),
             base_endnotes: b.endnotes.keys().cloned().collect(),
             footnotes: NotePlanner::new(
@@ -970,9 +1093,9 @@ impl<'a> Ctx<'a> {
 
     /// Merge one run of blocks (the body, or a table cell's content).
     fn merge_seq(&mut self, b: &[&Element], m: Vec<Element>, t: Vec<Element>) -> Vec<Element> {
-        let bc: Vec<String> = b.iter().map(|e| canon(e)).collect();
-        let mc: Vec<String> = m.iter().map(canon).collect();
-        let tc: Vec<String> = t.iter().map(canon).collect();
+        let bc: Vec<String> = b.iter().map(|e| canon_named(e, &self.base_names)).collect();
+        let mc: Vec<String> = m.iter().map(|e| canon_named(e, &self.m.names)).collect();
+        let tc: Vec<String> = t.iter().map(|e| canon_named(e, &self.t.names)).collect();
         let m2b = match_blocks(b, &bc, &m, &mc);
         let t2b = match_blocks(b, &bc, &t, &tc);
         let mut b2m = vec![None; b.len()];
@@ -987,7 +1110,7 @@ impl<'a> Ctx<'a> {
                 b2t[*i] = Some(j);
             }
         }
-        self.note_moves(&m2b, &m);
+        let moves = Moves::find(&m2b, &t2b, &b2m, &b2t);
 
         let mut slots: Vec<Slot> = t
             .into_iter()
@@ -1002,8 +1125,33 @@ impl<'a> Ctx<'a> {
         let mut mine: Vec<Option<Element>> = m.into_iter().map(Some).collect();
         let mut insert: Vec<bool> = m2b.iter().map(Option::is_none).collect();
         let mut remove: HashSet<usize> = HashSet::new();
+        // This side's blocks (by their place here) that take the stored block with them.
+        let mut moved: HashSet<usize> = HashSet::new();
 
         for i in 0..b.len() {
+            if let (true, Some(mj)) = (moves.mine.contains(&i), b2m[i]) {
+                let both = moves.theirs.contains(&i);
+                if both && moves.same_place(i, &m2b, &t2b, mj, b2t[i]) {
+                    // Moved to the same place there already.
+                } else if both {
+                    self.conflict(
+                        "movedBothSides",
+                        b[i],
+                        mine[mj].as_ref(),
+                        slot_of.get(&i).map(|&k| &slots[k].el),
+                    );
+                    if self.prefer == Prefer::Mine {
+                        moved.insert(mj);
+                    }
+                } else if b2t[i].is_some() {
+                    moved.insert(mj);
+                } else if mc[mj] == bc[i] {
+                    self.conflict("deletedThereMovedHere", b[i], mine[mj].as_ref(), None);
+                    if self.prefer == Prefer::Mine {
+                        insert[mj] = true;
+                    }
+                }
+            }
             match (b2m[i], b2t[i]) {
                 (Some(mj), Some(tj)) => {
                     if mc[mj] == bc[i] || mc[mj] == tc[tj] {
@@ -1047,10 +1195,16 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 (None, Some(tj)) => {
-                    let changed_there = tc[tj] != bc[i];
+                    let moved_there = moves.theirs.contains(&i);
+                    let changed_there = tc[tj] != bc[i] || moved_there;
                     if changed_there {
+                        let kind = if tc[tj] != bc[i] {
+                            "deletedHereChangedThere"
+                        } else {
+                            "deletedHereMovedThere"
+                        };
                         let k = slot_of[&i];
-                        self.conflict("deletedHereChangedThere", b[i], None, Some(&slots[k].el));
+                        self.conflict(kind, b[i], None, Some(&slots[k].el));
                     }
                     if !changed_there || self.prefer == Prefer::Mine {
                         remove.insert(i);
@@ -1062,12 +1216,23 @@ impl<'a> Ctx<'a> {
             }
         }
 
-        // This side's new blocks go after the block they follow here.
+        // This side's new and moved blocks go after the block they follow here.
         let mut front: Vec<Element> = Vec::new();
         let mut after: HashMap<usize, Vec<Element>> = HashMap::new();
         let mut cursor: Option<usize> = None;
+        let mut slots: Vec<Option<Slot>> = slots.into_iter().map(Some).collect();
         for j in 0..mine.len() {
-            if insert[j] {
+            let from = m2b[j].and_then(|i| slot_of.get(&i).copied());
+            if let (true, Some(k)) = (moved.contains(&j), from) {
+                if let Some(slot) = slots[k].take() {
+                    self.report.moved += 1;
+                    self.dirty = true;
+                    match cursor {
+                        Some(c) => after.entry(c).or_default().push(slot.el),
+                        None => front.push(slot.el),
+                    }
+                }
+            } else if insert[j] {
                 if let Some(mut el) = mine[j].take() {
                     match self.carry(&mut el) {
                         Ok(()) => {
@@ -1081,14 +1246,16 @@ impl<'a> Ctx<'a> {
                         Err(why) => self.not_carried(&why, &el, "inserted"),
                     }
                 }
-            } else if let Some(k) = m2b[j].and_then(|i| slot_of.get(&i).copied()) {
-                cursor = Some(k);
+            } else if from.is_some() {
+                cursor = from;
             }
         }
         let mut out = front;
         for (k, slot) in slots.into_iter().enumerate() {
-            if !slot.base.is_some_and(|i| remove.contains(&i)) {
-                out.push(slot.el);
+            if let Some(slot) = slot {
+                if !slot.base.is_some_and(|i| remove.contains(&i)) {
+                    out.push(slot.el);
+                }
             }
             if let Some(list) = after.remove(&k) {
                 out.extend(list);
@@ -1131,7 +1298,11 @@ impl<'a> Ctx<'a> {
 
     /// Three-way pick for a single element (table, row or cell properties).
     fn pick(&mut self, b: &Element, m: Element, mut t: Element) -> Element {
-        let (bc, mc, tc) = (canon(b), canon(&m), canon(&t));
+        let (bc, mc, tc) = (
+            canon_named(b, &self.base_names),
+            canon_named(&m, &self.m.names),
+            canon_named(&t, &self.t.names),
+        );
         if mc == bc || mc == tc {
             return t;
         }
@@ -1176,26 +1347,6 @@ impl<'a> Ctx<'a> {
             "theirs": t.map(excerpt),
             "kept": self.prefer.label(),
         }));
-    }
-
-    /// Paragraphs this side moved are reported; the stored order stays.
-    fn note_moves(&mut self, m2b: &[Option<usize>], m: &[Element]) {
-        let pairs: Vec<(usize, usize)> = m2b
-            .iter()
-            .enumerate()
-            .filter_map(|(j, i)| i.map(|i| (i, j)))
-            .collect();
-        let keep: HashSet<usize> = lis(&pairs).into_iter().collect();
-        for (k, &(_, j)) in pairs.iter().enumerate() {
-            if !keep.contains(&k) {
-                self.report.unmerged(json!({
-                    "what": "move",
-                    "block": m[j].local,
-                    "paraId": first_para_id(&m[j]),
-                    "text": excerpt(&m[j]),
-                }));
-            }
-        }
     }
 
     /// Make a block of this side's valid in the stored copy: every comment, note and list it
@@ -1320,7 +1471,7 @@ impl<'a> Ctx<'a> {
             return true;
         }
         if self.base_nums.contains(id) {
-            return self.t.nums.contains_key(id);
+            return self.t.nums.contains(id);
         }
         if self.lists.check(&self.notes.m, &self.notes.t, id) {
             new.push(id.clone());
@@ -1394,7 +1545,15 @@ impl<'a> Ctx<'a> {
             self.prefer == Prefer::Mine,
             &mut out,
         );
-        self.lists.write(&self.notes.m, &self.notes.t, &mut out);
+        let numbering = self.lists.merge_changed(
+            &self.notes.b,
+            &self.notes.m,
+            &self.notes.t,
+            self.prefer == Prefer::Mine,
+            &mut out,
+        );
+        self.lists
+            .write(&self.notes.m, &self.notes.t, numbering, &mut out);
         let mut refs = Refs::default();
         for el in body.iter() {
             collect_refs(el, &mut refs);
@@ -1444,6 +1603,7 @@ impl<'a> Ctx<'a> {
         self.report.comments_changed += out.changed;
         self.report.comments_deleted += out.deleted;
         self.report.lists += out.lists;
+        self.report.lists_changed += out.lists_changed;
         out.parts
     }
 
@@ -1803,42 +1963,272 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Styles this side added and the stored copy lacks are added even when no carried block uses
-    /// them yet; changes to existing styles are reported, not carried.
-    fn merge_styles(&mut self, b: &Side<'_>) {
-        let mut changed = false;
+    /// The page color (`w:background`), which sits beside the body.
+    fn merge_background(&mut self, b: &Side<'_>) {
+        let of = |root: &Element| elems(root).find(|e| is_w(e, "background")).cloned();
+        let (bg, mg, tg) = (of(&b.root), of(&self.m.root), of(&self.t.root));
+        let c = |e: &Option<Element>| e.as_ref().map(canon);
+        if c(&mg) == c(&bg) || c(&mg) == c(&tg) {
+            return;
+        }
+        if c(&tg) != c(&bg) {
+            let color = |e: &Option<Element>| e.as_ref().and_then(|e| w_attr(e, "color"));
+            self.report.conflict(json!({
+                "kind": "settingsChangedBothSides",
+                "settings": ["background"],
+                "base": color(&bg),
+                "mine": color(&mg),
+                "theirs": color(&tg),
+                "kept": self.prefer.label(),
+            }));
+            if self.prefer == Prefer::Theirs {
+                return;
+            }
+        }
+        let mut refs = Refs::default();
+        if let Some(e) = &mg {
+            collect_refs(e, &mut refs);
+        }
+        if !refs.rels.is_empty() {
+            self.report
+                .unmerged(json!({ "what": "background", "reason": "relationship" }));
+            return;
+        }
+        let root = &mut self.t.root;
+        root.children
+            .retain(|n| !matches!(n, Node::Element(e) if is_w(e, "background")));
+        if let Some(e) = mg {
+            root.children.insert(0, Node::Element(e));
+        }
+        self.report.parts += 1;
+        self.dirty = true;
+    }
+
+    /// Conflicts and refusals of one part for the report; how many things went in.
+    fn note(
+        &mut self,
+        done: &Outcome,
+        (kind, what): (&str, &str),
+        name: crate::merge3_parts::Name<'_>,
+    ) -> usize {
+        let (mut conflicts, mut unmerged) = (Vec::new(), Vec::new());
+        let kept = self.prefer.label();
+        let n = report(done, kind, what, kept, name, &mut conflicts, &mut unmerged);
+        for c in conflicts {
+            self.report.conflict(c);
+        }
+        for u in unmerged {
+            self.report.unmerged(u);
+        }
+        n
+    }
+
+    /// A part beside the document that all copies have one of (settings, theme, fonts), merged
+    /// setting by setting.
+    fn merge_part(
+        &mut self,
+        b: &mut Side<'_>,
+        type_: &str,
+        what: &str,
+        rules: &dyn Rules,
+    ) -> Result<(), String> {
+        fn get(pkg: &mut Package<'_>, type_: &str) -> Result<Option<(String, String)>, String> {
+            let Some(part) = pkg
+                .target_of_type(DOCUMENT, type_)
+                .map_err(|e| e.to_string())?
+            else {
+                return Ok(None);
+            };
+            let xml = pkg.text(&part).map_err(|e| e.to_string())?;
+            Ok(xml.map(|x| (part.clone(), x.to_owned())))
+        }
+        let bp = get(&mut b.pkg, type_)?;
+        let Some((m_part, mx)) = get(&mut self.m.pkg, type_)? else {
+            return Ok(());
+        };
+        if bp.as_ref().is_some_and(|(_, bx)| *bx == mx) {
+            return Ok(());
+        }
+        let Some((part, tx)) = get(&mut self.t.pkg, type_)? else {
+            // Neither had one, and this side's stands on its own: it goes in as it is.
+            let alone = bp.is_none()
+                && self
+                    .m
+                    .pkg
+                    .rels(&m_part)
+                    .map_err(|e| e.to_string())?
+                    .is_empty()
+                && !self.t.pkg.has(&m_part);
+            let ct = self.m.pkg.content_type(&m_part).map(str::to_owned);
+            match (alone, ct, m_part.strip_prefix("word/")) {
+                (true, Some(ct), Some(target)) => {
+                    let id = self.fresh_rel();
+                    self.new_rels.push(Relationship {
+                        id,
+                        type_: type_.to_owned(),
+                        target: target.to_owned(),
+                        mode: RelMode::Internal,
+                    });
+                    self.new_parts.push((m_part, mx.into_bytes(), ct));
+                    self.report.parts += 1;
+                    self.dirty = true;
+                }
+                _ => self
+                    .report
+                    .unmerged(json!({ "what": what, "part": m_part })),
+            }
+            return Ok(());
+        };
+        // A part base lacked: compare against an empty one.
+        let bx = match bp {
+            Some((_, bx)) => bx,
+            None => {
+                let root = parse_xml_str(&mx).map_err(|e| e.to_string())?.root;
+                let ns = root.ns.as_deref().unwrap_or_default();
+                format!("<x:{0} xmlns:x=\"{ns}\"/>", root.local)
+            }
+        };
+        let mine = self.prefer == Prefer::Mine;
+        let (xml, mut done) = match merge_part(&bx, &mx, &tx, rules, mine, &mut NoRels) {
+            Ok(x) => x,
+            Err(why) => {
+                self.report
+                    .unmerged(json!({ "what": what, "part": m_part, "reason": why }));
+                return Ok(());
+            }
+        };
+        // Each entry is the thing itself, so its key goes with the settings.
+        for c in &mut done.clashes {
+            c.path.insert(0, String::new());
+        }
+        for c in &mut done.refused {
+            c.path.insert(0, String::new());
+        }
+        if type_ != FONT_TABLE {
+            let kind = format!("{what}ChangedBothSides");
+            self.note(&done, (&kind, what), &|_| vec![("part", json!(part))]);
+        }
+        if let Some(xml) = xml {
+            let ct = self
+                .t
+                .pkg
+                .content_type(&part)
+                .unwrap_or_default()
+                .to_owned();
+            self.new_parts.push((part, xml.into_bytes(), ct));
+            self.report.parts += usize::from(type_ != FONT_TABLE);
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Existing styles this side changed merge setting by setting. Styles this side added and the
+    /// stored copy lacks are added even when no carried block uses them yet.
+    fn merge_styles(&mut self, b: &mut Side<'_>) -> Result<(), String> {
+        let text = |s: &mut Side<'_>| -> Result<Option<String>, String> {
+            let Some(part) = s.styles_part.clone() else {
+                return Ok(None);
+            };
+            let xml = s.pkg.text(&part).map_err(|e| e.to_string())?;
+            Ok(xml.map(str::to_owned))
+        };
+        let (bx, mx, tx) = (text(b)?, text(&mut self.m)?, text(&mut self.t)?);
+        if let (Some(bx), Some(mx)) = (bx, mx) {
+            if bx != mx {
+                self.merge_changed_styles(&bx, &mx, tx.as_deref());
+            }
+        }
+        for id in b.styles.keys() {
+            if !self.m.styles.contains_key(id) && self.t.styles.contains_key(id) {
+                self.report
+                    .unmerged(json!({ "what": "style", "style": id, "change": "deleted" }));
+            }
+        }
         let ids: Vec<String> = self.m.styles.keys().cloned().collect();
         for id in ids {
             let Some(st) = self.m.styles.get(&id) else {
                 continue;
             };
-            match b.styles.get(&id) {
-                Some(bs) => {
-                    if canon(bs) != canon(st) {
-                        changed = true;
+            if !b.styles.contains_key(&id)
+                && !self.t.styles.contains_key(&id)
+                && !self.added_styles.contains(&id)
+            {
+                let mut nums = Vec::new();
+                if w_only(st) && self.style_lists_ok(st, &mut nums) {
+                    for n in nums {
+                        self.lists.assign(&self.notes.m, &self.notes.t, &n);
                     }
-                }
-                None => {
-                    if !self.t.styles.contains_key(&id) && !self.added_styles.contains(&id) {
-                        let mut nums = Vec::new();
-                        if w_only(st) && self.style_lists_ok(st, &mut nums) {
-                            for n in nums {
-                                self.lists.assign(&self.notes.m, &self.notes.t, &n);
-                            }
-                            self.added_styles.push(id);
-                        } else {
-                            self.report
-                                .unmerged(json!({ "what": "style", "style": id }));
-                        }
-                    }
+                    self.added_styles.push(id);
+                } else {
+                    self.report
+                        .unmerged(json!({ "what": "style", "style": id }));
                 }
             }
         }
-        if changed {
-            self.report
-                .unmerged(json!({ "what": "styles", "part": b.styles_part }));
-        }
         if !self.added_styles.is_empty() {
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    fn merge_changed_styles(&mut self, bx: &str, mx: &str, tx: Option<&str>) {
+        let Some(tx) = tx else {
+            self.report
+                .unmerged(json!({ "what": "styles", "reason": "missing" }));
+            return;
+        };
+        /// A style's list: one added here gets its id in the stored copy.
+        struct Styles<'c, 'a>(&'c mut Ctx<'a>);
+        impl Carry for Styles<'_, '_> {
+            fn value(&mut self, el: &Element, a: &Attr) -> Result<Option<String>, String> {
+                if a.ns.as_deref() == Some(ns::R) {
+                    return Err("relationship".into());
+                }
+                if !is_w(el, "numId") {
+                    return Ok(None);
+                }
+                let mut new = Vec::new();
+                if !self.0.list_ok(&a.value, &mut new) {
+                    return Err("numbering".into());
+                }
+                for id in new {
+                    self.0.lists.assign(&self.0.notes.m, &self.0.notes.t, &id);
+                }
+                Ok(self.0.lists.map.get(&a.value).cloned())
+            }
+        }
+        let mine = self.prefer == Prefer::Mine;
+        let rules = WordRules::default();
+        let (xml, done) = match merge_part(bx, mx, tx, &rules, mine, &mut Styles(self)) {
+            Ok(x) => x,
+            Err(why) => {
+                self.report
+                    .unmerged(json!({ "what": "styles", "reason": why }));
+                return;
+            }
+        };
+        let names: HashMap<String, Option<String>> = self
+            .m
+            .styles
+            .iter()
+            .chain(self.t.styles.iter())
+            .map(|(id, st)| {
+                let name = elems(st)
+                    .find(|e| is_w(e, "name"))
+                    .and_then(|e| w_attr(e, "val"));
+                (id.clone(), name)
+            })
+            .collect();
+        let n = self.note(&done, ("styleChangedBothSides", "style"), &|key| {
+            let id = key.strip_prefix("style:").unwrap_or(key);
+            vec![
+                ("style", json!(id)),
+                ("name", json!(names.get(id).cloned().flatten())),
+            ]
+        });
+        self.report.styles_changed += n;
+        if xml.is_some() {
+            self.styles_xml = xml;
             self.dirty = true;
         }
     }
@@ -1871,6 +2261,11 @@ impl<'a> Ctx<'a> {
                     });
                 }
             }
+        }
+        let mut body = body;
+        let mut seen = HashSet::new();
+        for el in &mut body {
+            unique_para_ids(el, &mut seen);
         }
         let uses_w14 = body.iter().any(|e| first_para_id(e).is_some());
         let root = &mut self.t.root;
@@ -1915,7 +2310,7 @@ impl<'a> Ctx<'a> {
                 self.report.headers += 1;
             }
         }
-        if !self.added_styles.is_empty() {
+        if !self.added_styles.is_empty() || self.styles_xml.is_some() {
             self.write_styles(&mut writer)?;
         }
         writer.finish().map_err(|e| e.to_string())
@@ -1930,15 +2325,15 @@ impl<'a> Ctx<'a> {
             }
             return Ok(());
         };
-        let Some(mut xml) = self
-            .t
-            .pkg
-            .text(&part)
-            .map_err(|e| e.to_string())?
-            .map(str::to_owned)
-        else {
+        let stored = self.t.pkg.text(&part).map_err(|e| e.to_string())?;
+        let stored = stored.map(str::to_owned);
+        let Some(mut xml) = self.styles_xml.take().or(stored) else {
             return Ok(());
         };
+        if added.is_empty() {
+            writer.replace(&part, xml.into_bytes());
+            return Ok(());
+        }
         let at = xml.rfind("</w:styles>");
         let w_bound = xml.contains(&format!("xmlns:w=\"{}\"", ns::W));
         let Some(at) = at.filter(|_| w_bound) else {
@@ -1946,6 +2341,7 @@ impl<'a> Ctx<'a> {
                 self.report
                     .unmerged(json!({ "what": "style", "style": id }));
             }
+            writer.replace(&part, xml.into_bytes());
             return Ok(());
         };
         let mut fragment = String::new();
@@ -1979,16 +2375,20 @@ struct Report {
     changed: usize,
     inserted: usize,
     deleted: usize,
+    moved: usize,
     tables: usize,
     relationships: usize,
     media: usize,
     styles: usize,
+    styles_changed: usize,
     comments_added: usize,
     comments_changed: usize,
     comments_deleted: usize,
     lists: usize,
+    lists_changed: usize,
     notes: usize,
     headers: usize,
+    parts: usize,
 }
 
 impl Report {
@@ -2002,16 +2402,20 @@ impl Report {
             changed: 0,
             inserted: 0,
             deleted: 0,
+            moved: 0,
             tables: 0,
             relationships: 0,
             media: 0,
             styles: 0,
+            styles_changed: 0,
             comments_added: 0,
             comments_changed: 0,
             comments_deleted: 0,
             lists: 0,
+            lists_changed: 0,
             notes: 0,
             headers: 0,
+            parts: 0,
         }
     }
 
@@ -2042,16 +2446,20 @@ impl Report {
                 "blocksChanged": self.changed,
                 "blocksInserted": self.inserted,
                 "blocksDeleted": self.deleted,
+                "blocksMoved": self.moved,
                 "tablesMergedByCell": self.tables,
                 "relationships": self.relationships,
                 "media": self.media,
                 "styles": self.styles,
+                "stylesChanged": self.styles_changed,
                 "comments": self.comments_added,
                 "commentsChanged": self.comments_changed,
                 "commentsDeleted": self.comments_deleted,
                 "lists": self.lists,
+                "listsChanged": self.lists_changed,
                 "notes": self.notes,
                 "headers": self.headers,
+                "parts": self.parts,
             },
             "conflictCount": self.conflict_count,
             "conflicts": self.conflicts,

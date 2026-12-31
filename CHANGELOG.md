@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- Merging two edited copies of a Word document: paragraphs and tables moved on one side go to their new place with what the other side typed in them. Changed lists, styles, document settings and theme colors merge setting by setting; they were only listed as not merged.
+- Merging two edited copies of a deck: changed, new and deleted layouts, slide masters and themes merge; a shape moved on one side keeps the text typed on the other; shape order, backgrounds, transitions, animations, slide size, sections, speaker notes on new slides, comments and charts are carried. A deck that PowerPoint saved again no longer looks changed all over.
+
 ## 0.7.0 — 2026-12-30
 
 Everything merged since `v0.6.0` (13 commits). No breaking API changes. Packages versioned 0.7.0

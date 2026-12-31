@@ -38,6 +38,7 @@ pub mod outline;
 pub mod page_layout_ops;
 pub mod painter;
 pub mod paste_cells;
+pub mod paste_special;
 pub(crate) mod pivot_slicers;
 pub mod pivots;
 pub mod protection;

@@ -37,6 +37,7 @@ pub mod numfmt;
 pub mod page_layout;
 pub mod password_hash;
 pub mod pivot;
+pub mod pivot_calc;
 pub mod pivot_dates;
 pub mod pivot_engine;
 pub mod pivot_style;

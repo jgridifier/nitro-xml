@@ -4,6 +4,7 @@
 //! One worksheet part. Comments, tables, drawings and conditional-format rewrite stay carried.
 
 use std::collections::HashMap;
+use std::io::Write;
 
 use nitro_xml_opc::xml::ns;
 
@@ -17,7 +18,7 @@ use super::cross_markup::SheetMarkup;
 use super::fragments::direct_child_xml;
 use super::page_breaks::shift_breaks;
 use super::shared_strings::SharedStringTable;
-use super::sheet_data::sheet_data_xml;
+use super::sheet_data::write_sheet_data;
 use super::sheet_props::{
     auto_filter_xml, carry_view_attrs, cols_xml, dimension_xml, merge_cells_xml, sheet_format_xml,
     sheet_views_xml,
@@ -116,14 +117,16 @@ pub struct SheetWriteExtra<'a> {
     pub page_layout: Option<&'a crate::page_layout::PageLayout>,
 }
 
-pub fn worksheet_xml(
-    sheet: &ActiveWorksheet,
+/// Write the part to `out`. The rows go out as they are made: only the rest of the sheet is ever text in memory.
+pub fn write_worksheet<'a>(
+    out: &mut dyn Write,
+    sheet: &'a ActiveWorksheet,
     tab_selected: bool,
     xf_of: &[u32],
-    strings: &mut SharedStringTable,
+    strings: &mut SharedStringTable<'_, 'a>,
     source_xml: Option<&str>,
     extra: SheetWriteExtra<'_>,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let mut generated: HashMap<&str, String> = HashMap::new();
     generated.insert("dimension", dimension_xml(sheet));
     generated.insert("sheetViews", sheet_views_xml(sheet, tab_selected));
@@ -134,10 +137,6 @@ pub fn worksheet_xml(
         .map(|(_, xml)| xml.as_str());
     generated.insert("sheetFormatPr", sheet_format_xml(sheet, source_format));
     generated.insert("cols", cols_xml(sheet, xf_of));
-    generated.insert(
-        "sheetData",
-        sheet_data_xml(strings, xf_of, extra.dynamic_cm, extra.dynamic_used, sheet),
-    );
     generated.insert("autoFilter", auto_filter_xml(sheet));
     generated.insert("mergeCells", merge_cells_xml(sheet));
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
@@ -236,9 +235,35 @@ pub fn worksheet_xml(
     {
         drop_ext(&mut grouped, "dataValidations");
     }
-    let mut body = String::new();
+    // Carried children keep their source prefixes (`<x:pageMargins>` from a prefixed part).
+    let attrs = super::fragments::root_namespaces(
+        source_xml,
+        &[
+            ("", ns::X),
+            ("r", ns::R),
+            ("mc", ns::MC),
+            ("x14ac", ns::X14AC),
+            ("xr", ns::XR),
+            ("xr2", NS_XR2),
+            ("xr3", NS_XR3),
+        ],
+        &["x14ac", "xr", "xr2", "xr3"],
+    );
+    let mut body = format!("{XML_HEADER}<worksheet{attrs}>");
     for name in ORDER {
-        if OWNED.contains(name) {
+        if *name == "sheetData" {
+            out.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+            body.clear();
+            write_sheet_data(
+                out,
+                strings,
+                xf_of,
+                extra.dynamic_cm,
+                extra.dynamic_used,
+                sheet,
+            )
+            .map_err(|e| e.to_string())?;
+        } else if OWNED.contains(name) {
             if let Some(xml) = generated.get(name) {
                 if !xml.is_empty() {
                     body.push_str(xml);
@@ -306,21 +331,8 @@ pub fn worksheet_xml(
             }
         }
     }
-    // Carried children keep their source prefixes (`<x:pageMargins>` from a prefixed part).
-    let attrs = super::fragments::root_namespaces(
-        source_xml,
-        &[
-            ("", ns::X),
-            ("r", ns::R),
-            ("mc", ns::MC),
-            ("x14ac", ns::X14AC),
-            ("xr", ns::XR),
-            ("xr2", NS_XR2),
-            ("xr3", NS_XR3),
-        ],
-        &["x14ac", "xr", "xr2", "xr3"],
-    );
-    Ok(format!("{XML_HEADER}<worksheet{attrs}>{body}</worksheet>"))
+    body.push_str("</worksheet>");
+    out.write_all(body.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Take the extension that holds the element `named` out of the carried `<extLst>`.

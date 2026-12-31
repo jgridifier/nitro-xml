@@ -11,6 +11,7 @@ use crate::edit::chart_refs::{anchored_chunk, map_anchors, settle_anchor_chunk};
 use crate::edit::XlsxHost;
 use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
 
+use super::sheet_source::SheetSources;
 use super::xml_out::{escape_attr, relative_target, XML_HEADER};
 use super::{internal_target, owned_rels, part_text, RelSet};
 
@@ -92,7 +93,7 @@ fn parts_of_chart(package: &mut Package<'_>, part: &str) -> Result<Vec<String>, 
 pub(super) fn shifted_drawings(
     package: &mut Package<'_>,
     host: &XlsxHost,
-    sheet_sources: &HashMap<String, String>,
+    sheet_sources: &SheetSources<'_>,
 ) -> Result<HashMap<usize, Settled>, String> {
     let mut out = HashMap::new();
     for (index, sheet) in host.sheets.iter().enumerate() {
@@ -238,7 +239,7 @@ pub(super) fn write_settled(
 pub(super) fn gather(
     package: &mut Package<'_>,
     host: &XlsxHost,
-    sheet_sources: &HashMap<String, String>,
+    sheet_sources: &SheetSources<'_>,
     shifted: &HashMap<usize, Settled>,
 ) -> Result<HashMap<usize, SheetSource>, String> {
     let mut out = HashMap::new();

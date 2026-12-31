@@ -5,6 +5,10 @@
 
 - Merging two edited copies of a Word document: paragraphs and tables moved on one side go to their new place with what the other side typed in them. Changed lists, styles, document settings and theme colors merge setting by setting; they were only listed as not merged.
 - Merging two edited copies of a deck: changed, new and deleted layouts, slide masters and themes merge; a shape moved on one side keeps the text typed on the other; shape order, backgrounds, transitions, animations, slide size, sections, speaker notes on new slides, comments and charts are carried. A deck that PowerPoint saved again no longer looks changed all over.
+- PowerPoint: a Format Shape pane (Shape Format or Picture Format > Format Pane, and Format Shape on the right-click menu) sets the exact size and position of the selected shapes, from the slide's corner or its center, with rotation, fill, line, shadow, text box, picture and alt text settings. Lengths take in, cm, mm or pt, the arrow keys step a value, and each change is one undo step for all the selected shapes.
+- PowerPoint: AutoCorrect as you type: the first letter of a sentence, TWo INitial capitals, days, curly quotes, fractions, dashes, (c) and common slips, and `* ` or `1. ` starts a list. Ctrl+Z right after a correction takes it back and keeps what you typed. Review > AutoCorrect Options turns each one off, and `autocorrect="off"` on the element all of them.
+- PowerPoint: a list started in a text box has PowerPoint's space between the bullet and the text, one level in too; the bullet touched the text.
+- PowerPoint: the first right-click on a text box just drawn opens the shape menu; it opened the slide's menu and dropped the selection.
 
 ## 0.7.0 — 2026-12-30
 

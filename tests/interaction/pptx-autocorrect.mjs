@@ -6,7 +6,8 @@
  * Catches: AutoCorrect not on by default in a deck just opened; the caret left behind by a correction that changes the
  * length, so the next letters land inside the word; one Ctrl+Z after a correction taking the typing with it, or leaving the
  * caret elsewhere; "* " at the start of a paragraph staying text; characters lost or reordered when typed at full speed
- * with corrections in between; and an option turned off in the dialog still correcting.
+ * with corrections in between; the first word typed in a deck going uncorrected because the options are still loading; and an
+ * option turned off in the dialog still correcting.
  */
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -25,6 +26,11 @@ try {
 	const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' })).newPage();
 	const errors = [];
 	page.on('pageerror', (e) => errors.push(String(e)));
+	// The options script arrives late: the first word typed is still corrected.
+	await page.route(/pptx-autocorrect[^/]*\.js/, async (route) => {
+		await new Promise((r) => setTimeout(r, 300));
+		await route.continue();
+	});
 	await page.goto(`${server.url}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 	await page.waitForFunction(() => {
 		const e = document.querySelector('nitro-pptx');
@@ -57,7 +63,6 @@ try {
 	await page.waitForFunction(() => document.querySelector('nitro-pptx')._nxPptxEditing(), null, { timeout: TIMEOUT });
 	await page.keyboard.press('Control+a');
 	await page.keyboard.press('Delete');
-	await waitTitle('the title emptied', '');
 
 	// At full speed: the queue folds keys together, and each correction still lands where it belongs.
 	await page.keyboard.type('teh plan. alot of "work" ', { delay: 0 });

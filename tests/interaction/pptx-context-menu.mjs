@@ -137,6 +137,25 @@ export async function runPptxContextMenuChecks() {
 		await page.keyboard.press('Escape');
 		await until(page, async () => !(await menuState(page)));
 
+		// ---- the first right-click on a text box just drawn and typed into is on the box, not the slide ----
+		await page.locator('.ox [role=tab][data-t="Insert"]').click();
+		await page.locator('.ox .rbn [data-testid="ribbon-command-insert.text-box"]').click();
+		const box = { x: r.x + r.w * 0.55, y: r.y + r.h * 0.72 };
+		await page.mouse.move(box.x, box.y);
+		await page.mouse.down();
+		await page.mouse.move(box.x + 200, box.y + 80, { steps: 4 });
+		await page.mouse.up();
+		await page.waitForFunction(() => document.querySelector('nitro-pptx')._nxPptxEditing(), null, { timeout: 10_000 });
+		await page.keyboard.type('New box');
+		await until(page, async () => (await shapes(page)).includes('New box'));
+		await page.keyboard.press('Escape');
+		await until(page, () => page.evaluate(() => !document.querySelector('nitro-pptx')._nxPptxEditing()));
+		m = await rightClick({ x: box.x + 150, y: box.y + 50 });
+		check(!!m && m.label === 'Shape', `first right-click on a new text box: menu ${JSON.stringify(m)}`);
+		check((await selCount(page)) === 1, `first right-click on a new text box left ${await selCount(page)} selected`);
+		await pick(page, 'Delete');
+		check(await until(page, async () => (await shapes(page)).length === n0), 'the new text box was not deleted from its menu');
+
 		// ---- Cut, then Paste from the empty-area menu; Bring to Front; Delete ----
 		await page.mouse.click(empty.x, empty.y);
 		await rightClick(title);

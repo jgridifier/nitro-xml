@@ -1733,7 +1733,9 @@ impl PptxState {
             return Ok((false, false));
         };
         self.sync_editor_selection();
-        if self.selected_ids == [id.clone()] {
+        // The box is remembered by its session id; the viewer's selection has the painted one.
+        let selected = self.editor_ids(self.active, &self.selected_ids.clone(), true);
+        if selected == [id.clone()] {
             return Ok((false, true));
         }
         self.fresh_box = None;
@@ -1744,7 +1746,9 @@ impl PptxState {
         let gone = edit
             .discard_empty_text_box(&id)
             .map_err(|e| e.to_string())?;
-        self.pull_editor_selection();
+        if gone {
+            self.pull_editor_selection();
+        }
         Ok((gone, false))
     }
 
@@ -6946,6 +6950,35 @@ mod tests {
             .clone();
         state.selected_ids = vec![table.clone()];
         (state, table)
+    }
+
+    #[test]
+    fn catches_a_press_in_a_new_text_box_dropping_it_or_its_selection() {
+        // Catches: the first press on a box just drawn (a right-click on it) losing the selection once it has text, or
+        // taking the box away while it is empty, because the painted deck names a new shape differently from the session.
+        for text in ["", "third box"] {
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+            let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
+            let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+            state.ensure_edit(&bytes).expect("ensure_edit");
+            state.dispatch_chrome("insert.text-box").expect("text box");
+            let id = state.selected_ids[0].clone();
+            state.write_text(0, &id, text).expect("text");
+            state.refresh_view(&bytes).expect("refresh");
+            let painted = state.selected_ids.clone();
+            assert_ne!(painted, [id], "the view renames a new shape");
+            let shapes = state.pres.slide(0).expect("slide").elements.len();
+            assert_eq!(state.discard_fresh_box(), Ok((false, true)), "{text:?}");
+            assert_eq!(state.selected_ids, painted, "{text:?}");
+            // A press on empty slide leaves the box: an empty one goes, one with text stays.
+            state.selected_ids.clear();
+            state.edit.as_mut().expect("edit").selection.clear();
+            assert_eq!(state.discard_fresh_box(), Ok((text.is_empty(), false)));
+            state.refresh_view(&bytes).expect("refresh");
+            let left = state.pres.slide(0).expect("slide").elements.len();
+            assert_eq!(left, shapes - usize::from(text.is_empty()), "{text:?}");
+        }
     }
 
     /// A new text box on the first slide of deck.pptx with the caret in it, AutoCorrect on.

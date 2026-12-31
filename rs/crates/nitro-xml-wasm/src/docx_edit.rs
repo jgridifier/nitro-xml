@@ -2,7 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::{cell_paragraph, find_cell_paragraph, CellPath, DocxHost};
-use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
+use nitro_xml_docx::edit::{delete_range::delete_range, paragraph_list};
 use nitro_xml_docx::{is_run_hidden_for_review, save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -1094,65 +1094,33 @@ impl DocxState {
         self.stamp_track_date();
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
-        // Normalise direction: from < to
-        let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
-            (bi1, off1, bi2, off2)
-        } else {
-            (bi2, off2, bi1, off1)
-        };
-        if bi_from == bi_to && off_from == off_to {
-            return self.caret_json(); // collapsed — nothing to delete
+        if (bi1, off1) == (bi2, off2) {
+            return self.caret_json(); // collapsed: nothing to delete
         }
         self.typing = None;
-        let blocks = self.edit.as_ref()?.session.host.blocks.len();
-        if bi_from != bi_to && bi_to >= blocks {
-            // A selection that ends inside a table cell: joining across the cell edge is not
-            // modelled, so nothing is deleted rather than half of it.
-            return None;
-        }
-        if bi_from == bi_to {
-            // Single paragraph: one deleteText step.
+        let edit = self.edit.as_mut()?;
+        let pictures = |b: &Value| {
+            let runs = b.get("runs").and_then(Value::as_array);
+            runs.is_some_and(|r| r.iter().any(|r| r.get("image").is_some()))
+        };
+        if bi1 == bi2 && !edit.session.host.block_at(bi1).is_some_and(pictures) {
+            // Text of one paragraph: a step that keeps that paragraph alone.
+            let (from, to) = (off1.min(off2), off1.max(off2));
             let spec = serde_json::json!({
-                "command": "deleteText",
-                "blockIndex": bi_from,
-                "start": off_from,
-                "end": off_to,
+                "command": "deleteText", "blockIndex": bi1, "start": from, "end": to,
             });
             self.apply_edit_spec(&spec.to_string()).ok()?;
-        } else {
-            // Multi-paragraph: use a batch so the whole deletion is one undo step.
-            let edit = self.edit.as_mut()?;
-            edit.session
-                .batch("deleteRange", |host: &mut DocxHost| {
-                    // 1. Delete prefix of last paragraph [0, off_to).
-                    let len_to = paragraph_text(&host.blocks[bi_to]).len();
-                    let off_to_c = off_to.min(len_to);
-                    if off_to_c > 0 {
-                        delete_text(host, bi_to, 0, off_to_c)?;
-                    }
-                    // 2. Delete suffix of first paragraph [off_from, len).
-                    let len_from = paragraph_text(&host.blocks[bi_from]).len();
-                    let off_from_c = off_from.min(len_from);
-                    if off_from_c < len_from {
-                        delete_text(host, bi_from, off_from_c, len_from)?;
-                    }
-                    // 3. For every block between bi_from+1 and bi_to (inclusive):
-                    //    clear its text, then join it into bi_from.
-                    for _ in bi_from..bi_to {
-                        let next = bi_from + 1;
-                        let len_next = paragraph_text(&host.blocks[next]).len();
-                        if len_next > 0 {
-                            delete_text(host, next, 0, len_next)?;
-                        }
-                        join_paragraph(host, bi_from)?;
-                    }
-                    Ok(())
-                })
-                .ok()?;
-            edit.set_caret_block(bi_from, off_from);
+            self.set_caret(bi1, from);
             return self.caret_json();
         }
-        self.set_caret(bi_from, off_from);
+        // One batch, so the whole deletion is one undo step.
+        let ((block, offset), _) = edit
+            .session
+            .batch("deleteRange", |host: &mut DocxHost| {
+                delete_range(host, (bi1, off1), (bi2, off2))
+            })
+            .ok()?;
+        self.set_caret(block, offset);
         self.caret_json()
     }
 
@@ -2398,6 +2366,92 @@ mod tests {
         state.dispatch_chrome("edit.undo").expect("undo");
         assert_eq!(para_texts(&state), before);
         assert_eq!(state.save_bytes(&bytes).unwrap(), saved_before);
+    }
+
+    #[test]
+    fn deleting_a_selection_takes_the_tables_and_pictures_in_it() {
+        // Catches: Ctrl+A, Delete doing nothing in a document with a table, pictures left behind, more than one undo step,
+        // cells that cannot be emptied, and Track Changes striking only the first of the selected paragraphs.
+        const NOTES: &[u8] = include_bytes!("../../../../demo/samples/notes.docx");
+        let files: [&[u8]; 4] = [
+            NOTES,
+            include_bytes!("../../../../fixtures/real/docx/python-docx-having-images.docx"),
+            include_bytes!("../../../../fixtures/real/docx/python-docx-blk-paras-and-tables.docx"),
+            include_bytes!("../../../../fixtures/product-test/docx/services_agreement.docx"),
+        ];
+        type End = (String, usize);
+        // A paragraph as the page names it, and its length.
+        let end = |s: &DocxState, bi: usize| -> End {
+            let host = &s.edit.as_ref().unwrap().session.host;
+            let chars = paragraph_text(host.block_at(bi).unwrap()).chars().count();
+            (s.view_block_id(bi), chars)
+        };
+        let open = |bytes: &[u8]| {
+            let mut s = DocxState::open(bytes).expect("open");
+            s.ensure_edit(bytes).expect("edit");
+            s
+        };
+        let delete = |s: &mut DocxState, bytes: &[u8], from: End, to: End| {
+            let caret = s.delete_range((&from.0, 0, from.1), (&to.0, to.1, to.1));
+            assert!(caret.is_some(), "nothing deleted");
+            s.refresh_view(bytes).expect("refresh");
+            DocxState::open(&s.save_bytes(bytes).expect("save")).expect("again")
+        };
+        for (n, bytes) in files.into_iter().enumerate() {
+            let mut s = open(bytes);
+            let count = s.edit.as_ref().unwrap().session.host.blocks.len();
+            let is_table = |at: usize| s.session.model.blocks[at]["type"] == "table";
+            let cells = (count..).take_while(|i| {
+                let host = &s.edit.as_ref().unwrap().session.host;
+                host.cell_path(*i).is_some()
+            });
+            let first = if is_table(0) { count } else { 0 };
+            let last = cells.last().filter(|_| is_table(count - 1));
+            let (from, to) = (end(&s, first), end(&s, last.unwrap_or(count - 1)));
+            let again = delete(&mut s, bytes, from, to);
+            let left = &again.session.model.blocks;
+            assert_eq!(left.len(), 1, "file {n}");
+            assert_eq!(paragraph_text(&left[0]), "", "file {n}");
+            assert!(!left[0].to_string().contains("image"), "file {n}");
+            let history = s.edit.as_mut().unwrap();
+            history.session.undo().expect("undo");
+            assert!(!history.session.can_undo(), "file {n}: one step");
+            assert_eq!(history.session.host.blocks.len(), count, "file {n}");
+        }
+        // Two cells beside each other: they are emptied and the table stays.
+        let mut s = open(NOTES);
+        let (table, _) = table_cells(&s);
+        let cell = |s: &DocxState, row, col| {
+            let path = CellPath {
+                block: table,
+                row,
+                col,
+                para: 0,
+            };
+            let host = &s.edit.as_ref().unwrap().session.host;
+            host.cell_index(path).expect("cell")
+        };
+        let (from, to) = (cell(&s, 1, 1), cell(&s, 2, 2));
+        let (from, to) = (end(&s, from), end(&s, to));
+        let again = delete(&mut s, NOTES, from, to);
+        let rows = &again.session.model.blocks[table]["rows"];
+        for (r, c, empty) in [(1, 1, true), (2, 2, true), (1, 0, false), (3, 1, false)] {
+            let text = paragraph_text(&rows[r][c]["paragraphs"][0]);
+            assert_eq!(text.is_empty(), empty, "row {r}, cell {c}: {text}");
+        }
+        // Tracked: all of it is struck and nothing is gone.
+        let mut s = open(NOTES);
+        s.dispatch_chrome("review.track-on").expect("track");
+        let count = s.edit.as_ref().unwrap().session.host.blocks.len();
+        let (from, to) = (end(&s, 0), end(&s, count - 1));
+        let again = delete(&mut s, NOTES, from, to);
+        let blocks = &again.session.model.blocks;
+        assert_eq!(blocks.len(), count);
+        for block in blocks {
+            let runs = block["runs"].as_array().into_iter().flatten();
+            let kept = runs.filter(|r| r["text"] != "" && r["revision"]["kind"] != "delete");
+            assert_eq!(kept.count(), 0, "{block}");
+        }
     }
 
     #[test]

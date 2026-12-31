@@ -241,6 +241,7 @@ export const CONTROL_TIPS = {
       "home.align-right": "AR",
       "home.align-justify": "AJ",
       "home.replace": "R",
+      select: "SL",
     },
     Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B", "insert.blank-page": "NP", link: "I", "insert.header": "H", "insert.footer": "O", "insert.page-number": "NU", "insert.drop-cap": "RC", "insert.date": "D" },
     Design: { "design.theme": "TH", "design.colors": "TC", "design.fonts": "TF", "design.watermark": "PW", "design.page-color-options": "PC", "design.page-borders": "PB" },

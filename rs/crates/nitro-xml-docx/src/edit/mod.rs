@@ -7,6 +7,7 @@
 pub mod clip;
 pub mod comment_ops;
 pub mod comments;
+pub mod delete_range;
 pub mod drawing;
 pub mod drop_cap;
 pub mod equation;

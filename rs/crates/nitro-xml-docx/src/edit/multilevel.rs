@@ -391,11 +391,11 @@ fn set_heading_numbering(host: &mut DocxHost, num: Option<u32>) {
         .as_mut()
         .and_then(|c| c.get_mut("styles")?.as_object_mut());
     let Some(styles) = styles else { return };
-    for level in 0..=MAX_LEVEL {
-        let Some(style) = styles
-            .get_mut(&heading_style(level))
-            .and_then(Value::as_object_mut)
-        else {
+    // The title of the contents looks like a heading and is none: list 0 keeps it out.
+    let title = ("TOCHeading".to_owned(), 0, num.map(|_| 0));
+    let headings = (0..=MAX_LEVEL).map(|level| (heading_style(level), level, num));
+    for (id, level, num) in headings.chain([title]) {
+        let Some(style) = styles.get_mut(&id).and_then(Value::as_object_mut) else {
             continue;
         };
         match num {
@@ -488,6 +488,8 @@ mod tests {
             .filter(|&b| heading_level(&host, b).is_some())
             .collect();
         assert!(!headings.is_empty());
+        let title = headings[0] - 1;
+        crate::edit::format::set_paragraph_style(&mut host, title, "TOCHeading").expect("style");
         let before = labels(&host, &bytes);
         let list = Multilevel::parse("headings-decimal").expect("gallery");
         set_multilevel(&mut host, &headings[..1], &list).expect("list");
@@ -503,6 +505,7 @@ mod tests {
             after.iter().find(|(p, _)| p == id).map(|(_, t)| t.trim())
         };
         assert_eq!(label(headings[0]), Some("1"));
+        assert_eq!(label(title), None, "Contents counted as a heading");
         assert!(
             label(plain).is_some_and(|t| t.contains('.')),
             "{:?}",

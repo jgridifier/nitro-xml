@@ -94,12 +94,59 @@ try {
 	await caretIn('This sample');
 	for (const name of ['Home', 'Insert', 'Design', 'Layout', 'References', 'Review']) await height(name);
 
+	// Home > Multilevel List: the tile's numbers on the page, Tab for the next level, and headings numbered by their styles.
+	await caretIn('This sample');
+	await press('Home', 'home.multilevel', 'home.multilevel=decimal');
+	check(await line('1.This sample'), 'the multilevel list has no 1. on the page');
+	await caretIn('This sample');
+	await page.keyboard.press('Tab');
+	await page.waitForTimeout(400);
+	check(await line('1.1.This sample'), 'Tab does not make 1.1. of the list item');
+	await press('Home', 'home.multilevel', 'home.multilevel=headings-decimal');
+	check(await line('1What we'), 'the headings are not numbered');
+	let part = await parts();
+	check(/<w:lvlText w:val="%1.%2."\/>/.test(part('word/numbering.xml')) && part('word/styles.xml').includes('<w:numPr>'), 'the lists did not reach the saved file');
+	for (let i = 0; i < 3; i++) await page.keyboard.press('Control+z');
+	await page.waitForTimeout(400);
+	check(!(await line('1.1.This sample')), 'undo does not take the list away');
+
+	// Insert > Drop Cap: the letter stands beside its first lines, and goes back. Home > \u00b6: marks that are no text.
+	await caretIn('This sample');
+	await press('Insert', 'insert.drop-cap', 'insert.drop-cap=drop');
+	const cap = await page.locator('nitro-docx .dve-print-line', { hasText: /^T$/ }).first().boundingBox();
+	const besideCap = await page.locator('nitro-docx .dve-print-line span', { hasText: /^his$/ }).first().boundingBox();
+	check(cap && besideCap && cap.height > 2 * besideCap.height && besideCap.x >= cap.x + cap.width - 2 && besideCap.y < cap.y + cap.height / 2, 'the drop cap does not stand beside its text');
+	part = await parts();
+	check(/<w:framePr w:dropCap="drop" w:lines="3"/.test(part('word/document.xml')), 'the drop cap is not in the saved file');
+	await page.keyboard.press('Control+z');
+	await page.waitForTimeout(400);
+	check(await line('This sample'), 'undo does not put the letter back');
+	const marks = 'nitro-docx i[data-m="\u00b6"]';
+	// Ctrl+A takes the whole document, the table with it, and Ctrl+Z brings all of it back.
+	const lines = () => page.evaluate(() => [...document.querySelector('nitro-docx').shadowRoot.querySelectorAll('.dve-print-line')].map((l) => l.textContent).join('|'));
+	const written = await lines();
+	await page.locator('nitro-docx .dve-print-line').first().click();
+	await page.keyboard.press('Control+a');
+	await page.keyboard.press('Delete');
+	await page.waitForTimeout(600);
+	check((await lines()) === '', `Ctrl+A, Delete left ${JSON.stringify((await lines()).slice(0, 80))}`);
+	await page.keyboard.press('Control+z');
+	await page.waitForTimeout(600);
+	check((await lines()) === written, 'Ctrl+Z does not bring the deleted document back');
+
+	await press('Home', 'home.marks');
+	check((await page.locator(marks).count()) > 3 && (await line('This sample')), 'the formatting marks do not show, or became text');
+	await caretIn('This sample');
+	await page.keyboard.press('Control+Shift+Digit8');
+	await page.waitForTimeout(400);
+	check((await page.locator(marks).count()) === 0, 'Ctrl+Shift+8 does not hide the formatting marks');
+
 	// References: a footnote through its dialog, the same dialog again to change it.
 	await press('References', 'references.footnote');
 	await page.locator('[data-testid="word-footnote-text"]').fill('See the annex.');
 	await page.locator('[data-testid="word-footnote-ok"]').click();
 	await page.waitForTimeout(600);
-	let part = await parts();
+	part = await parts();
 	check(part('word/footnotes.xml').includes('See the annex.'), 'the footnote text is not in the saved file');
 	check(/<w:footnoteReference [^>]*w:id="1"/.test(part('word/document.xml')), 'the footnote has no number in the text');
 	check(await line('See the annex.'), 'the footnote is not at the foot of the page');
@@ -154,41 +201,6 @@ try {
 	part = await parts();
 	const stories = [1, 2, 3, 4].map((n) => part(`word/header${n}.xml`) + part(`word/footer${n}.xml`)).join('');
 	check(stories.includes('Quarterly report') && /instrText[^>]*> ?PAGE/.test(stories) && stories.includes('>Acme<'), 'the header and footer typed on the page are not in the saved file');
-
-	// Home > Multilevel List: the tile's numbers on the page, Tab for the next level, and headings numbered by their styles.
-	await caretIn('This sample');
-	await press('Home', 'home.multilevel', 'home.multilevel=decimal');
-	check(await line('1.This sample'), 'the multilevel list has no 1. on the page');
-	await caretIn('This sample');
-	await page.keyboard.press('Tab');
-	await page.waitForTimeout(400);
-	check(await line('1.1.This sample'), 'Tab does not make 1.1. of the list item');
-	await press('Home', 'home.multilevel', 'home.multilevel=headings-decimal');
-	check(await line('1What we'), 'the headings are not numbered');
-	part = await parts();
-	check(/<w:lvlText w:val="%1.%2."\/>/.test(part('word/numbering.xml')) && part('word/styles.xml').includes('<w:numPr>'), 'the lists did not reach the saved file');
-	for (let i = 0; i < 3; i++) await page.keyboard.press('Control+z');
-	await page.waitForTimeout(400);
-	check(!(await line('1.1.This sample')), 'undo does not take the list away');
-
-	// Insert > Drop Cap: the letter stands beside its first lines, and goes back. Home > \u00b6: marks that are no text.
-	await caretIn('This sample');
-	await press('Insert', 'insert.drop-cap', 'insert.drop-cap=drop');
-	const cap = await page.locator('nitro-docx .dve-print-line', { hasText: /^T$/ }).first().boundingBox();
-	const besideCap = await page.locator('nitro-docx .dve-print-line span', { hasText: /^his$/ }).first().boundingBox();
-	check(cap && besideCap && cap.height > 2 * besideCap.height && besideCap.x >= cap.x + cap.width - 2 && besideCap.y < cap.y + cap.height / 2, 'the drop cap does not stand beside its text');
-	part = await parts();
-	check(/<w:framePr w:dropCap="drop" w:lines="3"/.test(part('word/document.xml')), 'the drop cap is not in the saved file');
-	await page.keyboard.press('Control+z');
-	await page.waitForTimeout(400);
-	check(await line('This sample'), 'undo does not put the letter back');
-	const marks = 'nitro-docx i[data-m="\u00b6"]';
-	await press('Home', 'home.marks');
-	check((await page.locator(marks).count()) > 3 && (await line('This sample')), 'the formatting marks do not show, or became text');
-	await caretIn('This sample');
-	await page.keyboard.press('Control+Shift+Digit8');
-	await page.waitForTimeout(400);
-	check((await page.locator(marks).count()) === 0, 'Ctrl+Shift+8 does not hide the formatting marks');
 
 	// Insert > Pictures: the file picked goes in; a press picks it, its tab comes, a corner handle resizes it.
 	await caretIn('This sample');

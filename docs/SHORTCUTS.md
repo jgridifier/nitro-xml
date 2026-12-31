@@ -101,6 +101,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Alt+V | home.paste-special | Paste Special |
 | docx, pptx | Mod+H | home.replace | Replace |
 | xlsx | Mod+H | home.replace | Replace |
+| docx | Mod+A | home.select-all | Select All |
 | pptx | Mod+A | home.select-all | Select All |
 | docx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |
 | pptx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |

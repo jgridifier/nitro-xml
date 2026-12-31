@@ -567,7 +567,8 @@ fn paint_paragraph<I: StringIntern>(
     }
     for line in &paragraph.lines {
         let line_el = paint_line(dom, el, line, options);
-        if let Some(marks) = options.marks {
+        // A dropped letter's own mark would cover the text beside it.
+        if let Some(marks) = options.marks.filter(|_| paragraph.cap.is_none()) {
             let section = marks.sections.get(&paragraph.block_id);
             paint_line_end(dom, line_el, line, section.map(String::as_str));
         }

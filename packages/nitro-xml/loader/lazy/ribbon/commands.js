@@ -412,9 +412,11 @@ const pptxSlides = {
     ],
   ],
 };
+/** Home > Editing > Select, of PowerPoint and Word. */
+export const selectMenu = () => menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select");
 const pptxEditing = {
   g: "Editing",
-  big: [find.big[0], menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select")],
+  big: [find.big[0], selectMenu()],
 };
 
 /** Indexed `colorId`s Excel's gridline colour picker writes (`view.gridcolor:<id>`). */

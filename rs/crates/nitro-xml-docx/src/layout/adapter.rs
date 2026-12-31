@@ -12,7 +12,7 @@ use crate::chart_paint::docx_chart_paint;
 use crate::fields::{date_field_result, field_name, is_field_locked};
 use crate::numbering::{compute_list_labels, display_list_label};
 use crate::run_formatting::{resolve_run_formatting, RunFormattingContext};
-use crate::styles::resolve_paragraph_formatting;
+use crate::styles::{effective_tab_stops, resolve_paragraph_formatting};
 use crate::theme_color::resolve_theme_color_reference;
 
 use super::adapt_drop_cap::drop_cap_of;
@@ -46,11 +46,17 @@ fn layout_tab_stops(
     paragraph: &Value,
     resolved: &Value,
     label: Option<&Value>,
+    styles: Option<&Value>,
 ) -> Option<Vec<LayoutTabStop>> {
-    let stops_src = resolved
+    let own = resolved
         .get("tabStops")
         .and_then(|v| v.as_array())
         .or_else(|| paragraph.get("tabStops").and_then(|v| v.as_array()));
+    let with_styles = styles.map(|catalog| {
+        let style = paragraph.get("style").and_then(Value::as_str);
+        effective_tab_stops(style, own.map_or(&[], Vec::as_slice), catalog)
+    });
+    let stops_src = with_styles.as_ref().or(own);
     let mut stops: Vec<LayoutTabStop> = Vec::new();
     if let Some(arr) = stops_src {
         for stop in arr {
@@ -70,6 +76,7 @@ fn layout_tab_stops(
                     .get("leader")
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
+                past_margin: styles.is_some() && align != Some("left"),
             });
         }
     }
@@ -79,6 +86,7 @@ fn layout_tab_stops(
                 pos_px: twips_to_px(twips),
                 align: "left".into(),
                 leader: None,
+                past_margin: false,
             });
         }
     }
@@ -617,7 +625,11 @@ fn adapt_paragraph_only(
     };
     let footnotes = paragraph_footnotes(paragraph, model, note_label, &mut adapt_footnote);
     let box_result = paragraph_box(&resolved, theme);
-    let tab_stops = layout_tab_stops(paragraph, &resolved, label);
+    // The upstream reference reads the paragraph's own stops alone.
+    let styles = catalog
+        .as_ref()
+        .filter(|_| model.paragraph_spacing != SpacingRule::Reference);
+    let tab_stops = layout_tab_stops(paragraph, &resolved, label, styles);
     // Numbering level indents apply unless the paragraph/style sets its own first-line/hanging.
     let own_first_line =
         resolved.get("firstLineTwips").is_some() || resolved.get("hangingTwips").is_some();
@@ -1268,7 +1280,7 @@ mod equation_tests {
     use crate::layout::review_display::LayoutReviewOptions;
     use serde_json::json;
 
-    fn model(runs: Value) -> DocumentModel {
+    pub(super) fn model(runs: Value) -> DocumentModel {
         DocumentModel {
             format: "docx".into(),
             blocks: vec![json!({ "type": "paragraph", "id": "p1", "runs": runs })],
@@ -1373,5 +1385,60 @@ mod equation_tests {
         };
         assert_eq!(p.runs[0].text, "[Equation]");
         assert_eq!(notes.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::equation_tests::model;
+    use super::*;
+    use crate::layout::layout::layout_document;
+    use crate::layout::measure::create_fake_measurer;
+    use serde_json::json;
+
+    /// Each word of the one paragraph, where it is painted and on which line.
+    fn words(rule: SpacingRule, block: Value, tabs: &str) -> Vec<(String, f64, usize)> {
+        let mut model = model(json!([]));
+        model.blocks = vec![block];
+        model.paragraph_spacing = rule;
+        model.paragraph_styles = Some(crate::styles::parse_paragraph_style_catalog(&format!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Base"><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Header"><w:basedOn w:val="Base"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style></w:styles>"#
+        )));
+        let input = adapt_document_model(&model, &mut |_| {}, &LayoutReviewOptions::default());
+        let laid = layout_document(&input, &create_fake_measurer());
+        let laid = serde_json::to_value(&laid).unwrap();
+        let lines = &laid["pages"][0]["columns"][0]["blocks"][0]["lines"];
+        let mut out = Vec::new();
+        for (n, line) in lines.as_array().expect("lines").iter().enumerate() {
+            for f in line["fragments"].as_array().unwrap() {
+                let text = f["text"].as_str().unwrap_or("");
+                if !text.is_empty() {
+                    let middle = f["xPx"].as_f64().unwrap() + f["widthPx"].as_f64().unwrap() / 2.0;
+                    out.push((text.to_owned(), middle, n));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tabs_go_to_the_stops_of_the_style() {
+        // Catches: Tab in a header going to the next half inch because only the paragraph's own stops were read, a stop
+        // that is cleared still taken, and the right end of a header on a narrower page dropped to a second line.
+        const HEADER: &str = r#"<w:tab w:val="clear" w:pos="1440"/><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9960"/>"#;
+        let header = json!({ "type": "paragraph", "id": "p1", "style": "Header", "runs": [{ "text": "a\tb\tc" }] });
+        let got = words(SpacingRule::Larger, header.clone(), HEADER);
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|w| w.2 == 0), "one line: {got:?}");
+        assert!((got[1].1 - 312.0).abs() < 0.1, "{got:?}");
+        assert!(got[2].1 > 650.0 && got[2].1 < 664.0, "{got:?}");
+        // A paragraph clears a stop of its style and adds its own.
+        let mut own = header.clone();
+        own["tabStops"] = json!([{ "posTwips": 4680, "align": "clear" }, { "posTwips": 2880, "align": "center" }]);
+        let got = words(SpacingRule::Larger, own, HEADER);
+        assert!((got[1].1 - 192.0).abs() < 0.1, "{got:?}");
+        // The reference the layouts are compared with reads none of it.
+        let got = words(SpacingRule::Reference, header, HEADER);
+        assert!(got[1].1 < 60.0, "{got:?}");
     }
 }

@@ -74,19 +74,26 @@ pub(super) fn heading_list(package: &mut PackageEdit<'_>, op: &Value) -> Result<
         {
             add(root, &id, &xml)?;
         }
-        let style = root.children.iter_mut().find_map(|n| match n {
-            Node::Element(e)
-                if named_w(e, "style") && get_w(Some(e), "styleId").as_deref() == Some(&id) =>
-            {
-                Some(e)
-            }
-            _ => None,
-        });
-        if let Some(style) = style {
+        if let Some(style) = style_of(root, &id) {
             number_style(style, num.map(|num| (num, level)))?;
         }
     }
+    // The title of the contents looks like a heading and is none: list 0 keeps it out.
+    if let Some(style) = style_of(root, "TOCHeading") {
+        number_style(style, num.map(|_| (0, 0)))?;
+    }
     Ok(())
+}
+
+fn style_of<'a>(root: &'a mut Element, id: &str) -> Option<&'a mut Element> {
+    root.children.iter_mut().find_map(|n| match n {
+        Node::Element(e)
+            if named_w(e, "style") && get_w(Some(e), "styleId").as_deref() == Some(id) =>
+        {
+            Some(e)
+        }
+        _ => None,
+    })
 }
 
 /// Give the style `w:numPr` for `list` (`numId` and level), or take away the one it has.

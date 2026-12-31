@@ -182,6 +182,9 @@ pub struct LayoutTabStop {
     pub align: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leader: Option<TabLeader>,
+    /// Text set to this stop goes past the margin when the stop is past it, as in Word.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub past_margin: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

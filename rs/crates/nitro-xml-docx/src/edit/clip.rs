@@ -9,7 +9,7 @@ use nitro_xml_opc::edit::EditError;
 use serde_json::{json, Map, Value};
 
 use super::home::{self, Command, Pos, Span};
-use super::host::{CellPath, DocxHost};
+use super::host::{table_cells, CellPath, DocxHost};
 use super::insert::{insert_table_at, set_link, TABLE_COLUMNS_MAX, TABLE_ROWS_MAX};
 use super::numbering::{apply_numbering, paragraph_list, set_list, ListStyle};
 use super::paste::{same_story, PastedText, LINE_BREAK, PAGE_BREAK, PASTE_MAX_BYTES};
@@ -381,23 +381,44 @@ pub fn capture(host: &DocxHost, a: Pos, b: Pos) -> Option<Value> {
     Some(json!({ "exact": true, "lines": lines }))
 }
 
+/// Where cell `c` of row `r` stands in the grid.
+fn place(rows: &[Value], r: usize, c: usize) -> Option<(usize, usize)> {
+    let span_of = |cell: &Value| cell.get("gridSpan").and_then(Value::as_u64).unwrap_or(1) as usize;
+    let row = rows.get(r)?.as_array()?;
+    let from = row.iter().take(c).map(span_of).sum::<usize>();
+    Some((from, from + span_of(row.get(c)?)))
+}
+
+/// The grid columns from one of `ends` to the other.
+fn columns_of(rows: &[Value], ends: [CellPath; 2]) -> Option<(usize, usize)> {
+    let x = place(rows, ends[0].row, ends[0].col)?;
+    let y = place(rows, ends[1].row, ends[1].col)?;
+    Some((x.0.min(y.0), x.1.max(y.1)))
+}
+
+/// Row, column and number of paragraphs of each cell from one of `ends` to the other.
+pub(super) fn cells_in(host: &DocxHost, ends: [CellPath; 2]) -> Vec<(usize, usize, usize)> {
+    let block = &host.blocks[ends[0].block];
+    let rows = block.get("rows").and_then(Value::as_array);
+    let Some((rows, (left, right))) = rows.and_then(|r| Some((r, columns_of(r, ends)?))) else {
+        return Vec::new();
+    };
+    let of_rows = ends[0].row.min(ends[1].row)..=ends[0].row.max(ends[1].row);
+    table_cells(block)
+        .into_iter()
+        .filter(|(r, c, _)| {
+            of_rows.contains(r)
+                && place(rows, *r, *c).is_some_and(|(from, to)| to > left && from < right)
+        })
+        .collect()
+}
+
 /// The cells from one of `ends` to the other, or with `columns` false the whole rows.
 fn cells_between(host: &DocxHost, ends: [CellPath; 2], columns: bool) -> Option<Value> {
     let source = host.blocks.get(ends[0].block)?;
     let rows = source.get("rows")?.as_array()?;
-    let span_of = |cell: &Value| cell.get("gridSpan").and_then(Value::as_u64).unwrap_or(1) as usize;
-    // Where cell `c` of row `r` stands in the grid.
-    let place = |r: usize, c: usize| -> Option<(usize, usize)> {
-        let row = rows.get(r)?.as_array()?;
-        let from = row.iter().take(c).map(span_of).sum::<usize>();
-        Some((from, from + span_of(row.get(c)?)))
-    };
-    let (x, y) = (
-        place(ends[0].row, ends[0].col)?,
-        place(ends[1].row, ends[1].col)?,
-    );
     let (left, right) = if columns {
-        (x.0.min(y.0), x.1.max(y.1))
+        columns_of(rows, ends)?
     } else {
         (0, usize::MAX)
     };
@@ -407,7 +428,7 @@ fn cells_between(host: &DocxHost, ends: [CellPath; 2], columns: bool) -> Option<
     for r in top..=bottom {
         let (mut kept, mut text) = (Vec::new(), Vec::new());
         for (c, cell) in rows.get(r)?.as_array()?.iter().enumerate() {
-            let (from, to) = place(r, c)?;
+            let (from, to) = place(rows, r, c)?;
             if to <= left || from >= right {
                 continue;
             }

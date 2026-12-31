@@ -82,6 +82,8 @@ pub fn layout_paragraph(
 
     let mut placed: Vec<PlacedToken> = Vec::new();
     let mut line_width_px = 0.0;
+    // How far a tab stop past the margin lets the line go.
+    let mut reach_px: f64 = 0.0;
     let mut token_cursor = 0usize;
     let mut first_token = start_token;
 
@@ -227,12 +229,15 @@ pub fn layout_paragraph(
                 before_decimal_px,
             );
             width = tab.width_px;
+            if let Some(stop) = tab.reach_px {
+                reach_px = stop - box_state.line_start(lines.len()) + 0.01;
+            }
             tab.leader
         } else {
             None
         };
         let line_index = lines.len();
-        let limit = box_state.available_width(line_index);
+        let limit = box_state.available_width(line_index).max(reach_px);
         let would_fit = line_width_px
             + if matches!(token, BreakToken::Tab { .. }) {
                 width
@@ -266,6 +271,7 @@ pub fn layout_paragraph(
                 &mut line_width_px,
             );
             token_cursor = token_index + 1;
+            reach_px = 0.0;
             if width > box_state.available_width(lines.len()) && !width_overflow_noted {
                 width_overflow_noted = true;
                 note("A word wider than its line/column was not split mid-word; it overflows the line box.");

@@ -8,6 +8,7 @@ import {
   COMMENT_NAV,
   CROP_MENU,
   FIND_REPLACE,
+  selectMenu,
   FONT_NAMES,
   FONT_SIZES,
   LINE_SPACINGS,
@@ -177,7 +178,7 @@ const styles = () => ({
 });
 
 /** In a narrow window Editing folds first, then Styles and Clipboard: Font and Paragraph stay on the bar longest (`co`). */
-const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLACE, co: 0, big: FIND_REPLACE.big.map((x) => ({ ...x })) }];
+const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLACE, co: 0, big: [...FIND_REPLACE.big.map((x) => ({ ...x })), selectMenu()] }];
 
 // ---- Insert ----
 
@@ -705,9 +706,11 @@ const pictureFormat = () => [
       it("picture.reset", "undo", "Reset Picture", "Reset Picture: the whole picture again, upright"),
     ],
     rows: [
-      [it("format.height", "sizeHeight", "Height", "Picture Height: the width follows", { sz: "height" })],
+      [
+        it("format.height", "sizeHeight", "Height", "Picture Height: the width follows", { sz: "height" }),
+        it("format.rotation", "rotateAngle", "Rotation", "Rotation: degrees clockwise", { sz: "rotation" }),
+      ],
       [it("format.width", "sizeWidth", "Width", "Picture Width: the height follows", { sz: "width" })],
-      [it("format.rotation", "rotateAngle", "Rotation", "Rotation: degrees clockwise", { sz: "rotation" })],
     ],
   },
 ];

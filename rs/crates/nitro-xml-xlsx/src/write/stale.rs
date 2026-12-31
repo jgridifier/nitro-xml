@@ -114,12 +114,15 @@ pub fn stale_formula_cells<'a>(
     stale
 }
 
+const LAST_COL: u32 = u16::MAX as u32;
+
 /// One reference of a formula, its sheet already resolved to an index.
 #[derive(Debug, Clone, Copy)]
 struct TableRef {
     sheet: u32,
     rows: (u32, u32),
-    cols: (u32, u32),
+    /// A column number has 14 bits.
+    cols: (u16, u16),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -185,7 +188,10 @@ impl StaleTable {
             self.refs.push(TableRef {
                 sheet,
                 rows: (start.row.min(end.row), start.row.max(end.row)),
-                cols: (start.col.min(end.col), start.col.max(end.col)),
+                cols: (
+                    start.col.min(end.col).min(LAST_COL) as u16,
+                    start.col.max(end.col).min(LAST_COL) as u16,
+                ),
             });
         }
         self.formulas.push(TableFormula {
@@ -240,6 +246,8 @@ impl StaleTable {
         // The build parsed straight into the table, not through the cache (a parse of every
         // formula in the workbook held there doubled the table's cost).
         cache.clear();
+        // The table grew by doubling and is kept as long as the workbook is open.
+        self.refs.shrink_to_fit();
         self.complete = true;
         true
     }
@@ -330,13 +338,14 @@ impl StaleTable {
                 let Some(&(r0, r1, c0, c1)) = bounds.get(&r.sheet) else {
                     return false;
                 };
-                if r.rows.1 < r0 || r1 < r.rows.0 || r.cols.1 < c0 || c1 < r.cols.0 {
+                let cols = (u32::from(r.cols.0), u32::from(r.cols.1));
+                if r.rows.1 < r0 || r1 < r.rows.0 || cols.1 < c0 || c1 < cols.0 {
                     return false;
                 }
                 let (lo, hi) = (r.rows.0.max(r0), r.rows.1.min(r1));
                 cells
                     .range((r.sheet, lo, 0)..=(r.sheet, hi, u32::MAX))
-                    .any(|&(_, _, col)| r.cols.0 <= col && col <= r.cols.1)
+                    .any(|&(_, _, col)| cols.0 <= col && col <= cols.1)
             }) {
                 out.push(formula.at);
             }
@@ -352,8 +361,8 @@ impl StaleTable {
                 r.sheet == sheet
                     && r.rows.0 <= row
                     && row <= r.rows.1
-                    && r.cols.0 <= col
-                    && col <= r.cols.1
+                    && u32::from(r.cols.0) <= col
+                    && col <= u32::from(r.cols.1)
             }) {
                 out.push(formula.at);
             }

@@ -30,6 +30,7 @@ use crate::threads::{
 use super::charts::SheetPlanCharts;
 use super::cross_markup::rels_for;
 use super::fragments::direct_child_xml;
+use super::sheet_source::SheetSources;
 use super::table_parts::TablePlan;
 use super::xml_out::relative_target;
 use super::{owned_rels, RelSet};
@@ -177,7 +178,7 @@ pub(super) fn plan(
     sources: Sources,
     book_part: &str,
     book_rels: &mut RelSet,
-    sheet_sources: &HashMap<String, String>,
+    sheet_sources: &SheetSources<'_>,
     parts: &[&str],
     reused: &[bool],
     part_ct: &HashMap<String, String>,

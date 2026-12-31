@@ -8,7 +8,7 @@
 
 **Core principle (unchanged):** rendering stays fully client-side in the browser.
 
-**Design lock (Jared, 2026-10-11):** "This is a full Rust/WASM project. If something doesn't exist we will build it." Everything that ships is Rust/WASM: package, model, layout, **renderers**, viewer shell, **editor UI** (ribbons, dialogs), **text input, selection and caret**, commands, history and writer. The only JS is a minimal loader (wasm bootstrap, event forwarding and the per-frame command-buffer applier) with its own gated size budget. ProseMirror, the upstream Lit UI and the TS painters are not shipped. The upstream TS engine is **test-only**: correctness oracle, perf baseline and pixel reference. There is no runtime fallback; if wasm cannot run, the component shows an "unsupported browser" message. The goal is the fastest, most efficient, highest-quality OOXML renderer and editor available, beating the original on every format at every size.
+**Design lock (Jared, 2026-10-11):** "This is a full Rust/WASM project. If something doesn't exist we will build it." Everything that ships is Rust/WASM: package, model, layout, **renderers**, viewer shell, **editor UI** (ribbons, dialogs), **text input, selection and caret**, commands, history and writer. The only JS is a minimal loader (wasm bootstrap, event forwarding and the per-frame command-buffer applier) with its own gated size budget. ProseMirror, the upstream Lit UI and the TS painters are not shipped. The upstream TS engine is **test-only**: correctness oracle, perf baseline and pixel reference. There is no runtime fallback; if wasm cannot run, the component shows an "unsupported browser" message. The work covers every format, at every file size.
 
 ---
 

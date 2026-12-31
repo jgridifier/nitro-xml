@@ -69,9 +69,10 @@ competitive research and the demo through big and exotic files now.</p>
 
 <div class="card pcard">
   <h3>docx: long documents open page-1-first (M1) <span class="badge ready">lane</span></h3>
-  <p>O(prefix) first-view open + page-1-first background layout + repaint throttling. Engine
-  numbers: a 500-page document's first page paintable in ~446 ms vs ~5,350 ms for the full
-  body. Browser first-paint numbers still to come.
+  <p>O(prefix) first-view open + page-1-first background layout + repaint throttling.
+  The engine lays out page 1 of a long document before the full body.
+  Measured results are on the <a href="benchmarks/">benchmarks page</a>.
+  Browser first-paint measurements are still to come.
   <a href="https://github.com/jgridifier/nitro-xml/issues/875">Issue #875</a>
   (draft PR #851).</p>
 </div>

@@ -746,6 +746,17 @@ own menu instead sets `contextmenu="browser"` on the element (React and the othe
 `contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
 are left to the browser. Removing the attribute brings them back; it is read at each right-click.
 
+### PowerPoint: Format Shape pane and AutoCorrect
+
+Shape Format (or Picture Format) > Format Pane, or Format Shape on a shape's right-click menu, opens a pane with the exact
+size, position, fill, line, shadow, text box and picture settings of the selected shapes. From code the same settings are
+commands: `el.shellAction("cmd", 'format.position={"x":1.5,"y":"3 cm"}')`, `format.width=2.5`,
+`format.shadow={"blur":6,"distance":4,"angle":45,"transparency":60,"color":"C00000"}`, `format.line-transparency=40`.
+
+Typing in PowerPoint is corrected as in PowerPoint: capitals, curly quotes, common slips, and `* ` or `1. ` at the start of
+a paragraph starts a list. Ctrl+Z right after a correction takes it back. Users choose what is corrected in
+Review > AutoCorrect Options; a host turns it all off with `autocorrect="off"` on the element (it applies at once).
+
 ### Excel comments and notes
 
 Review > New Comment (Ctrl+Shift+F2) opens the Comments pane beside the grid with a draft for the active cell:

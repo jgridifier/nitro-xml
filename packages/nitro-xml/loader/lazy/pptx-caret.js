@@ -1279,6 +1279,8 @@ export function attach(el) {
     const d = el.document;
     if (!d || d._nxpc) return;
     d._nxpc = 1;
+    // AutoCorrect as you type: the engine corrects once it is told what to.
+    import("./pptx-autocorrect.js").then((m) => m.applyAutocorrect(el, origAction)).catch((e) => el._emitError(e));
     const orig = d.editorKey.bind(d);
     const inner = async (ev, mac) => {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&

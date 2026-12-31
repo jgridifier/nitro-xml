@@ -934,6 +934,14 @@ impl Handle {
                 );
             return Ok(shapes.to_string());
         }
+        // The selected shapes' size, position and look, for the Format Shape pane and getShapeFormat().
+        if op == "pptx-format" {
+            let format =
+                self.pptx.as_mut().map(|p| p.format_json()).unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "count": 0, "kind": "none" }),
+                );
+            return Ok(format.to_string());
+        }
         // The selected equation and the built-in gallery, for Insert > Equation (#1441).
         if op == "pptx-equation" {
             let out = self
@@ -1771,6 +1779,20 @@ impl Handle {
         }
         if op == "docx-sel-format" {
             return self.docx_sel_format(arg);
+        }
+        // AutoCorrect as you type: the options as JSON (an absent one is on), or nothing to turn it off.
+        if op == "pptx-autocorrect" {
+            let opts = if arg.is_empty() {
+                None
+            } else {
+                Some(serde_json::from_str(arg).map_err(|e| {
+                    JsValue::from(OoxmlError::with_code("bad_argument", e.to_string()))
+                })?)
+            };
+            if let Some(pptx) = self.pptx.as_mut() {
+                pptx.autocorrect = opts;
+            }
+            return Ok("{}".into());
         }
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
@@ -3939,10 +3961,21 @@ impl Handle {
         let Some(pptx) = self.pptx.as_mut() else {
             return Ok("{}".into());
         };
-        let k = match pptx.replace_range_with_char(shape_id, off1, off2, ch) {
+        let mut k = match pptx.replace_range_with_char(shape_id, off1, off2, ch) {
             Ok(k) => k,
             Err(e) => return self.cell_refusal_reply(e),
         };
+        // A quote typed over a selection curls as part of replacing it: one Ctrl+Z brings the selection back.
+        match pptx.autocorrect_typed() {
+            Ok(true) => {
+                if let Some(edit) = pptx.edit.as_mut() {
+                    edit.session.history.merge_last_into_previous();
+                }
+                k = pptx.caret_for_viewer().unwrap_or(k);
+            }
+            Ok(false) => {}
+            Err(e) => return self.cell_refusal_reply(e),
+        }
         self.refresh_office_view()?;
         self.sync_office_tabs();
         process_frame(self);

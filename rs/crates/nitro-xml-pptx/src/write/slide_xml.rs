@@ -1072,6 +1072,9 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if let Some(t) = el.fill_transparency {
         apply_fill_transparency(shape, t);
     }
+    if let Some(t) = el.line_transparency {
+        apply_line_transparency(shape, t);
+    }
     if let Some(effects) = el.effects.as_ref() {
         apply_effects(shape, effects);
     }
@@ -1599,8 +1602,10 @@ fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) -> Result<(
 
 /// Each paragraph's list level (`a:pPr/@lvl`). Only a paragraph whose level differs from the file's is written. As in
 /// PowerPoint, the level then sets the indent (from the shape's or placeholder's list style), so an explicit `marL` /
-/// `indent` on that paragraph, which would fight it, is dropped; level 0 removes the attribute.
+/// `indent` on that paragraph, which would fight it, is dropped, except the hanging indent of a text box's own list,
+/// which moved with the level in the model; level 0 removes the attribute.
 fn apply_paragraph_levels(shape: &mut Element, el: &EditableElement) {
+    let hangs = crate::edit::text::hanging_paragraphs(el);
     let mut wanted: Vec<Option<u8>> = vec![None];
     let mut at_start = true;
     for seg in &el.text_segments {
@@ -1628,7 +1633,7 @@ fn apply_paragraph_levels(shape: &mut Element, el: &EditableElement) {
     if paras.len() != wanted.len() {
         return;
     }
-    for (p, want) in paras.into_iter().zip(wanted) {
+    for (n, (p, want)) in paras.into_iter().zip(wanted).enumerate() {
         let Some(want) = want else { continue };
         let have = child_ref(p, "pPr", ns::A)
             .and_then(|pp| attr(pp, "lvl"))
@@ -1646,8 +1651,10 @@ fn apply_paragraph_levels(shape: &mut Element, el: &EditableElement) {
             } else {
                 set_attr(p_pr, "lvl", &want.to_string());
             }
-            remove_attr(p_pr, "marL");
-            remove_attr(p_pr, "indent");
+            if !hangs.get(n).copied().unwrap_or(false) {
+                remove_attr(p_pr, "marL");
+                remove_attr(p_pr, "indent");
+            }
         }
     }
 }
@@ -1898,6 +1905,41 @@ fn apply_fill_transparency(shape: &mut Element, transparency: u8) {
     set_alpha(colour, transparency);
 }
 
+/// Format Shape > Line > Transparency: `a:alpha` on the colour of the shape's solid line. A line that only the shape's
+/// style draws gets a solid fill of the style's colour first; one with no line at all is left without.
+fn apply_line_transparency(shape: &mut Element, transparency: u8) {
+    let style_colour = child_ref(shape, "style", ns::P)
+        .and_then(|st| child_ref(st, "lnRef", ns::A))
+        .filter(|r| attr(r, "idx") != Some("0"))
+        .and_then(|r| {
+            r.children.iter().find_map(|c| match c {
+                Node::Element(e) if e.ns.as_deref() == Some(ns::A) => Some(e.clone()),
+                _ => None,
+            })
+        });
+    let own = child_ref(shape, "spPr", ns::P).is_some_and(|p| child_ref(p, "ln", ns::A).is_some());
+    if !own && style_colour.is_none() {
+        return;
+    }
+    let Some(ln) = ensure_ln(shape) else {
+        return;
+    };
+    let filled = ["noFill", "solidFill", "gradFill", "pattFill"]
+        .iter()
+        .any(|k| child_index(ln, k, ns::A).is_some());
+    if !filled {
+        let Some(colour) = style_colour else {
+            return;
+        };
+        let mut fill = elem(ns::A, "solidFill");
+        fill.children.push(Node::Element(colour));
+        ln.children.insert(0, Node::Element(fill));
+    }
+    if let Some(colour) = child_mut(ln, "solidFill", ns::A).and_then(first_element_mut) {
+        set_alpha(colour, transparency);
+    }
+}
+
 /// The first element child of `el` (a fill's or a stop's colour).
 fn first_element_mut(el: &mut Element) -> Option<&mut Element> {
     el.children.iter_mut().find_map(|c| match c {
@@ -2084,7 +2126,7 @@ fn set_effect_ref(shape: &mut Element, reference: Element) {
 /// Shape Effects > Shadow: replace the shadow in the shape's `a:effectLst` (other effects such as glow stay), or for
 /// `none` leave the list without one. An empty list is kept, since it is what turns off a shadow the style gives.
 fn apply_shadow(shape: &mut Element, name: &str) {
-    let preset = crate::edit::effects::shadow_preset(name);
+    let spec = crate::edit::effects::shadow_spec(name);
     let sp_pr = ensure_child(shape, "spPr", ns::P);
     if let Some(at) = child_index(sp_pr, "effectDag", ns::A) {
         sp_pr.children.remove(at);
@@ -2109,10 +2151,10 @@ fn apply_shadow(shape: &mut Element, name: &str) {
         return;
     };
     remove_children(lst, ns::A, &["outerShdw", "innerShdw", "prstShdw"]);
-    let Some(p) = preset else {
+    let Some(p) = spec else {
         return;
     };
-    let shdw = shadow_element(p);
+    let shdw = shadow_element(&p);
     // CT_EffectList order: blur, fillOverlay, glow, innerShdw, outerShdw, prstShdw, reflection, softEdge.
     let rank = |local: &str| match local {
         "blur" => 0,
@@ -2134,8 +2176,8 @@ fn apply_shadow(shape: &mut Element, name: &str) {
     lst.children.insert(at, Node::Element(shdw));
 }
 
-/// The `a:outerShdw` / `a:innerShdw` of a Shadow preset, in black at the preset's transparency.
-fn shadow_element(p: &crate::edit::effects::ShadowPreset) -> Element {
+/// The `a:outerShdw` / `a:innerShdw` of a shadow: in black unless a colour was picked for it.
+fn shadow_element(p: &crate::edit::effects::ShadowSpec) -> Element {
     let mut shdw = elem(ns::A, if p.outer { "outerShdw" } else { "innerShdw" });
     set_attr(&mut shdw, "blurRad", &p.blur.to_string());
     set_attr(&mut shdw, "dist", &p.dist.to_string());
@@ -2148,8 +2190,14 @@ fn shadow_element(p: &crate::edit::effects::ShadowPreset) -> Element {
         set_attr(&mut shdw, "algn", p.algn);
         set_attr(&mut shdw, "rotWithShape", "0");
     }
-    let mut clr = elem(ns::A, "prstClr");
-    set_attr(&mut clr, "val", "black");
+    let mut clr = match p.color.as_deref() {
+        Some(colour) => color_node(colour),
+        None => {
+            let mut black = elem(ns::A, "prstClr");
+            set_attr(&mut black, "val", "black");
+            black
+        }
+    };
     let mut alpha = elem(ns::A, "alpha");
     set_attr(&mut alpha, "val", &p.alpha.to_string());
     clr.children.push(Node::Element(alpha));
@@ -2172,8 +2220,8 @@ pub(crate) fn text_effect_elements(el: &EditableElement) -> (Option<Element>, Op
     });
     let shadow = el.text_shadow.as_deref().map(|name| {
         let mut lst = elem(ns::A, "effectLst");
-        if let Some(p) = crate::edit::effects::shadow_preset(name) {
-            lst.children.push(Node::Element(shadow_element(p)));
+        if let Some(p) = crate::edit::effects::shadow_spec(name) {
+            lst.children.push(Node::Element(shadow_element(&p)));
         }
         lst
     });
@@ -5072,12 +5120,16 @@ mod tests {
     #[test]
     fn a_level_change_writes_lvl_on_that_paragraph_only_and_drops_its_indent() {
         // Catches: Tab with the caret in paragraph 3 rewriting paragraph 1, or a demoted paragraph keeping an
-        // explicit marL / indent that overrides the level's list style.
+        // explicit marL / indent that overrides the level's list style (a text box has none: its list moves in whole).
         use crate::edit::text::{parse_editor_text, plan_level_change, set_paragraph_level};
         let xml = r#"<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:txBody><a:bodyPr/><a:p><a:pPr marL="342900" indent="-342900"/><a:r><a:t>one</a:t></a:r></a:p><a:p><a:r><a:t>two</a:t></a:r></a:p><a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="x"/></a:pPr><a:r><a:t>three</a:t></a:r></a:p></p:txBody></p:sp>"#;
         let mut shape = parse_xml_str(xml).expect("xml").root;
         let mut el = EditableElement::blank("t", "shape");
         el.text_body = true;
+        el.loaded_ph = Some(crate::edit::host::LoadedPh {
+            type_: Some("body".to_owned()),
+            idx: None,
+        });
         el.text_segments =
             parse_editor_text(child_ref(&shape, "txBody", ns::P).expect("txBody")).segments;
         for (p, level) in plan_level_change(&el, Some(2), Some(2), 1).expect("plan") {
@@ -5096,6 +5148,20 @@ mod tests {
         assert!(
             out.contains("<a:p><a:r><a:t>two</a:t>"),
             "paragraph 2 changed: {out}"
+        );
+        // The same paragraph in a text box keeps the space between its marker and its text, one level in.
+        let mut el = EditableElement::blank("t", "shape");
+        el.text_body = true;
+        let mut shape = parse_xml_str(xml).expect("xml").root;
+        el.text_segments =
+            parse_editor_text(child_ref(&shape, "txBody", ns::P).expect("txBody")).segments;
+        set_paragraph_level(&mut el, 2, 1).expect("set");
+        apply_later_paragraph_indents(&mut shape, &el);
+        apply_paragraph_levels(&mut shape, &el);
+        let out = write_xml(&shape);
+        assert!(
+            out.contains(r#"<a:pPr indent="-342900" marL="800100" lvl="1"><a:buChar"#),
+            "{out}"
         );
     }
 }

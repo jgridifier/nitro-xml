@@ -166,10 +166,16 @@ export function renderIds(sources) {
     '// SPDX-License-Identifier: MIT',
     `// ${GENERATED}`,
     '// Built-in command ids and shortcuts for the extension API (lazy chunk; off the first-load budget).',
-    `export const COMMANDS = ${JSON.stringify(sorted(commands))};`,
-    `export const SHORTCUTS = ${JSON.stringify(sorted(shortcuts))};`,
+    `export const COMMANDS = ${lines(sorted(commands))};`,
+    `export const SHORTCUTS = ${lines(sorted(shortcuts))};`,
     '',
   ].join('\n');
+}
+
+/** One entry to a line, so that two branches that add commands merge. */
+function lines(entries) {
+  const rows = Object.entries(entries).map(([id, row]) => `${JSON.stringify(id)}:${JSON.stringify(row)}`);
+  return `{\n${rows.join(',\n')}\n}`;
 }
 
 export const IDS_PATH = 'packages/nitro-xml/loader/lazy/command-ids.js';

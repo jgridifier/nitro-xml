@@ -295,3 +295,76 @@ fn new_shapes_have_powerpoints_names() {
         );
     }
 }
+
+#[test]
+fn catches_typed_position_reaching_one_shape_or_read_in_the_wrong_unit_or_from_the_wrong_corner() {
+    // Catches: the pane's Horizontal position moving only the first of several shapes or resizing them, taking an undo
+    // step per shape, `cm` read as inches, "From: Center" measured from the corner, or a table refused (it has a
+    // position, though no size boxes).
+    let mut ed = open();
+    let at = |ed: &PptxEditor, id: &str| {
+        let el = ed.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.id == id)
+            .expect("shape");
+        (el.x, el.y)
+    };
+    let start = depth(&ed);
+    ed.dispatch_command("format.position", &json!({ "x": "2.54 cm" }))
+        .expect("x");
+    for id in ["sf-0", "sf-1", "sf-2"] {
+        assert!(
+            (at(&ed, id).0 - 96.0).abs() < 1e-9 && at(&ed, id).1 == 50.0,
+            "{id}"
+        );
+    }
+    assert_eq!(size_of(&ed, "sf-1"), (300.0, 60.0));
+    assert_eq!(depth(&ed), start + 1, "not one history step");
+    let (w, h) = ed.session.host.slide_px;
+    ed.dispatch_command(
+        "format.position",
+        &json!({ "x": "-1", "y": "0", "from": "center" }),
+    )
+    .expect("centre");
+    assert_eq!(at(&ed, "sf-2"), (w / 2.0 - 96.0, h / 2.0));
+    ed.dispatch_command("format.position", &json!({ "dy": -0.5 }))
+        .expect("step");
+    assert_eq!(at(&ed, "sf-0").1, h / 2.0 - 48.0);
+    let steps = depth(&ed);
+    for bad in [
+        json!({}),
+        json!({ "x": "far" }),
+        json!({ "x": "200" }),
+        json!({ "x": "1", "from": "moon" }),
+    ] {
+        assert!(
+            ed.dispatch_command("format.position", &bad).is_err(),
+            "{bad}"
+        );
+    }
+    assert_eq!(depth(&ed), steps);
+
+    let mut ed = PptxEditor::open(TABLE_DECK).expect("open");
+    let (slide, table) = ed
+        .session
+        .host
+        .slides
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| {
+            let t = s.elements.iter().find(|e| e.type_ == "table")?;
+            Some((i as u32, t.id.clone()))
+        })
+        .expect("a table");
+    ed.set_slide(slide).expect("slide");
+    ed.select_elements([table.clone()]);
+    ed.dispatch_command("format.position", &json!({ "x": "1", "y": "1" }))
+        .expect("a table can be placed");
+    let el = ed.session.host.slides[slide as usize]
+        .elements
+        .iter()
+        .find(|e| e.id == table)
+        .expect("table");
+    assert_eq!((el.x, el.y), (96.0, 96.0));
+}

@@ -64,7 +64,7 @@ export const HIGHLIGHTS = [
   ["000000", "Black"],
 ];
 /** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1, the highlighter is yellow, table Shading starts from Accent 1 like Shape Fill. */
-const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00", shading: "scheme:accent1", textOutline: "scheme:tx1" };
+const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00", shading: "scheme:accent1", textOutline: "scheme:tx1", shadow: "000000" };
 
 const NAMES = [
   ["Black", "000000"], ["Dark Gray", "404040"], ["Gray", "808080"], ["Light Gray", "BFBFBF"], ["White", "FFFFFF"],
@@ -149,6 +149,8 @@ const KIND = {
   outline: { cmd: "home.shape-outline", label: "Shape Outline", none: ["No Outline", "color-no-outline"] },
   highlight: { cmd: "home.highlight", label: "Text Highlight Color", none: ["No Highlight", "color-no-highlight"], palette: HIGHLIGHTS },
   shading: { cmd: "tabledesign.shading", label: "Shading", none: ["No Fill", "color-no-shading"] },
+  // The Format Shape pane's shadow colour: the pane says which command a pick makes (`it.make`).
+  shadow: { cmd: "format.shadow", label: "Shadow Color" },
   // Shape Format > WordArt Styles > Text Outline (#1434): the outline round the letters, not the shape's.
   textOutline: { cmd: "format.text-outline", label: "Text Outline", none: ["No Outline", "color-no-text-outline"] },
 };
@@ -186,6 +188,10 @@ export function attachColorPickers(o) {
   o.root.append(pop);
   let opener = null;
   let kind = null;
+  // A button outside the ribbon (the Format Shape pane) may say which command a pick makes, and takes the focus back.
+  let make = null;
+  let back = null;
+  const refocus = () => (back && back.isConnected ? back.focus() : o.refocus());
   const theme = () => {
     const el = o.ch() && o.ch().querySelector("[data-ptheme]");
     const base = el && el.dataset.ptheme ? el.dataset.ptheme.split(",") : [];
@@ -194,7 +200,7 @@ export function attachColorPickers(o) {
   const split = (btn) => btn.closest(".cps") || btn;
 
   const run = (cmd, value) =>
-    Promise.resolve(o.act("cmd", `${cmd}=${value}`)).then(
+    Promise.resolve(o.act("cmd", make ? make(value) : `${cmd}=${value}`)).then(
       () => o.sync(),
       (e) => {
         o.fail(e);
@@ -298,19 +304,22 @@ export function attachColorPickers(o) {
     kind = null;
     pop.hidden = true;
     b.setAttribute("aria-expanded", "false");
-    focus && o.refocus();
+    focus && refocus();
   }
   function open(arrow, it) {
     if (opener === arrow) return close(true);
     close(false);
     kind = it.pick;
     opener = arrow;
+    make = it.make || null;
+    back = it.back || null;
     render(kind, it);
     const r = split(arrow).getBoundingClientRect();
     const b = o.root.getBoundingClientRect();
     pop.hidden = false;
     pop.style.left = Math.max(0, Math.min(r.left - b.left, b.width - pop.offsetWidth)) + "px";
-    pop.style.top = r.bottom - b.top + "px";
+    // Low in a pane the menu moves up to stay whole.
+    pop.style.top = (back ? Math.max(0, Math.min(r.bottom - b.top, b.height - pop.offsetHeight)) : r.bottom - b.top) + "px";
     arrow.setAttribute("aria-expanded", "true");
     (pop.querySelector("button.sw") || pop.querySelector("button")).focus();
   }
@@ -334,7 +343,7 @@ export function attachColorPickers(o) {
     const input = el.querySelector("input");
     const done = () => {
       el.remove();
-      o.refocus();
+      refocus();
     };
     const ok = () => {
       const text = input.value.trim();
@@ -363,7 +372,7 @@ export function attachColorPickers(o) {
       if (a === "ok") ok();
       else if (a === "cancel") {
         el.remove();
-        o.refocus();
+        refocus();
       }
     });
     el.addEventListener("keydown", (e) => {
@@ -376,7 +385,7 @@ export function attachColorPickers(o) {
       } else if (e.key === "Escape") {
         e.preventDefault();
         el.remove();
-        o.refocus();
+        refocus();
       } else if (e.key === "Enter" && e.target.tagName !== "BUTTON") ok();
     });
     input.focus();
@@ -398,7 +407,7 @@ export function attachColorPickers(o) {
       // A weight or dash: the id carries its argument already.
       Promise.resolve(o.act("cmd", cmd)).then(() => o.sync(), o.fail);
     } else if (value) apply(k, value);
-    o.refocus();
+    refocus();
   });
   pop.addEventListener("keydown", (e) => {
     e.stopPropagation();
@@ -452,6 +461,7 @@ export function attachColorPickers(o) {
     press(btn, it, e) {
       if (it.sp === "arrow") return open(btn, it);
       close(false);
+      make = back = null;
       apply(it.pick, last[it.pick]);
       e && e.detail > 0 && o.refocus();
     },

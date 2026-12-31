@@ -370,7 +370,10 @@ pub struct EditableElement {
     /// `None` keeps what the file has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_transparency: Option<u8>,
-    /// Shape Effects > Shadow (#1285): a [`super::effects::SHADOW_PRESETS`] name, or `none` (an empty `a:effectLst`,
+    /// The same for the outline: `a:alpha` on the colour of its solid line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_transparency: Option<u8>,
+    /// Shape Effects > Shadow (#1285): a [`super::effects::shadow_spec`] string (a preset's name or typed numbers), or `none` (an empty `a:effectLst`,
     /// which also turns off a shadow the shape's style gives it). `None` keeps what the file has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<String>,
@@ -609,6 +612,7 @@ impl EditableElement {
             stroke_width: None,
             stroke_dash: None,
             fill_transparency: None,
+            line_transparency: None,
             shadow: None,
             effects: None,
             text_outline: None,
@@ -1120,6 +1124,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_width: None,
         stroke_dash: None,
         fill_transparency: None,
+        line_transparency: None,
         shadow: None,
         effects: None,
         text_outline: None,
@@ -2462,7 +2467,7 @@ impl PptxHost {
         shadow: Option<String>,
     ) -> Result<(), String> {
         if let Some(name) = shadow.as_deref() {
-            if name != "none" && super::effects::shadow_preset(name).is_none() {
+            if name != "none" && super::effects::shadow_spec(name).is_none() {
                 return Err(format!("text shadow: unknown preset {name}"));
             }
         }
@@ -2484,8 +2489,25 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
-    /// Shape Effects > Shadow and Shape Fill > Transparency (#1285) on one shape: `shadow` a preset name or `none`,
-    /// `transparency` a percent (0 to 100). A field left `None` keeps what the shape has.
+    /// Shape Outline > Transparency of one shape, in percent (0 to 100).
+    pub fn set_line_transparency(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        transparency: u8,
+    ) -> Result<(), String> {
+        if transparency > 100 {
+            return Err("transparency_out_of_range: transparency is 0 to 100 percent".to_owned());
+        }
+        let slide = self.slide_mut(slide_index)?;
+        let idx = Self::resolve_index(slide, element_id, element_index)?;
+        slide.elements[idx].line_transparency = Some(transparency);
+        self.touch(slide_index)
+    }
+
+    /// Shape Effects > Shadow and Shape Fill > Transparency (#1285) on one shape: `shadow` a [`super::effects::shadow_spec`]
+    /// string or `none`, `transparency` a percent (0 to 100). A field left `None` keeps what the shape has.
     pub fn set_shape_effects(
         &mut self,
         slide_index: u32,
@@ -2501,7 +2523,7 @@ impl PptxHost {
             }
         }
         if let Some(name) = shadow {
-            if name != "none" && super::effects::shadow_preset(name).is_none() {
+            if name != "none" && super::effects::shadow_spec(name).is_none() {
                 return Err(format!("shadow_unknown: no shadow called {name}"));
             }
         }

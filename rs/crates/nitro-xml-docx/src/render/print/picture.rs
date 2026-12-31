@@ -7,8 +7,8 @@ use nitro_xml_opc::chart::ChartSpaceParseResult;
 use serde_json::Value;
 
 use super::chart_cache::chart_svg_key;
-use super::dom::{Dom, StringIntern};
-use crate::layout::LayoutChart;
+use super::dom::{js_num, Dom, StringIntern};
+use crate::layout::{LayoutChart, LayoutLook};
 use crate::render::chart::docx_chart_svg;
 use nitro_xml_render::chart::chart_space_kind;
 
@@ -21,6 +21,8 @@ pub struct PicturePaint<'a> {
     pub alt: &'a str,
     /// Marked decorative: hidden from assistive tech.
     pub decorative: bool,
+    /// Cropped, turned or mirrored, and its own box: `width_px` and `height_px` are the room it covers.
+    pub look: Option<LayoutLook>,
 }
 
 pub fn paint_picture<I: StringIntern>(
@@ -50,6 +52,34 @@ pub fn paint_picture<I: StringIntern>(
     } else {
         urls.get(picture.part_name)
     };
+    let look = picture.look.filter(|_| url.is_some());
+    let crop = look.map(|l| l.look.shares()).filter(|c| *c != [0.0; 4]);
+    if let (Some(url), Some([l, t, r, b])) = (url, crop) {
+        // A window on the picture, which keeps its scale behind it.
+        let window = dom.el(parent, "div");
+        dom.class(window, "dve-print-picture");
+        dom.style(window, "overflow", "hidden");
+        let img = dom.el(window, "img");
+        dom.attr(img, "src", url);
+        dom.attr(
+            img,
+            "alt",
+            if picture.decorative { "" } else { picture.alt },
+        );
+        if picture.decorative {
+            dom.attr(img, "aria-hidden", "true");
+        }
+        dom.style(img, "position", "absolute");
+        dom.style(img, "max-width", "none");
+        let percent = |n: f64| format!("{}%", js_num((n * 1e6).round() / 1e4));
+        let (w, h) = (1.0 - l - r, 1.0 - t - b);
+        dom.style(img, "width", &percent(1.0 / w));
+        dom.style(img, "height", &percent(1.0 / h));
+        dom.style(img, "left", &percent(-l / w));
+        dom.style(img, "top", &percent(-t / h));
+        turn(dom, window, picture, look);
+        return window;
+    }
     let tag = if url.is_some() { "img" } else { "div" };
     let el = dom.el(parent, tag);
     if let Some(url) = url {
@@ -66,9 +96,42 @@ pub fn paint_picture<I: StringIntern>(
     if url.is_some() {
         dom.class(el, "dve-print-picture");
     }
-    size_picture(dom, el, picture.width_px, picture.height_px);
+    turn(dom, el, picture, look);
     let _ = picture.content_type;
     el
+}
+
+/// Size the picture, and turn and mirror it about its middle.
+fn turn<I: StringIntern>(
+    dom: &mut Dom<'_, I>,
+    el: u32,
+    picture: &PicturePaint<'_>,
+    look: Option<LayoutLook>,
+) {
+    let Some(own) = look else {
+        return size_picture(dom, el, picture.width_px, picture.height_px);
+    };
+    size_picture(dom, el, own.width_px, own.height_px);
+    let look = own.look;
+    let mut transform = Vec::new();
+    if look.rot != 0 {
+        transform.push(format!("rotate({}deg)", js_num(look.degrees())));
+        // It turns in the middle of the room it covers.
+        let middle = |room: f64, side: f64| (room - side) / 2.0;
+        dom.px(el, "margin-left", middle(picture.width_px, own.width_px));
+        dom.px(el, "margin-top", middle(picture.height_px, own.height_px));
+    }
+    if look.flip_h || look.flip_v {
+        let side = |on: bool| if on { "-1" } else { "1" };
+        transform.push(format!(
+            "scale({},{})",
+            side(look.flip_h),
+            side(look.flip_v)
+        ));
+    }
+    if !transform.is_empty() {
+        dom.style(el, "transform", &transform.join(" "));
+    }
 }
 
 /// A picture whose bytes did not load is a plain box: give it the image role when it has a description.

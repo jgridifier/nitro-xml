@@ -29,7 +29,8 @@ pub struct ParagraphLayoutResult {
     pub frame: Option<LayoutParagraphFrame>,
 }
 
-pub type LineBoxFn = dyn Fn(f64, f64) -> LineBoxInsets;
+/// What is beside a line: its index, how far down the paragraph it starts and about how tall it is.
+pub type LineBoxFn<'a> = dyn Fn(usize, f64, f64) -> LineBoxInsets + 'a;
 
 #[derive(Clone)]
 pub struct LineBoxInsets {
@@ -43,7 +44,7 @@ pub fn layout_paragraph(
     content_width_px: f64,
     measurer: &dyn TextMeasurer,
     note: &mut dyn FnMut(&str),
-    line_box: Option<&LineBoxFn>,
+    line_box: Option<&LineBoxFn<'_>>,
     start_token: usize,
 ) -> ParagraphLayoutResult {
     let indents = resolve_indents(paragraph);
@@ -81,6 +82,8 @@ pub fn layout_paragraph(
 
     let mut placed: Vec<PlacedToken> = Vec::new();
     let mut line_width_px = 0.0;
+    // How far a tab stop past the margin lets the line go.
+    let mut reach_px: f64 = 0.0;
     let mut token_cursor = 0usize;
     let mut first_token = start_token;
 
@@ -144,7 +147,7 @@ pub fn layout_paragraph(
                     token_cursor,
                     first_token,
                     true,
-                    None,
+                    Some("line"),
                     &mut line_width_px,
                 );
                 continue;
@@ -226,12 +229,15 @@ pub fn layout_paragraph(
                 before_decimal_px,
             );
             width = tab.width_px;
+            if let Some(stop) = tab.reach_px {
+                reach_px = stop - box_state.line_start(lines.len()) + 0.01;
+            }
             tab.leader
         } else {
             None
         };
         let line_index = lines.len();
-        let limit = box_state.available_width(line_index);
+        let limit = box_state.available_width(line_index).max(reach_px);
         let would_fit = line_width_px
             + if matches!(token, BreakToken::Tab { .. }) {
                 width
@@ -265,6 +271,7 @@ pub fn layout_paragraph(
                 &mut line_width_px,
             );
             token_cursor = token_index + 1;
+            reach_px = 0.0;
             if width > box_state.available_width(lines.len()) && !width_overflow_noted {
                 width_overflow_noted = true;
                 note("A word wider than its line/column was not split mid-word; it overflows the line box.");
@@ -316,7 +323,22 @@ pub fn layout_paragraph(
     );
 
     let last_index = lines.len().saturating_sub(1);
+    if let Some(line) = lines.last_mut() {
+        line.ends = Some(match line.ends.take() {
+            Some(end) => format!("{end} paragraph"),
+            None => "paragraph".to_owned(),
+        });
+    }
     for (index, line) in lines.iter_mut().enumerate() {
+        if line.fragments.is_empty() {
+            let room = match effective_align {
+                "center" => 0.5,
+                "right" => 1.0,
+                _ => 0.0,
+            };
+            let at = box_state.line_start(index) + box_state.available_width(index) * room;
+            line.empty_at_px = Some(at);
+        }
         let aligned = align_fragments(
             line.fragments.clone(),
             box_state.available_width(index),
@@ -409,7 +431,7 @@ struct LineBoxState<'a> {
     body_width: f64,
     first_line_extra_px: f64,
     left_px: f64,
-    line_box: Option<&'a LineBoxFn>,
+    line_box: Option<&'a LineBoxFn<'a>>,
     guess_height: f64,
 }
 
@@ -417,7 +439,10 @@ impl<'a> LineBoxState<'a> {
     fn ensure_box(&mut self, line_index: usize) {
         while self.boxes.len() <= line_index {
             let mut gap = 0.0;
-            let mut inset = self.line_box.map(|f| f(self.running_y, self.guess_height));
+            let index = self.boxes.len();
+            let mut inset = self
+                .line_box
+                .map(|f| f(index, self.running_y, self.guess_height));
             if let Some(ref mut b) = inset {
                 for _ in 0..8 {
                     if b.gap_before_px <= 0.0 {
@@ -425,7 +450,7 @@ impl<'a> LineBoxState<'a> {
                     }
                     gap += b.gap_before_px;
                     if let Some(f) = self.line_box {
-                        *b = f(self.running_y + gap, self.guess_height);
+                        *b = f(index, self.running_y + gap, self.guess_height);
                     }
                 }
             }
@@ -558,6 +583,8 @@ fn flush_paragraph_line(
         source_start: start,
         source_end: end,
         trailing_hidden: (trailing_hidden > 0).then_some(trailing_hidden),
+        ends: forced_by_break.map(str::to_owned),
+        empty_at_px: None,
         next_token: Some(token_cursor),
         first_token: Some(first_token),
         gap_before_px: if gap_before_px > 0.0 {
@@ -656,6 +683,7 @@ mod tests {
                     margin_right_px: 72.0,
                     margin_bottom_px: 72.0,
                     margin_left_px: 72.0,
+                    chrome: None,
                 },
                 columns: None,
                 blocks: vec![

@@ -6,7 +6,9 @@ import {
   BULLET_GALLERY,
   CASE_MODES,
   COMMENT_NAV,
+  CROP_MENU,
   FIND_REPLACE,
+  selectMenu,
   FONT_NAMES,
   FONT_SIZES,
   LINE_SPACINGS,
@@ -14,6 +16,7 @@ import {
   THEMES_MENU,
   THEME_COLORS_MENU,
   THEME_FONTS_MENU,
+  arrangeEntry,
   colorSplit,
   fontBox,
   formatPainter,
@@ -119,6 +122,23 @@ const borderMenu = () => [
   it("home.border-dot", "borderDot", "Dotted Bottom Border", "Dotted line under the paragraph"),
 ];
 
+/** Home > Multilevel List: the engine's gallery (`edit/multilevel.rs`), each with the first three levels its tile shows. */
+const MULTILEVEL = [
+  ["none", "None", ["None"]],
+  ["decimal", "1. 1.1. 1.1.1.", ["1.", "1.1.", "1.1.1."]],
+  ["parentheses", "1) a) i)", ["1)", "a)", "i)"]],
+  ["outline", "I. A. 1.", ["I.", "A.", "1."]],
+  ["bullets", "Bullets", ["\u2756", "\u27a2", "\u25aa"]],
+  ["headings-decimal", "Headings 1 1.1", ["1 Heading 1", "1.1 Heading 2", "1.1.1 Head"]],
+  ["headings-outline", "Headings I. A.", ["I. Heading 1", "A. Heading 2", "1. Heading 3"]],
+  ["headings-article", "Articles", ["Article I.", "Section 1.01", "(a) Heading 3"]],
+  ["headings-chapter", "Chapters", ["Chapter 1", "Heading 2", "Heading 3"]],
+];
+const multilevelMenu = () =>
+  MULTILEVEL.map(([v, l, lv]) =>
+    it(`home.multilevel=${v}`, "multilevel", l, v === "none" ? "No list" : v.startsWith("headings") ? `Number the headings: ${lv.join(", ")}` : `Multilevel list: ${l}`, { lv, chk: "pmulti", v }),
+  );
+
 const paragraph = () => ({
   g: "Paragraph",
   cmp: 1,
@@ -128,8 +148,10 @@ const paragraph = () => ({
       options("bullets-options", "Bullets: pick a style", BULLET_GALLERY.filter((x) => !x.dlg)),
       it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
       options("numbering-options", "Numbering: pick a style", NUMBER_GALLERY.filter((x) => !x.dlg)),
+      { ...menu("multilevel", "", multilevelMenu(), "Multilevel List: 1, 1.1, 1.1.1 and numbered headings. Tab and Shift+Tab change an item's level"), c: "home.multilevel", tid: "home.multilevel" },
       it("home.outdent", "outdent", "Decrease indent", "Decrease Indent (Ctrl+Shift+M)"),
       it("home.indent", "indent", "Increase indent", "Increase Indent (Ctrl+M)"),
+      it("home.marks", "pilcrow", "Show/Hide \u00b6", "Show/Hide \u00b6 (Ctrl+Shift+8): spaces, tabs, paragraph ends, breaks and hidden text", { p: 1, chk: "pmarks", v: "1" }),
     ],
     [
       it("home.align-left", "left", "Align left", "Align left (Ctrl+L)", { p: 1 }),
@@ -156,7 +178,7 @@ const styles = () => ({
 });
 
 /** In a narrow window Editing folds first, then Styles and Clipboard: Font and Paragraph stay on the bar longest (`co`). */
-const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLACE, co: 0, big: FIND_REPLACE.big.map((x) => ({ ...x })) }];
+const home = () => [clipboard(), font(), paragraph(), styles(), { ...FIND_REPLACE, co: 0, big: [...FIND_REPLACE.big.map((x) => ({ ...x })), selectMenu()] }];
 
 // ---- Insert ----
 
@@ -172,6 +194,31 @@ const pageNumbers = (place, l) => ({
     ["center", "of", "Page X of Y, center"],
     ["right", "of", "Page X of Y, right"],
   ].map(([align, look, name]) => it(`insert.page-number=${place}:${align}:${look}`, "slideNumber", name, `${l}: ${name}`)),
+});
+
+const pageNumberMenu = (here) => ({
+  ...menu("slideNumber", "Page Number", [
+    pageNumbers("top", "Top of Page"),
+    pageNumbers("bottom", "Bottom of Page"),
+    ...here,
+    it("insert.page-number=remove", "slideNumber", "Remove Page Numbers", "Take the page numbers away"),
+  ], "Page Number: number the pages"),
+  c: "insert.page-number",
+  tid: "insert.page-number",
+});
+
+/** A press that goes to a header or footer of the page on screen, or back to the text (`docx-story`, docx-story.js). */
+const goTo = (arg, icon, label, tip, x) => ({ o: "docx-story", a: arg, i: icon, l: label, t: tip, ...x });
+
+/** Insert > Header and Footer: type in it on the page, or fill in its three places in a dialog. */
+const storyMenu = (part, icon, l, where) => ({
+  ...menu(icon, l, [
+    goTo(`-:${part}`, icon, `Edit ${l}`, `Edit ${l}: type in it on the page. A double-click at the ${where} of a page does the same`, { tid: `edit-${part}` }),
+    it(`insert.${part}`, "text", `${l} Text\u2026`, `${l} Text: what stands at the left, in the middle and at the right`, { dlg: `word:${part}`, tid: `${part}-text` }),
+    it(`headerfooter.remove=${part}`, "clear", `Remove ${l}`, `Take the ${part} away`),
+  ], `${l}: text at the ${where} of every page`),
+  c: `insert.${part}`,
+  tid: `insert.${part}`,
 });
 
 /** Today in the ways Word's Date and Time dialog lists first, in the reader's language. */
@@ -221,22 +268,26 @@ const insert = (symbols) => [
   {
     g: "Header & Footer",
     big: [
-      it("insert.header", "headerDoc", "Header", "Header: text at the top of every page", { dlg: "word:header" }),
-      it("insert.footer", "footerDoc", "Footer", "Footer: text at the bottom of every page", { dlg: "word:footer" }),
-      {
-        ...menu("slideNumber", "Page Number", [
-          pageNumbers("top", "Top of Page"),
-          pageNumbers("bottom", "Bottom of Page"),
-          it("insert.page-number=remove", "slideNumber", "Remove Page Numbers", "Take the page numbers away"),
-        ], "Page Number: number the pages"),
-        c: "insert.page-number",
-        tid: "insert.page-number",
-      },
+      storyMenu("header", "headerDoc", "Header", "top"),
+      storyMenu("footer", "footerDoc", "Footer", "bottom"),
+      pageNumberMenu([]),
     ],
   },
   {
     g: "Text",
-    big: [{ ...menu("dateTime", "Date & Time", dates(), "Date and Time: put today's date in the text"), c: "insert.text", tid: "insert.date" }],
+    big: [
+      {
+        ...menu("dropCap", "Drop Cap", [
+          it("insert.drop-cap=none", "alignLeft", "None", "No drop cap: the letter goes back to its line", { chk: "pcap", v: "none" }),
+          it("insert.drop-cap=drop", "dropCap", "Dropped", "Dropped: a large first letter, with the text around it", { chk: "pcap", v: "drop" }),
+          it("insert.drop-cap=margin", "dropCapMargin", "In Margin", "In Margin: a large first letter beside the text", { chk: "pcap", v: "margin" }),
+          { ...it("insert.drop-cap", "dropCap", "Drop Cap Options\u2026", "Drop Cap Options: lines and distance from the text"), dlg: "word:dropcap", tid: "drop-cap-options" },
+        ], "Drop Cap: a large letter at the start of the paragraph"),
+        c: "insert.drop-cap",
+        tid: "insert.drop-cap",
+      },
+      { ...menu("dateTime", "Date & Time", dates(), "Date and Time: put today's date in the text"), c: "insert.text", tid: "insert.date" },
+    ],
   },
   symbols,
 ];
@@ -643,18 +694,90 @@ const pictureFormat = () => [
         c: "picture.position",
         tid: "picture.position",
       },
+      { ...menu("rotateRight", "Rotate", ["arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal"].map((c) => ({ ...arrangeEntry(c), t: `${arrangeEntry(c).l} the picture` })), "Rotate: turn or mirror the picture"), tid: "picture-rotate" },
       it("picture.delete", "trash", "Delete", "Delete the picture (Delete)"),
     ],
   },
   {
     g: "Size",
+    big: [
+      it("picture.crop", "crop", "Crop", "Crop: drag the edges of the picture, or the picture behind them. Enter when done"),
+      { ...splitBig("crop", "Crop", CROP_MENU), tid: "format-crop" },
+      it("picture.reset", "undo", "Reset Picture", "Reset Picture: the whole picture again, upright"),
+    ],
     rows: [
-      [it("format.height", "sizeHeight", "Height", "Picture Height: the width follows", { sz: "height" })],
+      [
+        it("format.height", "sizeHeight", "Height", "Picture Height: the width follows", { sz: "height" }),
+        it("format.rotation", "rotateAngle", "Rotation", "Rotation: degrees clockwise", { sz: "rotation" }),
+      ],
       [it("format.width", "sizeWidth", "Width", "Picture Width: the height follows", { sz: "width" })],
     ],
   },
 ];
 
+// ---- Header & Footer (while one is being typed in) ----
+
+const DATE_FIELDS = [
+  ["MMMM d, yyyy", { year: "numeric", month: "long", day: "numeric" }],
+  ["dddd, MMMM d, yyyy", { weekday: "long", year: "numeric", month: "long", day: "numeric" }],
+  ["M/d/yyyy", { year: "numeric", month: "numeric", day: "numeric" }],
+  ["yyyy-MM-dd", null],
+];
+const dateFields = () => {
+  const now = new Date();
+  const two = (n) => String(n).padStart(2, "0");
+  return [
+    ...DATE_FIELDS.map(([picture, as], i) => {
+      const text = as ? now.toLocaleDateString("en-US", as) : `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+      return it(`insert.field=DATE \\@ "${picture}"`, "dateTime", text, `The date, always today's: ${text}`, { tid: `date-field-${i}` });
+    }),
+    it('insert.field=TIME \\@ "h:mm AM/PM"', "dateTime", now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }), "The time, always the present one", { tid: "time-field" }),
+  ];
+};
+
+const headerFooter = () => [
+  {
+    g: "Header & Footer",
+    big: [
+      storyMenu("header", "headerDoc", "Header", "top"),
+      storyMenu("footer", "footerDoc", "Footer", "bottom"),
+      pageNumberMenu([
+        it("insert.field=PAGE", "slideNumber", "Current Position", "Current Position: the page's number at the cursor"),
+        it("insert.field=NUMPAGES", "slideNumber", "Number of Pages", "Number of Pages: how many pages there are, at the cursor"),
+      ]),
+    ],
+  },
+  {
+    g: "Insert",
+    big: [
+      { ...menu("dateTime", "Date & Time", dateFields(), "Date & Time: a date that is always today's, at the cursor"), c: "insert.field", tid: "insert.date-field" },
+      it("insert.picture", "picture", "Pictures", "Insert a picture from a file, such as a logo"),
+    ],
+  },
+  {
+    g: "Navigation",
+    big: [
+      goTo("-:header", "headerDoc", "Go to Header", "Go to Header: type at the top of this page", { tid: "go-to-header" }),
+      goTo("-:footer", "footerDoc", "Go to Footer", "Go to Footer: type at the bottom of this page", { tid: "go-to-footer" }),
+    ],
+  },
+  {
+    g: "Options",
+    rows: [
+      [it("headerfooter.first", "accept", "Different First Page", "Different First Page: the first page has a header and footer of its own", { cb: 1, pck: "whfirst" })],
+      [it("headerfooter.odd-even", "accept", "Different Odd & Even Pages", "Different Odd & Even Pages: left and right pages have headers and footers of their own", { cb: 1, pck: "whodd" })],
+    ],
+  },
+  {
+    g: "Position",
+    rows: [
+      [it("headerfooter.header-distance", "spaceBefore", "Header from Top", "Header from Top: how far the header stands from the top of the page", { sz: "hdrtop" })],
+      [it("headerfooter.footer-distance", "spaceAfter", "Footer from Bottom", "Footer from Bottom: how far the footer stands from the bottom of the page", { sz: "ftrbot" })],
+    ],
+  },
+  { g: "Close", big: [goTo("", "close", "Close Header and Footer", "Close Header and Footer (Esc): go back to the text", { tid: "close-header-footer" })] },
+];
+
 /** The tabs before View, and the contextual ones after it. */
 export const docxTabs = (symbols) => ({ Home: home(), Insert: insert(symbols), Design: design(), Layout: layout(), References: references(), Review: review() });
-export const docxContextTabs = () => ({ "Table Design": tableDesign(), "Table Layout": tableLayout(), "Picture Format": pictureFormat() });
+export const docxContextTabs = () => ({ "Table Design": tableDesign(), "Table Layout": tableLayout(), "Picture Format": pictureFormat(), "Header & Footer": headerFooter() });

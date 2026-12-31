@@ -9,11 +9,14 @@
  */
 
 const STYLE =
+  ".v[data-cropping] .nxpic{visibility:hidden}" +
   ".nxpic{position:absolute;z-index:6;display:none;box-sizing:border-box;border:1px solid var(--nx-canvas-select,#0f6cbd);pointer-events:none}" +
   ".nxpic[data-free]{pointer-events:auto;cursor:move}" +
   ".nxpic i{position:absolute;width:9px;height:9px;margin:-5px;box-sizing:border-box;border:1px solid var(--nx-canvas-handle-border,#8a8a8a);border-radius:50%;background:var(--nx-canvas-handle-fill,#fff);pointer-events:auto;touch-action:none}" +
   ".nxpic i::after{content:'';position:absolute;inset:-6px}" +
-  ":host([readonly=false]) img.dve-print-picture{cursor:pointer}" +
+  ".nxpic i[data-h=turn]{left:50%;top:-22px;cursor:grab}.nxpic i[data-h=turn]:active{cursor:grabbing}" +
+  ".nxpic i[data-h=turn]::before{content:'';position:absolute;left:3px;top:8px;height:14px;border-left:1px solid var(--nx-canvas-select,#0f6cbd)}" +
+  ":host([readonly=false]) .dve-print-picture:is(img,:has(>img)){cursor:pointer}" +
   "@media print{.nxpic{display:none!important}}";
 
 /** The handles: name, place in the frame (0 to 1), and the pointer over it. */
@@ -27,6 +30,18 @@ const HANDLES = [
   ["sw", 0, 1, "nesw"],
   ["w", 0, 0.5, "ew"],
 ];
+const CURSORS = ["ns", "nesw", "ew", "nwse"];
+/** The pointer over a handle once its frame is turned by `degrees`. */
+export const turnedCursor = (cursor, degrees) => CURSORS[(CURSORS.indexOf(cursor) + Math.round((((degrees % 180) + 180) % 180) / 45)) % 4];
+
+/** The turn a drag gives: `raw` degrees, held at the quarter turns, and with Shift at every 15. */
+export function snapped(raw, shift) {
+  const turn = ((raw % 360) + 360) % 360;
+  const quarter = Math.round(turn / 90) * 90;
+  const to = shift ? Math.round(turn / 15) * 15 : Math.abs(turn - quarter) < 3 ? quarter : Math.round(turn);
+  return to % 360;
+}
+
 /** The least a side is dragged to, in CSS pixels at 100%. */
 const LEAST = 8;
 
@@ -60,6 +75,10 @@ export function attachPictures(el, o) {
     i.style.cssText = `left:${x * 100}%;top:${y * 100}%;cursor:${cursor}-resize`;
     frame.appendChild(i);
   }
+  const turnHandle = document.createElement("i");
+  turnHandle.dataset.h = "turn";
+  turnHandle.dataset.testid = "docx-picture-turn";
+  frame.appendChild(turnHandle);
   v.appendChild(frame);
   o.signal.addEventListener("abort", () => (frame.remove(), st.remove()));
 
@@ -88,19 +107,44 @@ export function attachPictures(el, o) {
   /** The picture under a press; one behind the text only where no text is over it. */
   const under = (e) => {
     const over = e.composedPath()[0];
-    if (over?.classList?.contains("dve-print-picture")) return over.localName === "img" ? over : null;
+    const own = over?.closest?.(".dve-print-picture");
+    if (own) return over.localName === "img" ? own : null;
     if (!over?.closest || over.closest("span,a")) return null;
-    return el.shadowRoot.elementsFromPoint(e.clientX, e.clientY).find((n) => n.localName === "img" && n.classList.contains("dve-print-float")) || null;
+    return el.shadowRoot.elementsFromPoint(e.clientX, e.clientY).find((n) => n.localName === "img" && n.closest(".dve-print-float"))?.closest(".dve-print-float") || null;
+  };
+
+  /** A picture's own box in the pixels of the view, before its turn: the frame turns with it about its middle. */
+  const boxOf = (pic) => {
+    const [r, b] = [pic.getBoundingClientRect(), v.getBoundingClientRect()];
+    const page = pic.closest(".dve-print-page");
+    // The page is zoomed: what is dragged on screen is that much smaller or larger in the document.
+    const zoom = page.getBoundingClientRect().width / (parseFloat(page.style.width) || page.offsetWidth || 1) || 1;
+    const [w, h] = ["width", "height"].map((side) => (parseFloat(pic.style[side]) || 0) * zoom);
+    const turn = Number(/rotate\(([-\d.]+)deg\)/.exec(pic.style.transform)?.[1] || 0);
+    return { x: (r.left + r.right) / 2 - b.left - w / 2, y: (r.top + r.bottom) / 2 - b.top - h / 2, w, h, turn, zoom, r };
+  };
+  // Crop (pptx-crop.js) finds the picture and its image here.
+  el._nxCropHost = {
+    image: (k) => {
+      const pic = find(k);
+      return pic && (pic.localName === "img" ? pic : pic.querySelector("img"));
+    },
+    place: (k) => {
+      const pic = find(k);
+      if (!pic) return null;
+      const { x, y, w, h, zoom } = boxOf(pic);
+      return { x, y, w, h, turn: pic.style.transform, k: zoom };
+    },
   };
 
   const place = () => {
     const img = key && !el.readonly ? find(key) : null;
     if (!img) return void (frame.style.display = "none");
-    const r = img.getBoundingClientRect();
+    const { x, y, w, h, turn, r } = boxOf(img);
     const d = dom.getBoundingClientRect();
-    const b = v.getBoundingClientRect();
     if (r.bottom < d.top || r.top > d.bottom) return void (frame.style.display = "none");
-    frame.style.cssText = `display:block;left:${r.left - b.left}px;top:${r.top - b.top}px;width:${r.width}px;height:${r.height}px`;
+    frame.style.cssText = `display:block;left:${x}px;top:${y}px;width:${w}px;height:${h}px;transform:rotate(${turn}deg)`;
+    for (const [name, , , cursor] of HANDLES) frame.querySelector(`[data-h=${name}]`).style.cursor = `${turnedCursor(cursor, turn)}-resize`;
   };
   const show = (state) => {
     const was = key;
@@ -137,15 +181,14 @@ export function attachPictures(el, o) {
     if (!img) return;
     e.preventDefault();
     e.stopPropagation();
-    const r = img.getBoundingClientRect();
-    // The page is zoomed: what is dragged on screen is that much smaller or larger in the document.
-    const zoom = r.width / (parseFloat(img.style.width) || r.width);
-    drag = { id: e.pointerId, handle: e.target.dataset.h || "", x: e.clientX, y: e.clientY, w: r.width, h: r.height, left: parseFloat(frame.style.left), top: parseFloat(frame.style.top), zoom };
+    const box = boxOf(img);
+    const [mx, my] = [(box.r.left + box.r.right) / 2, (box.r.top + box.r.bottom) / 2];
+    drag = { id: e.pointerId, handle: e.target.dataset.h || "", x: e.clientX, y: e.clientY, w: box.w, h: box.h, left: box.x, top: box.y, zoom: box.zoom, turn: box.turn, mx, my, img, look: img.style.transform };
     frame.setPointerCapture(e.pointerId);
   });
   frame.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
+    let [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
     drag.moved = drag.moved || Math.hypot(dx, dy) > 2;
     if (!drag.moved) return;
     if (!drag.handle) {
@@ -154,17 +197,38 @@ export function attachPictures(el, o) {
       frame.style.top = drag.top + dy + "px";
       return;
     }
+    if (drag.handle === "turn") {
+      const from = Math.atan2(drag.y - drag.my, drag.x - drag.mx);
+      const by = ((Math.atan2(e.clientY - drag.my, e.clientX - drag.mx) - from) * 180) / Math.PI;
+      drag.to = [snapped(drag.turn + by, e.shiftKey)];
+      const turn = `rotate(${drag.to[0]}deg)`;
+      frame.style.transform = turn;
+      drag.img.style.transform = `${turn} ${drag.look.replace(/rotate\([^)]*\)/, "")}`;
+      return;
+    }
+    // Along the picture's own sides.
+    const a = (-drag.turn * Math.PI) / 180;
+    [dx, dy] = [dx * Math.cos(a) - dy * Math.sin(a), dx * Math.sin(a) + dy * Math.cos(a)];
     const [w, h] = (drag.to = dragged(drag.handle, drag.w, drag.h, dx, dy));
     frame.style.width = w + "px";
     frame.style.height = h + "px";
-    if (drag.handle.includes("w")) frame.style.left = drag.left + drag.w - w + "px";
-    if (drag.handle.includes("n")) frame.style.top = drag.top + drag.h - h + "px";
+    // The side across from the handle stays where it is, turned or not.
+    const [gx, gy] = [drag.handle.includes("w") ? (drag.w - w) / 2 : drag.handle.includes("e") ? (w - drag.w) / 2 : 0, drag.handle.includes("n") ? (drag.h - h) / 2 : drag.handle.includes("s") ? (h - drag.h) / 2 : 0];
+    const mx = drag.left + drag.w / 2 + gx * Math.cos(a) + gy * Math.sin(a);
+    const my = drag.top + drag.h / 2 - gx * Math.sin(a) + gy * Math.cos(a);
+    frame.style.left = mx - w / 2 + "px";
+    frame.style.top = my - h / 2 + "px";
+    drag.to = [w, h, mx - w / 2 - drag.left, my - h / 2 - drag.top];
   });
   const end = (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    const { to, zoom, handle } = drag;
+    const { to, zoom, handle, img, look } = drag;
     drag = null;
-    if (!to || e.type !== "pointerup") return place();
+    if (!to || e.type !== "pointerup") {
+      img.style.transform = look;
+      return place();
+    }
+    if (handle === "turn") return void run(`format.rotation=${to[0]}`);
     void run(`picture.${handle ? "size" : "move"}=${to.map((n) => Math.round(n / zoom)).join()}`);
   };
   frame.addEventListener("pointerup", end);

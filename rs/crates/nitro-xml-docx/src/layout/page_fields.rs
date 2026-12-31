@@ -98,3 +98,12 @@ pub struct PageFieldContext {
     pub hour: u32,
     pub minute: u32,
 }
+
+impl PageFieldContext {
+    /// Every number reads `number`: to learn how wide its characters are.
+    pub fn with_totals(mut self, number: &str) -> Self {
+        self.num_pages = number.to_owned();
+        self.section_pages = number.to_owned();
+        self
+    }
+}

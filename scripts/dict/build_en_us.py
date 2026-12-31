@@ -50,5 +50,14 @@ for ln in lines:
                     continue
                 words.add(add + (w[len(strip):] if strip else w))
 words = sorted(x for x in words if x and not re.search(r"[0-9]", x))
-open(out, "w", encoding="utf-8").write("\n".join(words) + "\n")
+# Each word without the letters it shares with the one before: less than half the bytes, on disk and on the wire.
+# Read by SpellChecker::load_words. No word starts with a digit, so the count is told apart from a letter.
+packed, last = ["#packed"], ""
+for w in words:
+    n = 0
+    while n < min(len(w), len(last), 16) and w[n] == last[n]:
+        n += 1
+    packed.append((chr(48 + n) if n else "") + w[n:])
+    last = w
+open(out, "w", encoding="utf-8").write("\n".join(packed) + "\n")
 print(len(words), "words")

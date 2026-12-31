@@ -194,6 +194,9 @@ fn write_paragraph_content(
     if field_differs(paragraph, base, "pageBreakBefore") {
         sync_page_break_before(&mut out, paragraph);
     }
+    if field_differs(paragraph, base, "dropCap") {
+        sync_drop_cap(&mut out, paragraph);
+    }
 
     let runs = paragraph
         .get("runs")
@@ -400,6 +403,7 @@ fn write_paragraph_content(
         sync_mark_revision(&mut out, paragraph);
     }
     if let Some(p_pr) = first_w_mut(&mut out, "pPr") {
+        order_properties(p_pr);
         if p_pr.children.is_empty() {
             out.children
                 .retain(|n| !matches!(n, Node::Element(e) if e.local == "pPr"));
@@ -693,6 +697,90 @@ fn sync_page_break_before(out: &mut Element, paragraph: &Value) {
         set_w_attr(&mut el, "val", "0");
     }
     p_pr.children.push(Node::Element(el));
+}
+
+/// `CT_PPr` children in schema order.
+const PARAGRAPH_ORDER: &[&str] = &[
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
+];
+
+/// Put the properties an edit added in their places. One the schema does not name stays behind its neighbour.
+fn order_properties(p_pr: &mut Element) {
+    let mut last = 0;
+    let mut ranked: Vec<(usize, Node)> = Vec::with_capacity(p_pr.children.len());
+    for node in std::mem::take(&mut p_pr.children) {
+        if let Node::Element(e) = &node {
+            let rank = PARAGRAPH_ORDER.iter().position(|name| *name == e.local);
+            last = rank.unwrap_or(last);
+        }
+        ranked.push((last, node));
+    }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    p_pr.children = ranked.into_iter().map(|(_, node)| node).collect();
+}
+
+/// `w:framePr` follows the block's `dropCap`. Word keeps the letter on the page of its text with `w:keepNext`.
+fn sync_drop_cap(out: &mut Element, paragraph: &Value) {
+    if first_w_mut(out, "pPr").is_none() {
+        out.children.insert(0, Node::Element(make_w("pPr")));
+    }
+    let Some(p_pr) = first_w_mut(out, "pPr") else {
+        return;
+    };
+    remove_w_children(p_pr, "framePr");
+    remove_w_children(p_pr, "keepNext");
+    let Some(cap) = paragraph.get("dropCap").filter(|c| c.is_object()) else {
+        return;
+    };
+    let kind = cap.get("kind").and_then(Value::as_str).unwrap_or("drop");
+    let lines = json_int(cap, "lines").unwrap_or(3).to_string();
+    let anchor = if kind == "margin" { "page" } else { "text" };
+    let mut frame = make_w("framePr");
+    set_w_attr(&mut frame, "dropCap", kind);
+    set_w_attr(&mut frame, "lines", &lines);
+    if let Some(distance) = json_int(cap, "distanceTwips").filter(|d| *d > 0) {
+        set_w_attr(&mut frame, "hSpace", &distance.to_string());
+    }
+    set_w_attr(&mut frame, "wrap", "around");
+    set_w_attr(&mut frame, "vAnchor", "text");
+    set_w_attr(&mut frame, "hAnchor", anchor);
+    p_pr.children.push(Node::Element(make_w("keepNext")));
+    p_pr.children.push(Node::Element(frame));
 }
 
 /// `w:pStyle` follows the block's `style` field. An empty style drops a stale `pStyle`.

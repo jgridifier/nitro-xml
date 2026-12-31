@@ -94,12 +94,59 @@ try {
 	await caretIn('This sample');
 	for (const name of ['Home', 'Insert', 'Design', 'Layout', 'References', 'Review']) await height(name);
 
+	// Home > Multilevel List: the tile's numbers on the page, Tab for the next level, and headings numbered by their styles.
+	await caretIn('This sample');
+	await press('Home', 'home.multilevel', 'home.multilevel=decimal');
+	check(await line('1.This sample'), 'the multilevel list has no 1. on the page');
+	await caretIn('This sample');
+	await page.keyboard.press('Tab');
+	await page.waitForTimeout(400);
+	check(await line('1.1.This sample'), 'Tab does not make 1.1. of the list item');
+	await press('Home', 'home.multilevel', 'home.multilevel=headings-decimal');
+	check(await line('1What we'), 'the headings are not numbered');
+	let part = await parts();
+	check(/<w:lvlText w:val="%1.%2."\/>/.test(part('word/numbering.xml')) && part('word/styles.xml').includes('<w:numPr>'), 'the lists did not reach the saved file');
+	for (let i = 0; i < 3; i++) await page.keyboard.press('Control+z');
+	await page.waitForTimeout(400);
+	check(!(await line('1.1.This sample')), 'undo does not take the list away');
+
+	// Insert > Drop Cap: the letter stands beside its first lines, and goes back. Home > \u00b6: marks that are no text.
+	await caretIn('This sample');
+	await press('Insert', 'insert.drop-cap', 'insert.drop-cap=drop');
+	const cap = await page.locator('nitro-docx .dve-print-line', { hasText: /^T$/ }).first().boundingBox();
+	const besideCap = await page.locator('nitro-docx .dve-print-line span', { hasText: /^his$/ }).first().boundingBox();
+	check(cap && besideCap && cap.height > 2 * besideCap.height && besideCap.x >= cap.x + cap.width - 2 && besideCap.y < cap.y + cap.height / 2, 'the drop cap does not stand beside its text');
+	part = await parts();
+	check(/<w:framePr w:dropCap="drop" w:lines="3"/.test(part('word/document.xml')), 'the drop cap is not in the saved file');
+	await page.keyboard.press('Control+z');
+	await page.waitForTimeout(400);
+	check(await line('This sample'), 'undo does not put the letter back');
+	const marks = 'nitro-docx i[data-m="\u00b6"]';
+	// Ctrl+A takes the whole document, the table with it, and Ctrl+Z brings all of it back.
+	const lines = () => page.evaluate(() => [...document.querySelector('nitro-docx').shadowRoot.querySelectorAll('.dve-print-line')].map((l) => l.textContent).join('|'));
+	const written = await lines();
+	await page.locator('nitro-docx .dve-print-line').first().click();
+	await page.keyboard.press('Control+a');
+	await page.keyboard.press('Delete');
+	await page.waitForTimeout(600);
+	check((await lines()) === '', `Ctrl+A, Delete left ${JSON.stringify((await lines()).slice(0, 80))}`);
+	await page.keyboard.press('Control+z');
+	await page.waitForTimeout(600);
+	check((await lines()) === written, 'Ctrl+Z does not bring the deleted document back');
+
+	await press('Home', 'home.marks');
+	check((await page.locator(marks).count()) > 3 && (await line('This sample')), 'the formatting marks do not show, or became text');
+	await caretIn('This sample');
+	await page.keyboard.press('Control+Shift+Digit8');
+	await page.waitForTimeout(400);
+	check((await page.locator(marks).count()) === 0, 'Ctrl+Shift+8 does not hide the formatting marks');
+
 	// References: a footnote through its dialog, the same dialog again to change it.
 	await press('References', 'references.footnote');
 	await page.locator('[data-testid="word-footnote-text"]').fill('See the annex.');
 	await page.locator('[data-testid="word-footnote-ok"]').click();
 	await page.waitForTimeout(600);
-	let part = await parts();
+	part = await parts();
 	check(part('word/footnotes.xml').includes('See the annex.'), 'the footnote text is not in the saved file');
 	check(/<w:footnoteReference [^>]*w:id="1"/.test(part('word/document.xml')), 'the footnote has no number in the text');
 	check(await line('See the annex.'), 'the footnote is not at the foot of the page');
@@ -132,6 +179,29 @@ try {
 	check(/<w:pgBorders /.test(part('word/document.xml')), 'the page border did not reach the saved file');
 	check((await shown('.dve-print-watermark')) > 0, 'the watermark is not on the page');
 
+	// A double-click in the top margin types in the header, with Word's tab for it; Escape goes back to the text.
+	await caretIn('This sample');
+	const sheet = page.locator('nitro-docx .dve-print-page').first();
+	await sheet.scrollIntoViewIfNeeded();
+	const paper = await sheet.boundingBox();
+	await page.mouse.dblclick(paper.x + paper.width / 2, paper.y + paper.height * 0.05);
+	const headerTab = page.locator('.ox [role=tab][data-t="Header & Footer"]');
+	await headerTab.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => check(false, 'a double-click in the top margin opens no header'));
+	await page.keyboard.type('Quarterly report ', { delay: 20 });
+	await page.waitForTimeout(400);
+	check(await line('Quarterly report'), 'what is typed in the header is not on the page');
+	await height('Header & Footer');
+	await press('Header & Footer', 'insert.page-number', 'insert.field=PAGE');
+	await press('Header & Footer', 'go-to-footer');
+	await page.keyboard.type('Acme', { delay: 20 });
+	await page.keyboard.press('Escape');
+	await headerTab.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => check(false, 'Escape does not close the footer'));
+	check((await page.locator('nitro-docx .dve-print-page').count()) > 0 && (await page.locator('nitro-docx .dve-story-on').count()) === 0, 'the footer still shows as open');
+	await caretIn('This sample');
+	part = await parts();
+	const stories = [1, 2, 3, 4].map((n) => part(`word/header${n}.xml`) + part(`word/footer${n}.xml`)).join('');
+	check(stories.includes('Quarterly report') && /instrText[^>]*> ?PAGE/.test(stories) && stories.includes('>Acme<'), 'the header and footer typed on the page are not in the saved file');
+
 	// Insert > Pictures: the file picked goes in; a press picks it, its tab comes, a corner handle resizes it.
 	await caretIn('This sample');
 	const chooser = page.waitForEvent('filechooser', { timeout: 15_000 });
@@ -159,6 +229,28 @@ try {
 	await press('Picture Format', 'picture.wrap', 'picture.wrap=square');
 	part = await parts();
 	check(/<wp:anchor /.test(part('word/document.xml')) && /<wp:wrapSquare /.test(part('word/document.xml')), 'Wrap Text > Square did not reach the saved file');
+
+	// Crop: the left handle cuts the picture on the page; Rotate turns it; both are in the file. A press picks it, turned.
+	const shape = () => inEl(page, 'docx', (el, sr) => {
+		const e = sr.querySelector('.dve-print-picture');
+		return { width: parseFloat(e.style.width), turn: e.style.transform, cut: !!e.querySelector('img') };
+	});
+	const whole = await shape();
+	await press('Picture Format', 'picture.crop');
+	const left = await page.locator('nitro-docx [data-testid="crop-l"]').boundingBox();
+	await page.mouse.move(left.x + left.width / 2, left.y + left.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(left.x + 25, left.y + left.height / 2, { steps: 4 });
+	await page.mouse.move(left.x + 50, left.y + left.height / 2, { steps: 4 });
+	await page.mouse.up();
+	await page.waitForTimeout(500);
+	await page.keyboard.press('Enter');
+	const cut = await shape();
+	check(cut.cut && cut.width < whole.width - 25, `dragging the crop handle left the picture ${JSON.stringify(cut)}, from ${JSON.stringify(whole)}`);
+	await press('Picture Format', 'picture-rotate', 'arrange.rotate-right');
+	check((await shape()).turn.includes('rotate(90deg)'), 'Rotate Right does not turn the picture on the page');
+	part = await parts();
+	check(/<a:srcRect l="\d+"\/>/.test(part('word/document.xml')) && /rot="5400000"/.test(part('word/document.xml')), 'the crop and the turn did not reach the saved file');
 
 	// Insert > Table from the grid: the two table tabs come, a style and a new row reach the file.
 	await caretIn('This sample');

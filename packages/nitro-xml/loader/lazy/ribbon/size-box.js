@@ -20,11 +20,28 @@ const paragraphBox = (key, state, inches) => ({
   },
 });
 
+/** A typed length in inches: `0.5`, `0.5"`, `1.2 cm`. Anything else is left for the engine to refuse. */
+const inches = (text) => {
+  const [, n, unit] = /^\s*([\d.]+)\s*("|in|cm|mm|pt)?\s*$/.exec(text) || [];
+  return n === undefined ? text : Math.round((Number(n) / { '"': 1, in: 1, cm: 2.54, mm: 25.4, pt: 72 }[unit || "in"]) * 1000) / 1000;
+};
+
+/** Header & Footer > Position: how far the header or footer stands from the edge of the page. */
+const edgeBox = (part, state) => ({
+  from: `[data-${state}]`,
+  word: (d) => d[state],
+  show: (v) => `${v}"`,
+  step: 0.1,
+  id: (text) => `headerfooter.${part}-distance=${inches(text)}`,
+});
+
 const SHOWN = {
   indl: paragraphBox("indent", "ppi", true),
   indr: paragraphBox("right", "ppr", true),
   spb: paragraphBox("before", "ppb", false),
   spa: paragraphBox("after", "ppa", false),
+  hdrtop: edgeBox("header", "whtop"),
+  ftrbot: edgeBox("footer", "whbot"),
   height: { read: (d) => d.pfh, show: (v) => `${v}"`, command: "format.height" },
   width: { read: (d) => d.pfw, show: (v) => `${v}"`, command: "format.width" },
   // Table Layout > Cell Size (#1427): the picked cell's row height and column width.
@@ -59,7 +76,7 @@ export function attachSizeBoxes(o) {
       return s && box.page(s) != null ? String(box.page(s)) : "";
     }
     if (box.word) {
-      const p = o.ch()?.querySelector("[data-ppb]");
+      const p = o.ch()?.querySelector(box.from || "[data-ppb]");
       return p ? box.word(p.dataset) : "";
     }
     // (In Word a table's cell and a picture in it each report their own sizes.)

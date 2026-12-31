@@ -205,8 +205,22 @@ impl PageCursor {
         column_boxes
     }
 
+    /// The top and bottom margin of the page about to start: the section's, or what its header and footer leave.
+    fn next_page_margins(&self) -> (f64, f64) {
+        let own = (self.geometry.margin_top_px, self.geometry.margin_bottom_px);
+        let Some(insets) = self.geometry.chrome else {
+            return own;
+        };
+        match (insets.first, insets.even) {
+            (Some(first), _) if self.page_in_section == 0 => first,
+            (_, Some(even)) if self.pages.len() % 2 == 1 => even,
+            _ => insets.other,
+        }
+    }
+
     fn push_page(&mut self) {
         let column_boxes = self.column_boxes(0.0);
+        let (margin_top_px, margin_bottom_px) = self.next_page_margins();
         self.column_base = 0;
         self.pages.push(LayoutPageBox {
             index: self.pages.len(),
@@ -215,9 +229,9 @@ impl PageCursor {
             page_in_section: self.page_in_section,
             width_px: self.geometry.width_px,
             height_px: self.geometry.height_px,
-            margin_top_px: self.geometry.margin_top_px,
+            margin_top_px,
             margin_right_px: self.geometry.margin_right_px,
-            margin_bottom_px: self.geometry.margin_bottom_px,
+            margin_bottom_px,
             margin_left_px: self.geometry.margin_left_px,
             columns: column_boxes,
             column_separator: if self.columns.separator.unwrap_or(false) {
@@ -287,6 +301,19 @@ impl PageCursor {
         self.y_px - self.column_top_px
     }
 
+    /// The page and column the next box goes in.
+    pub fn place_key(&self) -> (usize, usize) {
+        (self.pages.len(), self.absolute_column_index())
+    }
+
+    /// Where the open column stands on its page, how far down it the next box starts, and the page's index.
+    pub fn place_on_page(&self) -> (f64, f64, usize) {
+        let page = self.page();
+        let column = page.columns.get(self.absolute_column_index());
+        let left = page.margin_left_px + column.map_or(0.0, |c| c.x_px);
+        (left, page.margin_top_px + self.y_px, page.index)
+    }
+
     pub fn at_column_top(&self) -> bool {
         self.y_px == self.column_top_px
     }
@@ -308,10 +335,19 @@ impl PageCursor {
         }
     }
 
+    /// The bottom margin the section's text keeps on the open page.
+    fn margin_bottom_px(&self) -> f64 {
+        if self.geometry.chrome.is_some() {
+            self.page().margin_bottom_px
+        } else {
+            self.geometry.margin_bottom_px
+        }
+    }
+
     pub fn physical_column_height_px(&self) -> f64 {
         (self.page().height_px
             - self.page().margin_top_px
-            - self.geometry.margin_bottom_px
+            - self.margin_bottom_px()
             - self.column_top_px)
             .max(1.0)
     }

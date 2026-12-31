@@ -7,7 +7,9 @@
 pub mod clip;
 pub mod comment_ops;
 pub mod comments;
+pub mod delete_range;
 pub mod drawing;
+pub mod drop_cap;
 pub mod equation;
 pub mod find;
 pub mod format;
@@ -15,6 +17,7 @@ pub mod header_footer;
 pub mod home;
 pub mod host;
 pub mod insert;
+pub mod multilevel;
 pub mod numbering;
 pub mod paste;
 pub mod range_format;

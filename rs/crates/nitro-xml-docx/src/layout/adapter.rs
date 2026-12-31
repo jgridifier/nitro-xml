@@ -12,17 +12,17 @@ use crate::chart_paint::docx_chart_paint;
 use crate::fields::{date_field_result, field_name, is_field_locked};
 use crate::numbering::{compute_list_labels, display_list_label};
 use crate::run_formatting::{resolve_run_formatting, RunFormattingContext};
-use crate::styles::resolve_paragraph_formatting;
+use crate::styles::{effective_tab_stops, resolve_paragraph_formatting};
 use crate::theme_color::resolve_theme_color_reference;
 
-use super::adapt_drop_cap::fold_drop_caps;
+use super::adapt_drop_cap::drop_cap_of;
 use super::adapt_floats::floats_of;
 use super::adapt_notes::{endnote_paragraphs, note_labels, paragraph_footnotes};
 use super::adapt_paragraph_box::{group_paragraph_borders, paragraph_box};
 use super::adapt_table::adapt_table;
 use super::input::{
     block_to_layout_json, LayoutBlock, LayoutDocumentInput, LayoutParagraph, LayoutRun,
-    LayoutSectionSerde, LayoutTabStop,
+    LayoutSectionSerde, LayoutTabStop, SpacingRule,
 };
 use super::review_display::{review_source_length, LayoutReviewOptions};
 use super::units::twips_to_px;
@@ -35,8 +35,6 @@ const TABLE_ROW_NOTE: &str =
     "Table rows with an exact height clip content that does not fit; text in them is not shrunk.";
 const VERTICAL_MERGE_NOTE: &str =
     "Vertically merged table cells are drawn as one cell, but their text stays in the first row of the merge.";
-const DROP_CAP_NOTE: &str =
-    "Drop caps are laid out as an enlarged first letter (a raised cap), not as a dropped cap.";
 const TEXT_BOX_NOTE: &str =
     "Text boxes are shown on the editing surface but are not drawn in Print Layout.";
 const EQUATION_NOTE: &str =
@@ -48,11 +46,17 @@ fn layout_tab_stops(
     paragraph: &Value,
     resolved: &Value,
     label: Option<&Value>,
+    styles: Option<&Value>,
 ) -> Option<Vec<LayoutTabStop>> {
-    let stops_src = resolved
+    let own = resolved
         .get("tabStops")
         .and_then(|v| v.as_array())
         .or_else(|| paragraph.get("tabStops").and_then(|v| v.as_array()));
+    let with_styles = styles.map(|catalog| {
+        let style = paragraph.get("style").and_then(Value::as_str);
+        effective_tab_stops(style, own.map_or(&[], Vec::as_slice), catalog)
+    });
+    let stops_src = with_styles.as_ref().or(own);
     let mut stops: Vec<LayoutTabStop> = Vec::new();
     if let Some(arr) = stops_src {
         for stop in arr {
@@ -72,6 +76,7 @@ fn layout_tab_stops(
                     .get("leader")
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
+                past_margin: styles.is_some() && align != Some("left"),
             });
         }
     }
@@ -81,6 +86,7 @@ fn layout_tab_stops(
                 pos_px: twips_to_px(twips),
                 align: "left".into(),
                 leader: None,
+                past_margin: false,
             });
         }
     }
@@ -260,21 +266,13 @@ pub fn adapt_document_model_with_context(
             .map(LayoutBlock::Paragraph),
     );
     group_paragraph_borders(&mut blocks, &between_borders);
-    let folded = fold_drop_caps(&model.blocks, &mut blocks);
-    if !folded.is_empty() {
-        report(DROP_CAP_NOTE.into());
-    }
     let sections = model.sections.clone();
     let mut slots: Vec<Option<(usize, usize)>> = vec![None; model.blocks.len()];
     let mut end_markers: HashSet<String> = HashSet::new();
     if sections.as_ref().map(|s| s.is_empty()).unwrap_or(true) {
         let page = &model.page;
-        let mut position = 0usize;
         for (i, slot) in slots.iter_mut().enumerate() {
-            if !folded.contains(&i) {
-                *slot = Some((0, position));
-                position += 1;
-            }
+            *slot = Some((0, i));
         }
         let input = LayoutDocumentInput {
             sections: vec![LayoutSectionSerde {
@@ -297,14 +295,10 @@ pub fn adapt_document_model_with_context(
                         .get("marginLeft")
                         .and_then(|v| v.as_f64())
                         .unwrap_or(72.0),
+                    chrome: None,
                 },
                 columns: None,
-                blocks: blocks
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !folded.contains(i))
-                    .map(|(_, b)| block_to_layout_json(b))
-                    .collect(),
+                blocks: blocks.iter().map(block_to_layout_json).collect(),
                 section_break: None,
                 vertical_align: None,
             }],
@@ -385,9 +379,6 @@ pub fn adapt_document_model_with_context(
             .enumerate()
             .filter_map(|(offset, block)| {
                 let absolute = slice_start + offset;
-                if folded.contains(&absolute) {
-                    return None;
-                }
                 // Empty text break markers share the preceding line. The mandatory
                 // paragraph after a table has its own line, after balancing the table.
                 if next_is_continuous {
@@ -462,6 +453,7 @@ pub fn adapt_document_model_with_context(
                         .and_then(|v| v.as_i64())
                         .unwrap_or(1440),
                 ),
+                chrome: None,
             },
             columns: if col_count > 1 {
                 Some(super::input::LayoutColumns {
@@ -633,7 +625,11 @@ fn adapt_paragraph_only(
     };
     let footnotes = paragraph_footnotes(paragraph, model, note_label, &mut adapt_footnote);
     let box_result = paragraph_box(&resolved, theme);
-    let tab_stops = layout_tab_stops(paragraph, &resolved, label);
+    // The upstream reference reads the paragraph's own stops alone.
+    let styles = catalog
+        .as_ref()
+        .filter(|_| model.paragraph_spacing != SpacingRule::Reference);
+    let tab_stops = layout_tab_stops(paragraph, &resolved, label, styles);
     // Numbering level indents apply unless the paragraph/style sets its own first-line/hanging.
     let own_first_line =
         resolved.get("firstLineTwips").is_some() || resolved.get("hangingTwips").is_some();
@@ -703,6 +699,8 @@ fn adapt_paragraph_only(
         },
         borders: box_result.borders,
         shading: box_result.shading,
+        drop_cap: drop_cap_of(paragraph)
+            .filter(|_| model.paragraph_spacing != SpacingRule::Reference),
     }
 }
 
@@ -732,6 +730,7 @@ fn label_run(_paragraph: &Value, label: &Value, runs: &[LayoutRun]) -> LayoutRun
         comment_ids: None,
         comment_color: None,
         small_caps: None,
+        vanish: None,
         double_strike: None,
     });
     let text_label = label.get("text").and_then(|v| v.as_str()).unwrap_or("");
@@ -793,6 +792,7 @@ fn label_run(_paragraph: &Value, label: &Value, runs: &[LayoutRun]) -> LayoutRun
         comment_ids: None,
         comment_color: None,
         small_caps: None,
+        vanish: None,
         double_strike: None,
     }
 }
@@ -838,6 +838,7 @@ fn adapt_run(
             comment_ids: None,
             comment_color: None,
             small_caps: None,
+            vanish: None,
             double_strike: None,
         };
     }
@@ -953,7 +954,18 @@ fn adapt_run(
                     .get("decorative")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
+                look: None,
             };
+            let look = crate::picture_look::PictureLook::of(image);
+            if !look.is_plain() {
+                let (width_px, height_px) = (obj.width_px, obj.height_px);
+                (obj.width_px, obj.height_px) = look.bounds(width_px, height_px);
+                obj.look = Some(super::input::LayoutLook {
+                    width_px,
+                    height_px,
+                    look,
+                });
+            }
             if image.get("chart").is_some() {
                 let chart_json = image.get("chart").unwrap();
                 let mut chart = serde_json::from_value(docx_chart_paint(
@@ -1003,12 +1015,8 @@ fn adapt_run(
                 .get("colorTheme")
                 .and_then(|ct| theme.and_then(|t| resolve_theme_color_reference(ct, t)))
         });
-    let display_text = if image.is_some()
-        || formatting
-            .get("vanish")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    {
+    let vanish = formatting.get("vanish").and_then(|v| v.as_bool()) == Some(true);
+    let display_text = if image.is_some() || (vanish && !model.show_hidden) {
         String::new()
     } else if formatting
         .get("caps")
@@ -1079,6 +1087,7 @@ fn adapt_run(
             .and_then(|v| v.as_str())
             .map(str::to_string),
         small_caps: formatting.get("smallCaps").and_then(|v| v.as_bool()),
+        vanish: (vanish && model.show_hidden).then_some(true),
         double_strike: formatting.get("doubleStrike").and_then(|v| v.as_bool()),
     }
 }
@@ -1149,6 +1158,7 @@ fn equation_object(equation: &Value, font_px: f64) -> Option<super::input::Layou
         chart: None,
         alt_text: None,
         decorative: false,
+        look: None,
         math: Some(super::input::LayoutMath {
             svg: to_svg(&laid, "currentColor"),
             descent_px: laid.descent,
@@ -1234,6 +1244,7 @@ mod chart_part_name_tests {
             even_and_odd_headers: false,
             auto_hyphenation: false,
             paragraph_spacing: Default::default(),
+            show_hidden: false,
             page_background: None,
             comments: None,
             track_changes: None,
@@ -1269,7 +1280,7 @@ mod equation_tests {
     use crate::layout::review_display::LayoutReviewOptions;
     use serde_json::json;
 
-    fn model(runs: Value) -> DocumentModel {
+    pub(super) fn model(runs: Value) -> DocumentModel {
         DocumentModel {
             format: "docx".into(),
             blocks: vec![json!({ "type": "paragraph", "id": "p1", "runs": runs })],
@@ -1295,6 +1306,7 @@ mod equation_tests {
             even_and_odd_headers: false,
             auto_hyphenation: false,
             paragraph_spacing: Default::default(),
+            show_hidden: false,
             page_background: None,
             comments: None,
             track_changes: None,
@@ -1373,5 +1385,60 @@ mod equation_tests {
         };
         assert_eq!(p.runs[0].text, "[Equation]");
         assert_eq!(notes.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::equation_tests::model;
+    use super::*;
+    use crate::layout::layout::layout_document;
+    use crate::layout::measure::create_fake_measurer;
+    use serde_json::json;
+
+    /// Each word of the one paragraph, where it is painted and on which line.
+    fn words(rule: SpacingRule, block: Value, tabs: &str) -> Vec<(String, f64, usize)> {
+        let mut model = model(json!([]));
+        model.blocks = vec![block];
+        model.paragraph_spacing = rule;
+        model.paragraph_styles = Some(crate::styles::parse_paragraph_style_catalog(&format!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Base"><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Header"><w:basedOn w:val="Base"/><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style></w:styles>"#
+        )));
+        let input = adapt_document_model(&model, &mut |_| {}, &LayoutReviewOptions::default());
+        let laid = layout_document(&input, &create_fake_measurer());
+        let laid = serde_json::to_value(&laid).unwrap();
+        let lines = &laid["pages"][0]["columns"][0]["blocks"][0]["lines"];
+        let mut out = Vec::new();
+        for (n, line) in lines.as_array().expect("lines").iter().enumerate() {
+            for f in line["fragments"].as_array().unwrap() {
+                let text = f["text"].as_str().unwrap_or("");
+                if !text.is_empty() {
+                    let middle = f["xPx"].as_f64().unwrap() + f["widthPx"].as_f64().unwrap() / 2.0;
+                    out.push((text.to_owned(), middle, n));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tabs_go_to_the_stops_of_the_style() {
+        // Catches: Tab in a header going to the next half inch because only the paragraph's own stops were read, a stop
+        // that is cleared still taken, and the right end of a header on a narrower page dropped to a second line.
+        const HEADER: &str = r#"<w:tab w:val="clear" w:pos="1440"/><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9960"/>"#;
+        let header = json!({ "type": "paragraph", "id": "p1", "style": "Header", "runs": [{ "text": "a\tb\tc" }] });
+        let got = words(SpacingRule::Larger, header.clone(), HEADER);
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|w| w.2 == 0), "one line: {got:?}");
+        assert!((got[1].1 - 312.0).abs() < 0.1, "{got:?}");
+        assert!(got[2].1 > 650.0 && got[2].1 < 664.0, "{got:?}");
+        // A paragraph clears a stop of its style and adds its own.
+        let mut own = header.clone();
+        own["tabStops"] = json!([{ "posTwips": 4680, "align": "clear" }, { "posTwips": 2880, "align": "center" }]);
+        let got = words(SpacingRule::Larger, own, HEADER);
+        assert!((got[1].1 - 192.0).abs() < 0.1, "{got:?}");
+        // The reference the layouts are compared with reads none of it.
+        let got = words(SpacingRule::Reference, header, HEADER);
+        assert!(got[1].1 < 60.0, "{got:?}");
     }
 }

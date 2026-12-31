@@ -4,6 +4,7 @@
 use indexmap::IndexMap;
 use serde_json::Value;
 
+use crate::picture_look::PictureLook;
 use nitro_xml_opc::drawingml::pixels_to_emu;
 use nitro_xml_opc::opc::{RelMode, Relationship};
 use nitro_xml_opc::xml::{ns, Attr, Element, Node};
@@ -36,6 +37,10 @@ pub fn inline_drawing(image: &Value) -> Option<Element> {
         emu("widthPx"),
         emu("heightPx"),
     );
+    let look = PictureLook::of(image);
+    if !look.is_plain() {
+        look.write(&mut drawing, emu("widthPx"), emu("heightPx"));
+    }
     place(&mut drawing, image);
     Some(drawing)
 }
@@ -92,6 +97,15 @@ pub fn edit_picture_run(el: &mut Element, was: &Value, now: &Value) {
             e.children
                 .retain(|c| !matches!(c, Node::Element(c) if c.local == "srcRect"));
         });
+    }
+    let (look, sized) = (
+        PictureLook::of(now),
+        changed("widthPx") || changed("heightPx"),
+    );
+    if changed("look") || (sized && look.rot != 0) {
+        if let (Some(cx), Some(cy)) = (emu("widthPx"), emu("heightPx")) {
+            look.write(drawing, cx, cy);
+        }
     }
     if changed("anchored") || changed("placement") {
         place(drawing, now);

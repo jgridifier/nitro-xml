@@ -378,6 +378,7 @@ mod tests {
             margin_right_px: 72.0,
             margin_bottom_px: 72.0,
             margin_left_px: 72.0,
+            chrome: None,
         }
     }
 
@@ -403,6 +404,7 @@ mod tests {
             even_and_odd_headers: host.even_and_odd_headers,
             auto_hyphenation: false,
             paragraph_spacing: Default::default(),
+            show_hidden: false,
             page_background: None,
             comments: None,
             track_changes: None,

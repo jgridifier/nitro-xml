@@ -4,6 +4,7 @@
 
 use nitro_xml_docx::edit::home::{paragraph_value, pick_up, theme_palette, Command, Pos, Span};
 use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::edit::multilevel::multilevel_name;
 use nitro_xml_docx::edit::numbering::paragraph_list_name;
 use serde_json::Value;
 
@@ -43,6 +44,9 @@ impl DocxState {
         start: ViewPos,
         end: ViewPos,
     ) -> Option<Result<OfficeEffect, String>> {
+        if let Some(story) = self.story_mut() {
+            return story.format_selection(id, start, end);
+        }
         let a = self.view_to_block(start.0, start.1, start.2)?;
         let b = self.view_to_block(end.0, end.1, end.2)?;
         self.typing = None;
@@ -164,7 +168,7 @@ impl DocxState {
 
     /// `data-ptheme`: the theme's ten palette colours. `data-pspacing` / `data-pcharspacing`: the line spacing (lines)
     /// and character spacing (points) at the caret, for the menus' checks. `data-pp*`: what the Paragraph dialog opens
-    /// with, in points. `data-plist`: the gallery name of the caret's list.
+    /// with, in points. `data-plist`: the gallery name of the caret's list, `data-pmulti` that of its multilevel list.
     pub(super) fn home_state(&self) -> String {
         let Some(edit) = self.edit.as_ref() else {
             return String::new();
@@ -200,12 +204,14 @@ impl DocxState {
         let left = twips("indentLeftTwips").or_else(|| twips("indentStartTwips"));
         let right = twips("indentRightTwips").or_else(|| twips("indentEndTwips"));
         format!(
-            "<span hidden data-ptheme=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-plist=\"{}\" \
+            "<span hidden data-ptheme=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-plist=\"{}\" data-pmulti=\"{}\" data-pmarks=\"{}\" \
              data-ppb=\"{}\" data-ppa=\"{}\" data-ppx=\"{}\" data-ppm=\"{}\" data-ppi=\"{}\" data-ppr=\"{}\" data-ppf=\"{}\"></span>",
             esc(&theme),
             multiple,
             trim(spacing.unwrap_or(0.0) / 20.0),
             paragraph_list_name(host, p),
+            multilevel_name(host, p),
+            u8::from(self.session.marks()),
             pt(twips("spacingBeforeTwips").or(Some(0.0))),
             pt(twips("spacingAfterTwips").or(Some(0.0))),
             if exact { pt(line) } else { String::new() },

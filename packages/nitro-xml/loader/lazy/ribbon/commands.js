@@ -412,9 +412,11 @@ const pptxSlides = {
     ],
   ],
 };
+/** Home > Editing > Select, of PowerPoint and Word. */
+export const selectMenu = () => menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select");
 const pptxEditing = {
   g: "Editing",
-  big: [find.big[0], menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select")],
+  big: [find.big[0], selectMenu()],
 };
 
 /** Indexed `colorId`s Excel's gridline colour picker writes (`view.gridcolor:<id>`). */
@@ -1449,7 +1451,7 @@ const PPTX_TABLE_LAYOUT = [
 ];
 
 /** An entry of the Arrange menu, for another menu to list too (a copy: each menu numbers its own entries). */
-const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
+export const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
 /**
  * A number box of the Size group: a typed value with spinner buttons (ribbon/size-box.js). `sz` names the box:
  * `height`, `width` (inches by default; "5 cm", "72 pt" and the like are read by the engine) or `rotation` (degrees).
@@ -1477,7 +1479,7 @@ const TEXT_BOX_MENU = [
  * its scale; exact sides in percent go through `picture.crop` with `left`/`top`/`right`/`bottom` from code. Reset Picture
  * removes the crop and brings the whole image back.
  */
-const CROP_MENU = [
+export const CROP_MENU = [
   ["1:1", "Square 1:1"],
   ["4:3", "Landscape 4:3"],
   ["3:2", "Landscape 3:2"],
@@ -1938,7 +1940,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Header & Footer": "story", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
 
 export function tabsFor(format, unit, edit) {
   // Excel moves between sheets with the tabs under the grid, so its ribbon has no Previous / Next.

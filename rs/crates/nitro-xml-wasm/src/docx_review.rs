@@ -254,6 +254,26 @@ impl DocxState {
         edit.session.history.note_persisted_change();
         Ok(OfficeEffect::Applied)
     }
+    /// `home.marks`: show the formatting marks or hide them. It is a way to look at the document, not an edit, so a viewer
+    /// has it too. `None` when `id` is another command.
+    pub(crate) fn marks_command(&mut self, id: &str) -> Option<Result<OfficeEffect, String>> {
+        let on = match id.strip_prefix("home.marks")? {
+            "" => !self.session.marks(),
+            "=on" => true,
+            "=off" => false,
+            _ => {
+                return Some(Err(
+                    "marks_invalid: home.marks takes on, off or nothing".into()
+                ))
+            }
+        };
+        self.session.set_marks(on);
+        if let Some(story) = self.story_mut() {
+            story.session.set_marks(on);
+        }
+        Some(Ok(OfficeEffect::Applied))
+    }
+
     /// `review.*` chrome commands. `None` when `id` is not a review command.
     pub(crate) fn dispatch_review(&mut self, id: &str) -> Option<Result<OfficeEffect, String>> {
         let mode = match id {

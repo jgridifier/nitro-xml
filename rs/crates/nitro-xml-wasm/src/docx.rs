@@ -8,7 +8,7 @@ use crate::shell::{push_text_hits, FindMatch, PendingHyperlink, ZoomFit};
 use crate::transport::StringTable;
 use nitro_xml::opc::opc::hyperlink_policy;
 use nitro_xml_docx::{
-    PageEdits, PagePaint, PageSpan, PageStack, PrintNow, PrintSession, PrintStringIntern,
+    PageEdits, PagePaint, PageStack, PaintedPage, PrintNow, PrintSession, PrintStringIntern,
     ReviewDisplayMode, FIRST_VIEW_BLOCK_CAP,
 };
 use serde_json::Value;
@@ -44,7 +44,7 @@ pub struct DocxState {
     /// What the last frame painted; lets a viewer skip repainting an unchanged, still-growing layout.
     painted: Option<PaintStamp>,
     /// The node ids of each page in the DOM, in page order (what replacing a page frees).
-    painted_spans: Vec<PageSpan>,
+    painted_spans: Vec<PaintedPage>,
     /// Pages the DOM held when a refresh dropped `painted`: the repaint after it covers at least this
     /// many in one replace, so an edit never shrinks the page stack (the browser would clamp scrollTop).
     pub(crate) painted_floor: usize,
@@ -60,6 +60,14 @@ pub struct DocxState {
     /// What the painted view was last built from, so the next refresh can rebuild only what an edit
     /// changed (see `docx_refresh`). `None` until a full refresh has set it.
     pub(crate) view_sync: Option<crate::docx_refresh::ViewSync>,
+    /// The header or footer being typed in (see `docx_story`).
+    pub(crate) story: Option<crate::docx_story::Story>,
+    /// The undo or redo just taken was a step of a header's or footer's text.
+    pub(crate) story_stepped: bool,
+    /// In a header's own state: what the ids of its blocks start with on the page.
+    pub(crate) id_prefix: String,
+    /// In a header's own state: the number of the page it is edited on, how many there are, and how many in its section.
+    pub(crate) shown_fields: Option<[String; 3]>,
 }
 
 /// Smallest page-count growth that repaints a whole-document viewer while its layout is still growing.
@@ -68,6 +76,9 @@ const PAINT_GROWTH_MIN_PAGES: usize = 32;
 /// Most pages one frame paints while the DOM is still being filled, so a long document reaches the
 /// screen in slices a few milliseconds apiece instead of one multi-hundred-millisecond apply.
 const PAINT_PAGES_PER_FRAME: usize = 8;
+
+/// Most headers and footers one frame paints again after they changed (the page being typed in is always first).
+const CHROME_PER_FRAME: usize = 16;
 
 /// What decides how the pages already in the DOM were painted. Pages painted under one key stay right
 /// as later pages are appended; any other key repaints the page stack from the first page.
@@ -79,6 +90,7 @@ struct PaintKey {
     review_mode: ReviewDisplayMode,
     review_markup: bool,
     review_comments: bool,
+    marks: bool,
 }
 
 /// The pages a frame left in the DOM.
@@ -118,6 +130,10 @@ impl DocxState {
             painted_floor: 0,
             pending_resync: false,
             view_sync: None,
+            story: None,
+            story_stepped: false,
+            id_prefix: String::new(),
+            shown_fields: None,
         })
     }
 
@@ -236,6 +252,7 @@ impl DocxState {
             review_mode: self.session.review_mode,
             review_markup: self.session.review_markup,
             review_comments: self.session.review_comments,
+            marks: self.session.marks(),
         }
     }
 
@@ -245,6 +262,7 @@ impl DocxState {
             p.key != self.paint_key()
                 || p.pages < self.page_count()
                 || !self.session.changed_pages().is_empty()
+                || self.session.chrome_stale()
                 || (p.pages > self.page_count() && self.session.layout_complete())
                 || (p.pages == self.page_count()
                     && self.session.layout_complete()
@@ -340,7 +358,6 @@ impl DocxState {
         let key = self.paint_key();
         let total = self.page_count();
         let independent = self.session.pages_paint_independently();
-        let mut edited = false;
         if let Some(prev) = self
             .painted
             .filter(|p| independent && p.key == key && self.painted_spans.len() == p.pages)
@@ -350,7 +367,7 @@ impl DocxState {
             let mut changed = self.session.take_changed_pages();
             changed.sort_unstable();
             changed.dedup();
-            let replace: Vec<(usize, PageSpan)> = changed
+            let replace: Vec<(usize, PaintedPage)> = changed
                 .into_iter()
                 .filter(|&i| i < prev.pages.min(total))
                 .map(|i| (i, self.painted_spans[i]))
@@ -360,8 +377,17 @@ impl DocxState {
             } else {
                 prev.pages
             };
-            let remove: Vec<PageSpan> = self.painted_spans[drop_from..].to_vec();
-            if !replace.is_empty() || !remove.is_empty() {
+            let remove: Vec<PaintedPage> = self.painted_spans[drop_from..].to_vec();
+            for (i, _) in &replace {
+                self.session.chrome_painted(*i..*i + 1);
+            }
+            let chrome: Vec<(usize, PaintedPage)> = self
+                .session
+                .take_stale_chrome(drop_from, CHROME_PER_FRAME)
+                .into_iter()
+                .map(|i| (i, self.painted_spans[i]))
+                .collect();
+            if !replace.is_empty() || !remove.is_empty() || !chrome.is_empty() {
                 let (stack, spans) = self.session.paint_page_edits(
                     commands,
                     strings,
@@ -372,10 +398,11 @@ impl DocxState {
                     PageEdits {
                         replace: &replace,
                         remove: &remove,
+                        chrome: &chrome,
                         relabel: &[],
                     },
                 );
-                for ((i, _), span) in replace.iter().zip(spans) {
+                for ((i, _), span) in replace.iter().chain(&chrome).zip(spans) {
                     self.painted_spans[*i] = span;
                 }
                 self.painted_spans.truncate(drop_from);
@@ -385,7 +412,6 @@ impl DocxState {
                     stack,
                     labeled_total: prev.labeled_total,
                 });
-                edited = true;
             }
         }
         let append = self
@@ -421,6 +447,7 @@ impl DocxState {
             },
         );
         self.painted_spans.extend(spans);
+        self.session.chrome_painted(from..to);
         // Pages painted now read the current total; the ones painted before read the total of their frame.
         let labeled_total = match append {
             Some(p) => p.labeled_total.filter(|t| *t == total),
@@ -433,8 +460,9 @@ impl DocxState {
             labeled_total,
         });
         self.painted_floor = 0;
-        let relabeled = self.relabel_pages(key, total, strings, commands);
-        append.is_some() || edited || relabeled
+        self.relabel_pages(key, total, strings, commands);
+        // A whole repaint is one even after pages were edited in place: it starts the commands over.
+        append.is_some()
     }
 
     /// Once the layout is whole and every page is in the DOM, tell the pages painted under an older page
@@ -446,18 +474,18 @@ impl DocxState {
         total: usize,
         strings: &mut StringTable,
         commands: &mut nitro_xml_render::CommandBuffer,
-    ) -> bool {
+    ) {
         let Some(prev) = self.painted else {
-            return false;
+            return;
         };
         if !self.session.layout_complete()
             || prev.pages != total
             || self.painted_spans.len() != total
             || prev.labeled_total == Some(total)
         {
-            return false;
+            return;
         }
-        let relabel: Vec<(usize, PageSpan)> =
+        let relabel: Vec<(usize, PaintedPage)> =
             self.painted_spans.iter().copied().enumerate().collect();
         let (stack, _) = self.session.paint_page_edits(
             commands,
@@ -469,16 +497,20 @@ impl DocxState {
             PageEdits {
                 replace: &[],
                 remove: &[],
+                chrome: &[],
                 relabel: &relabel,
             },
         );
+        if self.session.totals_in_chrome() {
+            // "Page 3 of 12": painted while there were 11.
+            self.session.mark_chrome_stale();
+        }
         self.painted = Some(PaintStamp {
             key,
             pages: total,
             stack,
             labeled_total: Some(total),
         });
-        true
     }
 
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {
@@ -572,6 +604,9 @@ impl DocxState {
     /// Host selection run lengths for paragraph `bid` (#561): `{ "runs": [len0, ...] }`
     /// or `{}` when `bid` is not found. Read-only; never mutates document or dirty state.
     pub(crate) fn host_paragraph_runs(&self, bid: &str) -> Value {
+        if let Some(story) = self.story_ref().filter(|_| self.in_story(bid)) {
+            return story.host_paragraph_runs(bid);
+        }
         if let Some(edit) = self.edit.as_ref() {
             if let Some(bi) = self.block_index_from_view(bid) {
                 if let Some(block) = edit.session.host.block_at(bi) {
@@ -1034,6 +1069,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
     }
 
     let layout_ready = if let Some(ref mut docx) = handle.docx {
+        docx.session.now = print_now();
         docx.session
             .tick_measure(&mut handle.measures, &mut handle.strings)
     } else {
@@ -1054,8 +1090,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         .unwrap_or(false);
 
     if !layout_ready || !paint_ready {
-        handle.commands.begin();
-        handle.frame_append = false;
+        // What an earlier pass left pending still goes to the page: `painted` counts on it.
         return;
     }
 

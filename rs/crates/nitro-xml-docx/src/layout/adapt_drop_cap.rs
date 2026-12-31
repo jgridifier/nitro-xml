@@ -1,29 +1,18 @@
-// SPDX-License-Identifier: Apache-2.0
-// Ported from ChristopherVR/ooxml@e66aaec src/core/docx/layout/adapt-drop-cap.ts; changes listed in PROVENANCE.md.
-
-use std::collections::HashSet;
+// SPDX-License-Identifier: MIT
+//! Drop caps: a paragraph with a `w:framePr` of its own (`dropCap` in the model) that stands beside the first lines of the
+//! next one. [`super::section_flow`] lays the two out together.
 
 use serde_json::Value;
 
-use super::input::LayoutBlock;
+use super::input::LayoutDropCap;
+use super::units::twips_to_px;
 
-pub fn fold_drop_caps(source: &[Value], blocks: &mut [LayoutBlock]) -> HashSet<usize> {
-    let mut folded = HashSet::new();
-    for (index, block) in source.iter().enumerate() {
-        if block.get("type").and_then(|v| v.as_str()) != Some("paragraph") {
-            continue;
-        }
-        if !block.get("dropCap").is_some() {
-            continue;
-        }
-        if let (Some(LayoutBlock::Paragraph(cap)), Some(LayoutBlock::Paragraph(next))) =
-            (blocks.get(index), blocks.get(index + 1))
-        {
-            let mut merged = next.clone();
-            merged.runs = cap.runs.clone().into_iter().chain(merged.runs).collect();
-            blocks[index + 1] = LayoutBlock::Paragraph(merged);
-            folded.insert(index);
-        }
-    }
-    folded
+pub fn drop_cap_of(paragraph: &Value) -> Option<LayoutDropCap> {
+    let cap = paragraph.get("dropCap")?;
+    let number = |key: &str| cap.get(key).and_then(Value::as_i64);
+    Some(LayoutDropCap {
+        lines: number("lines").unwrap_or(1).clamp(1, 10) as usize,
+        margin: cap.get("kind").and_then(Value::as_str) == Some("margin"),
+        distance_px: twips_to_px(number("distanceTwips").unwrap_or(0)),
+    })
 }

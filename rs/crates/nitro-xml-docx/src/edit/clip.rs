@@ -9,7 +9,7 @@ use nitro_xml_opc::edit::EditError;
 use serde_json::{json, Map, Value};
 
 use super::home::{self, Command, Pos, Span};
-use super::host::DocxHost;
+use super::host::{table_cells, CellPath, DocxHost};
 use super::insert::{insert_table_at, set_link, TABLE_COLUMNS_MAX, TABLE_ROWS_MAX};
 use super::numbering::{apply_numbering, paragraph_list, set_list, ListStyle};
 use super::paste::{same_story, PastedText, LINE_BREAK, PAGE_BREAK, PASTE_MAX_BYTES};
@@ -42,6 +42,8 @@ pub struct RichTable {
     pub rows: Vec<Vec<Vec<RichLine>>>,
     /// Column widths in twips, when the source gave them all.
     pub widths: Vec<i64>,
+    /// The table itself, for a paste into the document it came from: its style, borders, merged cells and row heights.
+    pub block: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -130,7 +132,19 @@ fn read_table(table: &Value) -> Option<RichTable> {
         .filter_map(Value::as_i64)
         .collect();
     let whole = widths.len() == cols && widths.iter().all(|w| (100..=31680).contains(w));
+    let same_cells = |block: &&Value| {
+        let theirs = block.get("rows").and_then(Value::as_array);
+        theirs.is_some_and(|theirs| {
+            let cells = |r: &Value| {
+                r.as_array()
+                    .is_some_and(|r| !r.is_empty() && r.len() <= cols)
+            };
+            theirs.len() == rows.len() && theirs.iter().all(cells)
+        })
+    };
+    let block = table.get("block").filter(same_cells).cloned();
     Some(RichTable {
+        block,
         rows,
         widths: if whole { widths } else { Vec::new() },
     })
@@ -244,6 +258,24 @@ pub(super) fn place_tables(
         let (rows, cols) = (table.rows.len(), table.rows[0].len());
         let i = insert_table_at(host, block, 0, rows, cols, width)?;
         let made = &mut host.blocks[i];
+        if let Some(own) = &table.block {
+            let id = made["id"].clone();
+            *made = own.clone();
+            made["type"] = json!("table");
+            made["id"] = id.clone();
+            let id = id.as_str().unwrap_or_default().to_owned();
+            let rows = made["rows"].as_array_mut().into_iter().flatten();
+            for (r, row) in rows.enumerate() {
+                for (c, cell) in row.as_array_mut().into_iter().flatten().enumerate() {
+                    let paragraphs = cell["paragraphs"].as_array_mut();
+                    for (n, p) in paragraphs.into_iter().flatten().enumerate() {
+                        p["id"] = json!(format!("{id}-r{r}c{c}p{n}"));
+                    }
+                }
+            }
+            host.mark_touched(i);
+            continue;
+        }
         if !table.widths.is_empty() {
             let sum: i64 = table.widths.iter().sum();
             let scale = |w: &i64| if sum > width { w * width / sum } else { *w };
@@ -285,11 +317,16 @@ pub(super) fn place_tables(
 }
 
 fn cell_paragraph(line: &RichLine, id: String) -> Value {
-    let mut paragraph = Value::Object(line.paragraph.clone());
+    let set = |all: &Map<String, Value>| {
+        let mut all = all.clone();
+        all.retain(|_, v| !v.is_null());
+        Value::Object(all)
+    };
+    let mut paragraph = set(&line.paragraph);
     paragraph["type"] = json!("paragraph");
     paragraph["id"] = json!(id);
     let runs = line.runs.iter().map(|run| {
-        let mut out = Value::Object(run.look.clone());
+        let mut out = set(&run.look);
         out["text"] = json!(run.text.replace(LINE_BREAK, "\n").replace(PAGE_BREAK, ""));
         if let Some(link) = &run.link {
             out["link"] = link.clone();
@@ -305,66 +342,217 @@ fn cell_paragraph(line: &RichLine, id: String) -> Value {
     paragraph
 }
 
-/// The selected text with its look. `None` when the selection crosses a table cell edge or holds no text.
+/// The selected text with its look. A selection that leaves a table cell takes whole cells: those between its two ends in
+/// one table, and whole rows of a table it only reaches into or passes. `None` when it holds no text.
 pub fn capture(host: &DocxHost, a: Pos, b: Pos) -> Option<Value> {
-    if !same_story(host, a.0, b.0) {
-        return None;
-    }
     let span = Span::between(host, a, b);
     if span.slices.is_empty() {
         return None;
     }
     let last = if a <= b { b } else { a };
+    let text_only = same_story(host, a.0, b.0) && host.cell_path(a.0).is_some();
     let mut lines = Vec::new();
-    for &p in &span.paragraphs {
-        let block = host.paragraph(p).ok()?;
-        let runs = block.get("runs").and_then(Value::as_array)?;
-        let slice = span.slices.iter().find(|s| s.0 == p);
-        let (start, stop) = slice.map_or((0, 0), |s| (s.1, s.2));
-        let (mut pos, mut out) = (0, Vec::<Value>::new());
-        for (i, run) in runs.iter().enumerate() {
-            let text = run.get("text").and_then(Value::as_str).unwrap_or_default();
-            let (from, to) = (start.max(pos), stop.min(pos + text.len()));
-            let part = (from < to)
-                .then(|| text.get(from - pos..to - pos))
-                .flatten();
-            pos += text.len();
-            let struck = run.pointer("/revision/kind").and_then(Value::as_str) == Some("delete");
-            let Some(part) = part.filter(|_| !struck && !is_atom_run(run)) else {
-                continue;
-            };
-            let (look, link) = (home::look_of(host, p, i), run.get("link"));
-            match out.last_mut() {
-                Some(prev) if prev["look"] == json!(look) && prev.get("link") == link => {
-                    prev["text"] = json!(format!(
-                        "{}{part}",
-                        prev["text"].as_str().unwrap_or_default()
-                    ));
-                }
-                _ => {
-                    let mut run = json!({ "text": part, "look": look });
-                    if let Some(link) = link {
-                        run["link"] = link.clone();
-                    }
-                    out.push(run);
-                }
-            }
-        }
-        lines.push(json!({
-            "runs": out,
-            "paragraph": home::paragraph_look(host, p),
-            "whole": start == 0 && stop == pos,
-            "list": super::numbering::paragraph_list_kind(host, p).map(|bullet| {
-                let level = paragraph_list(host, p).map_or(0, |(_, level)| level);
-                json!([if bullet { "bullet" } else { "number" }, level])
-            }),
-        }));
+    let mut rest = span.paragraphs.as_slice();
+    while let Some(&p) = rest.first() {
+        let table = host.cell_path(p).filter(|_| !text_only).map(|c| c.block);
+        let Some(table) = table else {
+            let slice = span.slices.iter().find(|s| s.0 == p);
+            lines.push(line_of(host, p, slice.map_or((0, 0), |s| (s.1, s.2)))?);
+            rest = &rest[1..];
+            continue;
+        };
+        let inside = |p: &&usize| host.cell_path(**p).is_some_and(|c| c.block == table);
+        let count = rest.iter().take_while(inside).count();
+        let own_ends = [a.0, b.0].map(|p| host.cell_path(p).filter(|c| c.block == table));
+        let (ends, columns) = match own_ends {
+            [Some(x), Some(y)] => ([x, y], true),
+            _ => (
+                [host.cell_path(p)?, host.cell_path(rest[count - 1])?],
+                false,
+            ),
+        };
+        lines.push(json!({ "table": cells_between(host, ends, columns)? }));
+        rest = &rest[count..];
     }
     // The selection ends at the start of a paragraph: the mark before it is in, that paragraph is not.
-    if span.paragraphs.last() != Some(&last.0) {
+    if host.cell_path(last.0).is_none_or(|_| text_only) && span.paragraphs.last() != Some(&last.0) {
         lines.push(json!({ "runs": [], "paragraph": {}, "whole": false }));
     }
     Some(json!({ "exact": true, "lines": lines }))
+}
+
+/// Where cell `c` of row `r` stands in the grid.
+fn place(rows: &[Value], r: usize, c: usize) -> Option<(usize, usize)> {
+    let span_of = |cell: &Value| cell.get("gridSpan").and_then(Value::as_u64).unwrap_or(1) as usize;
+    let row = rows.get(r)?.as_array()?;
+    let from = row.iter().take(c).map(span_of).sum::<usize>();
+    Some((from, from + span_of(row.get(c)?)))
+}
+
+/// The grid columns from one of `ends` to the other.
+fn columns_of(rows: &[Value], ends: [CellPath; 2]) -> Option<(usize, usize)> {
+    let x = place(rows, ends[0].row, ends[0].col)?;
+    let y = place(rows, ends[1].row, ends[1].col)?;
+    Some((x.0.min(y.0), x.1.max(y.1)))
+}
+
+/// Row, column and number of paragraphs of each cell from one of `ends` to the other.
+pub(super) fn cells_in(host: &DocxHost, ends: [CellPath; 2]) -> Vec<(usize, usize, usize)> {
+    let block = &host.blocks[ends[0].block];
+    let rows = block.get("rows").and_then(Value::as_array);
+    let Some((rows, (left, right))) = rows.and_then(|r| Some((r, columns_of(r, ends)?))) else {
+        return Vec::new();
+    };
+    let of_rows = ends[0].row.min(ends[1].row)..=ends[0].row.max(ends[1].row);
+    table_cells(block)
+        .into_iter()
+        .filter(|(r, c, _)| {
+            of_rows.contains(r)
+                && place(rows, *r, *c).is_some_and(|(from, to)| to > left && from < right)
+        })
+        .collect()
+}
+
+/// The cells from one of `ends` to the other, or with `columns` false the whole rows.
+fn cells_between(host: &DocxHost, ends: [CellPath; 2], columns: bool) -> Option<Value> {
+    let source = host.blocks.get(ends[0].block)?;
+    let rows = source.get("rows")?.as_array()?;
+    let (left, right) = if columns {
+        columns_of(rows, ends)?
+    } else {
+        (0, usize::MAX)
+    };
+    let (top, bottom) = (ends[0].row.min(ends[1].row), ends[0].row.max(ends[1].row));
+    let mut kept_rows = Vec::new();
+    let mut texts = Vec::new();
+    for r in top..=bottom {
+        let (mut kept, mut text) = (Vec::new(), Vec::new());
+        for (c, cell) in rows.get(r)?.as_array()?.iter().enumerate() {
+            let (from, to) = place(rows, r, c)?;
+            if to <= left || from >= right {
+                continue;
+            }
+            let mut cell = cell.clone();
+            let count = cell
+                .get("paragraphs")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let mut lines = Vec::new();
+            for para in 0..count {
+                let path = CellPath {
+                    block: ends[0].block,
+                    row: r,
+                    col: c,
+                    para,
+                };
+                let p = host.cell_index(path)?;
+                lines.push(line_of(host, p, (0, usize::MAX))?);
+            }
+            if let Some(cell) = cell.as_object_mut() {
+                let paragraphs = cell.get_mut("paragraphs").and_then(Value::as_array_mut);
+                paragraphs.into_iter().flatten().for_each(text_alone);
+                cell.remove("nestedTables");
+                // The cell this one was merged with above is not copied: it starts the merged cell now.
+                if r == top && cell.contains_key("verticalMerge") {
+                    cell.insert("verticalMerge".into(), json!("restart"));
+                }
+            }
+            kept.push(cell);
+            text.push(Value::Array(lines));
+        }
+        kept_rows.push(Value::Array(kept));
+        texts.push(Value::Array(text));
+    }
+    let mut block = source.clone();
+    let table = block.as_object_mut()?;
+    table.remove("id");
+    if let Some(all) = table.get_mut("rowProperties").and_then(Value::as_array_mut) {
+        *all = all
+            .iter()
+            .skip(top)
+            .take(bottom + 1 - top)
+            .cloned()
+            .collect();
+    }
+    let mut widths = Vec::new();
+    if let Some(grid) = table.get_mut("grid").and_then(Value::as_array_mut) {
+        let cut = grid.len();
+        *grid = grid.iter().take(right).skip(left).cloned().collect();
+        widths = grid.clone();
+        if grid.len() < cut {
+            let sum: i64 = grid.iter().filter_map(Value::as_i64).sum();
+            table.insert("widthTwips".into(), json!(sum));
+        }
+    }
+    table.insert("rows".into(), Value::Array(kept_rows));
+    Some(json!({ "rows": texts, "widths": widths, "block": block }))
+}
+
+/// Take what only the copied paragraph may have out of `paragraph`: its lasting id, its place in the review and its pictures.
+fn text_alone(paragraph: &mut Value) {
+    let Some(p) = paragraph.as_object_mut() else {
+        return;
+    };
+    for key in ["paraId", "bookmarks", "markRevision", "formatRevision"] {
+        p.remove(key);
+    }
+    let Some(runs) = p.get_mut("runs").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let struck = |r: &Value| r.pointer("/revision/kind").and_then(Value::as_str) == Some("delete");
+    runs.retain(|r| r.get("text").is_some_and(Value::is_string) && !struck(r) && !is_atom_run(r));
+    for run in runs.iter_mut().filter_map(Value::as_object_mut) {
+        for key in ["revision", "formatRevision", "commentIds"] {
+            run.remove(key);
+        }
+    }
+    if runs.is_empty() {
+        runs.push(json!({ "text": "" }));
+    }
+}
+
+/// Paragraph `p` from byte `start` to `stop` as one copied line.
+fn line_of(host: &DocxHost, p: usize, (start, stop): (usize, usize)) -> Option<Value> {
+    let block = host.paragraph(p).ok()?;
+    let runs = block.get("runs").and_then(Value::as_array)?;
+    let (mut pos, mut out) = (0, Vec::<Value>::new());
+    for (i, run) in runs.iter().enumerate() {
+        let text = run.get("text").and_then(Value::as_str).unwrap_or_default();
+        let (from, to) = (start.max(pos), stop.min(pos + text.len()));
+        let part = (from < to)
+            .then(|| text.get(from - pos..to - pos))
+            .flatten();
+        pos += text.len();
+        let struck = run.pointer("/revision/kind").and_then(Value::as_str) == Some("delete");
+        let Some(part) = part.filter(|_| !struck && !is_atom_run(run)) else {
+            continue;
+        };
+        let (look, link) = (home::look_of(host, p, i), run.get("link"));
+        match out.last_mut() {
+            Some(prev) if prev["look"] == json!(look) && prev.get("link") == link => {
+                prev["text"] = json!(format!(
+                    "{}{part}",
+                    prev["text"].as_str().unwrap_or_default()
+                ));
+            }
+            _ => {
+                let mut run = json!({ "text": part, "look": look });
+                if let Some(link) = link {
+                    run["link"] = link.clone();
+                }
+                out.push(run);
+            }
+        }
+    }
+    Some(json!({
+        "runs": out,
+        "paragraph": home::paragraph_look(host, p),
+        "whole": start == 0 && stop >= pos,
+        "list": super::numbering::paragraph_list_kind(host, p).map(|bullet| {
+            let level = paragraph_list(host, p).map_or(0, |(_, level)| level);
+            json!([if bullet { "bullet" } else { "number" }, level])
+        }),
+    }))
 }
 
 /// Give pasted text its look. `at` is where each line went in; `own` says whether a line's paragraph is the paste's own.

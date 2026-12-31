@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Word's small ribbon dialogs: Link, Header, Footer, Custom Margins, More Paper Sizes, Watermark, Footnote,
+// Word's small ribbon dialogs: Link, Header, Footer, Drop Cap, Custom Margins, More Paper Sizes, Watermark, Footnote,
 // Endnote and Caption. Each is a list of
 // fields and a function that turns their values into one command id; the engine checks the values and its refusal is shown
 // in the dialog, which stays open.
@@ -101,6 +101,19 @@ const DIALOGS = {
   },
   header: headerFooter("header", "Header"),
   footer: headerFooter("footer", "Footer"),
+  dropcap: (ch) => {
+    const now = state(ch, "wcap");
+    const kind = ch?.querySelector("[data-pcap]")?.dataset.pcap;
+    return {
+      title: "Drop Cap",
+      fields: [
+        { k: "kind", l: "Position", v: !kind || kind === "none" ? "drop" : kind, options: [["none", "None"], ["drop", "Dropped"], ["margin", "In Margin"]] },
+        { ...number("lines", "Lines to drop", String(now.lines || 3)), step: "1", min: "1" },
+        { ...number("distance", "Distance from text (pt)", String(now.distance || 0)), step: "1" },
+      ],
+      build: (v) => "insert.drop-cap=" + JSON.stringify({ kind: v.kind, lines: Number(v.lines) || 0, distance: Number(v.distance) || 0 }),
+    };
+  },
   margins: (ch) => {
     const [t, r, b, l] = state(ch, "wsect").sides || [1440, 1440, 1440, 1440];
     return {

@@ -96,10 +96,12 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | docx | Mod+5 | home.line-spacing-1-5 | 1.5 line spacing |
 | docx | Mod+2 | home.line-spacing-double | Double line spacing |
 | docx | Mod+1 | home.line-spacing-single | Single line spacing |
+| docx | Mod+Shift+*, Mod+Shift+code:Digit8 | home.marks | Show/Hide \u{b6} |
 | docx | Mod+Shift+M | home.outdent | Decrease Indent |
 | xlsx | Mod+Alt+V | home.paste-special | Paste Special |
 | docx, pptx | Mod+H | home.replace | Replace |
 | xlsx | Mod+H | home.replace | Replace |
+| docx | Mod+A | home.select-all | Select All |
 | pptx | Mod+A | home.select-all | Select All |
 | docx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |
 | pptx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |

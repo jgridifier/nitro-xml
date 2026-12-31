@@ -327,6 +327,47 @@ pub fn note_at(host: &DocxHost, block: usize, offset: usize) -> Option<(String, 
     None
 }
 
+/// Put a field in the text at a byte `offset`, showing `shown` until it is worked out: `code` is its instruction (`PAGE`,
+/// `DATE \@ "M/d/yyyy"`). Returns the offset after it.
+pub fn insert_field(
+    host: &mut DocxHost,
+    block: usize,
+    offset: usize,
+    code: &str,
+    shown: &str,
+) -> Result<usize, EditError> {
+    let at = insert_atom_run(host, block, offset, "fieldChar", json!("begin"))?;
+    let runs = host
+        .paragraph_mut(block)
+        .map_err(other)?
+        .get_mut("runs")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| other("the paragraph has no text"))?;
+    runs[at]["created"] = json!(true);
+    let like = runs[at].clone();
+    let run = |key: &str, value: Value| {
+        let mut run = like.clone();
+        if let Some(o) = run.as_object_mut() {
+            o.remove("fieldChar");
+            o.insert("created".to_owned(), json!(true));
+            o.insert(key.to_owned(), value);
+        }
+        run
+    };
+    let mut result = run("text", json!(shown));
+    if let Some(o) = result.as_object_mut() {
+        o.remove("created");
+    }
+    let rest = [
+        run("fieldCode", json!(format!(" {code} "))),
+        run("fieldChar", json!("separate")),
+        result,
+        run("fieldChar", json!("end")),
+    ];
+    runs.splice(at + 1..at + 1, rest);
+    Ok(offset + shown.len())
+}
+
 /// `label` and its number on a line of its own: under the caret's paragraph, or over the table the caret is in. Later
 /// captions of the label count on. Returns the caption's block.
 pub fn insert_caption(

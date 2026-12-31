@@ -17,6 +17,45 @@ use crate::review_formatting_display::{is_run_hidden_for_review, ReviewDisplayMo
 
 use super::options::PrintLayoutOptions;
 
+/// What the fields of a page show.
+pub(super) fn field_values(
+    page: String,
+    pages: usize,
+    section_pages: usize,
+    now: &super::options::PrintNow,
+) -> PageFieldContext {
+    PageFieldContext {
+        page,
+        num_pages: pages.to_string(),
+        section_pages: section_pages.to_string(),
+        year: now.year,
+        month: now.month,
+        day: now.day,
+        hour: now.hour,
+        minute: now.minute,
+    }
+}
+
+/// [`field_values`] of one page of the document.
+pub(super) fn page_values(
+    pages: &[LayoutPageBox],
+    page: &LayoutPageBox,
+    label: String,
+    options: &PrintLayoutOptions<'_>,
+) -> PageFieldContext {
+    let section = page.section_index;
+    let in_section = pages
+        .iter()
+        .filter(|p| match &p.section_indices {
+            Some(all) => all.contains(&section),
+            None => p.section_index == section,
+        })
+        .count();
+    field_values(label, pages.len(), in_section.max(1), &options.now)
+}
+
+/// Headers and footers as the upstream reference paints them (a simple flow of spans), for the comparisons with it only;
+/// see [`super::chrome`] for what a viewer shows.
 pub fn decorate_pages<I: StringIntern>(
     dom: &mut Dom<'_, I>,
     sheets: &[u32],
@@ -40,20 +79,12 @@ pub fn decorate_pages<I: StringIntern>(
             .get(index)
             .cloned()
             .unwrap_or_else(|| (index + 1).to_string());
-        let values = PageFieldContext {
-            page: label,
-            num_pages: pages.len().to_string(),
-            section_pages: counts
-                .get(&page.section_index)
-                .copied()
-                .unwrap_or(1)
-                .to_string(),
-            year: options.now.year,
-            month: options.now.month,
-            day: options.now.day,
-            hour: options.now.hour,
-            minute: options.now.minute,
-        };
+        let values = field_values(
+            label,
+            pages.len(),
+            counts.get(&page.section_index).copied().unwrap_or(1),
+            &options.now,
+        );
         let page_number = numeric.get(index).copied().unwrap_or(index as i32 + 1);
         let section = model
             .sections
@@ -344,7 +375,7 @@ fn visible_paragraph(paragraph: &Value, mode: ReviewDisplayMode) -> Value {
     copy
 }
 
-fn paint_floating_pictures<I: StringIntern>(
+pub(super) fn paint_floating_pictures<I: StringIntern>(
     dom: &mut Dom<'_, I>,
     sheet: u32,
     content: &Value,
@@ -397,6 +428,11 @@ fn paint_floating_pictures<I: StringIntern>(
                     chart: None,
                     alt: "",
                     decorative: false,
+                    look: float.look.map(|look| crate::layout::LayoutLook {
+                        width_px: float.width_px,
+                        height_px: float.height_px,
+                        look,
+                    }),
                 },
                 options.picture_urls,
                 options.chart_spaces,
@@ -421,7 +457,7 @@ fn paint_floating_pictures<I: StringIntern>(
     }
 }
 
-struct WatermarkSpec {
+pub(super) struct WatermarkSpec {
     text: String,
     color: String,
     semitransparent: bool,
@@ -429,7 +465,7 @@ struct WatermarkSpec {
     font_family: Option<String>,
 }
 
-fn watermark_text(
+pub(super) fn watermark_text(
     content: &Value,
     _page: &LayoutPageBox,
     mode: ReviewDisplayMode,
@@ -481,7 +517,7 @@ fn watermark_text(
     None
 }
 
-fn paint_watermark<I: StringIntern>(
+pub(super) fn paint_watermark<I: StringIntern>(
     dom: &mut Dom<'_, I>,
     sheet: u32,
     page: &LayoutPageBox,

@@ -351,6 +351,7 @@ fn document_model_from_host(host: &DocxHost) -> crate::body::DocumentModel {
         even_and_odd_headers: host.even_and_odd_headers,
         auto_hyphenation: false,
         paragraph_spacing: Default::default(),
+        show_hidden: false,
         page_background: None,
         comments: host.comments.clone(),
         track_changes: None,

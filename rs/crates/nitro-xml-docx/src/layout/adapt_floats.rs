@@ -4,6 +4,7 @@
 use serde_json::Value;
 
 use super::input::LayoutFloat;
+use crate::picture_look::PictureLook;
 
 /// `wp:docPr@descr`, else `@title`, as parsed onto the picture JSON.
 pub(super) fn image_alt(image: &Value) -> Option<String> {
@@ -86,6 +87,7 @@ pub fn paragraph_floats(paragraph: &Value) -> Vec<LayoutFloat> {
                     .get("decorative")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
+                look: Some(PictureLook::of(image)).filter(|l| !l.is_plain()),
             });
         }
     }

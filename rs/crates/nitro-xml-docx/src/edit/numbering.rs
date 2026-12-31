@@ -237,9 +237,6 @@ pub fn set_list(
 
 /// A definition of `style`: with `reuse` one the document has, else a new one, whose numbers count from 1.
 fn add_list(host: &mut DocxHost, style: &ListStyle, reuse: bool) -> Result<u32, EditError> {
-    let other = |message: &str| EditError::Other {
-        message: message.into(),
-    };
     let catalog = host
         .numbering_catalog
         .get_or_insert_with(|| json!({ "abstractNums": {}, "nums": {}, "warnings": [] }));
@@ -261,6 +258,14 @@ fn add_list(host: &mut DocxHost, style: &ListStyle, reuse: bool) -> Result<u32, 
             }
         }
     }
+    add_levels(host, default_levels(style.fmt, &style.text))
+}
+
+/// A new list whose levels are `levels`.
+pub(super) fn add_levels(host: &mut DocxHost, levels: Value) -> Result<u32, EditError> {
+    let catalog = host
+        .numbering_catalog
+        .get_or_insert_with(|| json!({ "abstractNums": {}, "nums": {}, "warnings": [] }));
     let ids = |part: &str| {
         next_id(
             catalog
@@ -277,12 +282,11 @@ fn add_list(host: &mut DocxHost, style: &ListStyle, reuse: bool) -> Result<u32, 
             .get_mut(part)
             .and_then(Value::as_object_mut)
             .map(|o| o.insert(key.clone(), value))
-            .ok_or_else(|| other("the numbering catalog is not a map"))
+            .ok_or_else(|| EditError::Other {
+                message: "the numbering catalog is not a map".into(),
+            })
     };
-    put(
-        "abstractNums",
-        json!({ "id": key, "levels": default_levels(style.fmt, &style.text) }),
-    )?;
+    put("abstractNums", json!({ "id": key, "levels": levels }))?;
     put("nums", json!({ "id": key, "abstractNumId": key }))?;
     Ok(id)
 }

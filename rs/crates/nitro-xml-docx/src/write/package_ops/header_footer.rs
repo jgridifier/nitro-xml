@@ -93,6 +93,32 @@ pub(super) fn apply(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), Str
     Ok(())
 }
 
+/// `{"op":"clearStory","parts":[<name>]}`: headers or footers with nothing in them but an empty line, and the watermark they had.
+pub(super) fn clear(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), String> {
+    for part in op
+        .get("parts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(root) = package.part(part.as_str().unwrap_or(""))? else {
+            continue;
+        };
+        let mut watermarks = Vec::new();
+        take_watermarks(root, &mut watermarks);
+        let style = if root.local == "ftr" {
+            "Footer"
+        } else {
+            "Header"
+        };
+        root.children = vec![Node::Element(paragraph(&line_xml(style, "left", ""))?)];
+        for run in watermarks {
+            put_watermark(root, run);
+        }
+    }
+    Ok(())
+}
+
 /// Put a section break after the paragraph `at`.
 pub(super) fn section_break(package: &mut PackageEdit<'_>, op: &Value) -> Result<(), String> {
     let at = op.get("at").and_then(Value::as_str).unwrap_or("");
@@ -300,24 +326,20 @@ pub(super) fn shown_headers(
     parts(package)
 }
 
+pub(super) fn content_type(header: bool) -> &'static str {
+    if header {
+        CT_HEADER
+    } else {
+        CT_FOOTER
+    }
+}
+
 /// A new, empty header or footer on the first section, which every later one without its own shows too.
 fn add_part(package: &mut PackageEdit<'_>, header: bool) -> Result<String, String> {
-    let (stem, local, type_, ct, root) = if header {
-        (
-            "word/header",
-            "headerReference",
-            REL_HEADER,
-            CT_HEADER,
-            "hdr",
-        )
+    let (stem, root) = if header {
+        ("word/header", "hdr")
     } else {
-        (
-            "word/footer",
-            "footerReference",
-            REL_FOOTER,
-            CT_FOOTER,
-            "ftr",
-        )
+        ("word/footer", "ftr")
     };
     let name = package.free_name(stem, "xml");
     package.put_part(
@@ -327,16 +349,36 @@ fn add_part(package: &mut PackageEdit<'_>, header: bool) -> Result<String, Strin
             ns::W,
             ns::R
         ),
-        ct,
+        content_type(header),
     )?;
+    add_reference(package, header, &name, "default")?;
+    Ok(name)
+}
+
+/// Have the first section show the part `name` on its `slot` pages (`first`, `even`, `default`).
+pub(super) fn add_reference(
+    package: &mut PackageEdit<'_>,
+    header: bool,
+    name: &str,
+    slot: &str,
+) -> Result<(), String> {
+    let (local, type_) = if header {
+        ("headerReference", REL_HEADER)
+    } else {
+        ("footerReference", REL_FOOTER)
+    };
     let target = name.trim_start_matches("word/").to_owned();
     let id = package.relate(DOCUMENT, type_, &target, false)?;
     for_each_section(package.document()?, None, &mut |_| Ok(()))?;
     let mut first = true;
     each_section_with_owner(package.document()?, &mut |sect, _| {
         if std::mem::take(&mut first) {
+            sect.children.retain(|n| {
+                !matches!(n, Node::Element(e) if e.local == local
+                    && get_w(Some(e), "type").as_deref().unwrap_or("default") == slot)
+            });
             let mut reference = make_w(local);
-            set_w_attr(&mut reference, "type", "default");
+            set_w_attr(&mut reference, "type", slot);
             reference.attrs.push(Attr {
                 ns: Some(ns::R.into()),
                 local: "id".to_owned(),
@@ -351,7 +393,7 @@ fn add_part(package: &mut PackageEdit<'_>, header: bool) -> Result<String, Strin
                 .insert(after_headers, Node::Element(reference));
         }
     });
-    Ok(name)
+    Ok(())
 }
 
 /// The text column's width in twips on the pages of section `at`.

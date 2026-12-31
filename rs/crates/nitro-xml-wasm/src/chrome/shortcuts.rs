@@ -791,6 +791,13 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
         "home.shrink-font",
     ),
     cmd(&["Mod+ "], "Clear All Formatting", "home.clear-format"),
+    cmd(
+        &["Mod+Shift+*", "Mod+Shift+code:Digit8"],
+        "Show/Hide \u{b6}",
+        "home.marks",
+    ),
+    // The caret's own chunk (lazy/docx-caret.js) selects: a selection is made over the painted lines.
+    cmd(&["Mod+A"], "Select All", "home.select-all"),
     cmd(&["Mod+K"], "Link", "insert.link"),
     cmd(&["Mod+Enter"], "Page Break", "insert.page-break"),
 ];
@@ -1031,11 +1038,14 @@ mod tests {
         assert_eq!(command_for("pptx", "g", "KeyG", false), Some("home.group"));
         assert_eq!(command_for("pptx", "G", "KeyG", true), Some("home.ungroup"));
         // No cross-talk: Excel keeps Ctrl+G as Go To and has no Select All key;
-        // Word binds neither key.
+        // Word has no Group key, and its Select All is the same command.
         assert_eq!(command_for("xlsx", "g", "KeyG", false), Some("home.go-to"));
         assert_eq!(command_for("xlsx", "a", "KeyA", false), None);
         assert_eq!(command_for("docx", "g", "KeyG", false), None);
-        assert_eq!(command_for("docx", "a", "KeyA", false), None);
+        assert_eq!(
+            command_for("docx", "a", "KeyA", false),
+            Some("home.select-all")
+        );
     }
 
     #[test]

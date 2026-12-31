@@ -16,6 +16,25 @@ const h = (localName, attrs, ...kids) => {
 const texts = (r) => r.lines.map((l) => l.runs.map((x) => x.text).join(""));
 
 describe("Word clipboard", () => {
+  it("writes copied cells as a table, merged cells and shading with it", () => {
+    // Catches: cells copied out of a document reaching Excel or a mail as loose paragraphs, or a merged cell pushing its row apart.
+    const line = (text) => [{ runs: [{ text }], whole: true }];
+    const table = {
+      rows: [[line("Metric"), line("Q3")], [line("Both"), []], [line("a"), line("b")]],
+      widths: [1500, 3000],
+      block: {
+        borders: {},
+        rows: [[{}, { shadingFill: "FFC000", verticalMerge: "restart" }], [{}, { verticalMerge: "continue" }], [{ gridSpan: 1 }, {}]],
+      },
+    };
+    const html = toHtml({ lines: [{ runs: [{ text: "above" }], whole: true }, { table }] });
+    assert.match(html, /^<p>.*above.*<\/p><table/);
+    assert.equal(html.match(/<td/g).length, 5);
+    assert.match(html, /<td rowspan="2" style="[^"]*background-color:#FFC000/);
+    assert.match(html, /<col style="width:100px"><col style="width:200px">/);
+    assert.match(toHtml({ lines: [{ table: { ...table, block: { rows: [[{ gridSpan: 2 }]] }, rows: [[line("x")]] } }] }), /<td colspan="2"/);
+  });
+
   it("reads a web page's paragraphs, emphasis, headings, lists and links", () => {
     // Catches: text of a page pasted as one line, its line breaks in the source kept, or bold, links and list levels lost.
     const r = readHtml(

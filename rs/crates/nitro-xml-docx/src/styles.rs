@@ -121,8 +121,22 @@ pub fn parse_direct_paragraph_formatting(p_pr: Option<&Element>) -> Value {
         if let Some(num) = parse_style_numbering(p_pr) {
             obj.insert("numbering".into(), num);
         }
+        if let Some(cap) = parse_drop_cap(first_w(p_pr, "framePr")) {
+            obj.insert("dropCap".into(), cap);
+        }
     }
     result
+}
+
+/// `{kind: "drop" | "margin", lines, distanceTwips?}` from a `w:framePr` that makes the paragraph a drop cap.
+fn parse_drop_cap(frame: Option<&Element>) -> Option<Value> {
+    let kind = get_w(frame, "dropCap").filter(|k| k == "drop" || k == "margin")?;
+    let lines = parse_integer(get_w(frame, "lines").as_deref()).unwrap_or(1);
+    let mut cap = json!({ "kind": kind, "lines": lines.clamp(1, 10) });
+    if let Some(distance) = parse_twips(get_w(frame, "hSpace").as_deref()).filter(|d| *d > 0) {
+        cap["distanceTwips"] = json!(distance as i64);
+    }
+    Some(cap)
 }
 
 fn parse_style_numbering(p_pr: Option<&Element>) -> Option<Value> {
@@ -153,6 +167,8 @@ fn collect_styles<'a>(el: &'a Element, out: &mut Vec<&'a Element>, ty: &str) {
 /// `w:next` in the paragraph style catalog. The editor's own key: [`without_next_styles`] takes it out where the
 /// catalog's shape is compared against upstream.
 const NEXT_STYLE: &str = "nextStyle";
+/// The tab stops of a style, beside its `formatting`.
+const STYLE_TABS: &str = "tabStops";
 
 /// The style a paragraph started after one of `style` takes: `w:next` when the file defines it, else `None`
 /// (the new paragraph keeps the style it came from). No `style` means the document's default paragraph style.
@@ -176,6 +192,7 @@ pub fn without_next_styles(catalog: &Value) -> Value {
     if let Some(styles) = out.get_mut("styles").and_then(Value::as_object_mut) {
         for style in styles.values_mut().filter_map(Value::as_object_mut) {
             style.remove(NEXT_STYLE);
+            style.remove(STYLE_TABS);
         }
     }
     out
@@ -214,6 +231,10 @@ pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
         insert_bool(&mut style, "isDefault", is_default);
         if let Some(n) = parse_style_numbering(first_w(Some(element), "pPr")) {
             style.insert("numbering".into(), n);
+        }
+        let tab_stops = parse_tab_stops(first_w(first_w(Some(element), "pPr"), "tabs"));
+        if !tab_stops.is_empty() {
+            style.insert(STYLE_TABS.into(), json!(tab_stops));
         }
         style.insert(
             "formatting".into(),
@@ -722,6 +743,44 @@ fn merge_objects(target: &mut Map<String, Value>, source: Map<String, Value>) {
 
 fn object_to_map(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
+}
+
+/// The tab stops of a paragraph with those of its style: each adds to the ones of the style it is based on, and a stop
+/// can clear one of theirs.
+pub fn effective_tab_stops(style: Option<&str>, own: &[Value], catalog: &Value) -> Vec<Value> {
+    let mut chain = Vec::new();
+    if let Some(styles) = catalog.get("styles").and_then(Value::as_object) {
+        let is_default = |s: &&Value| s.get("isDefault") == Some(&json!(true));
+        let mut current = match style {
+            Some(id) => styles.get(id),
+            None => styles.values().find(is_default),
+        };
+        while let Some(at) = current {
+            // A chain longer than the catalog goes round.
+            if chain.len() > styles.len() {
+                break;
+            }
+            chain.push(at);
+            current = at
+                .get("basedOn")
+                .and_then(Value::as_str)
+                .and_then(|id| styles.get(id));
+        }
+    }
+    let of_styles = chain
+        .iter()
+        .rev()
+        .filter_map(|s| s.get(STYLE_TABS)?.as_array())
+        .flatten();
+    let mut stops: Vec<Value> = Vec::new();
+    for stop in of_styles.chain(own) {
+        let place = |s: &Value| s.get("posTwips").and_then(Value::as_i64);
+        stops.retain(|s| place(s) != place(stop));
+        if stop.get("align").and_then(Value::as_str) != Some("clear") {
+            stops.push(stop.clone());
+        }
+    }
+    stops
 }
 
 pub fn resolve_style_numbering(style_id: Option<&str>, catalog: &Value) -> Option<(i64, i64)> {

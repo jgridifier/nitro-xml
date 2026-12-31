@@ -45,6 +45,18 @@ impl<'a> PackageEdit<'a> {
         self.trees.contains_key(part) || self.package.has(part)
     }
 
+    /// The part as text, with what the ops before this one did to it.
+    pub(crate) fn text(&mut self, name: &str) -> Result<Option<String>, String> {
+        if let Some(tree) = self.trees.get(name) {
+            return Ok(Some(format!(
+                "{XML_HEADER}{}",
+                build_document_xml_from(&tree.root, &tree.source)
+            )));
+        }
+        let text = self.package.text(name).map_err(|e| e.to_string())?;
+        Ok(text.map(str::to_owned))
+    }
+
     /// The part's root element, to read or change. `None` when the package has no such part.
     pub(crate) fn part(&mut self, name: &str) -> Result<Option<&mut Element>, String> {
         if !self.trees.contains_key(name) {

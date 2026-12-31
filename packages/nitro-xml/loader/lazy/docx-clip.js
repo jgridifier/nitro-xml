@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Word's clipboard with formatting. The engine's `docx-copy` gives the selected text with its look as
-// `{ exact, lines: [{ runs: [{ text, look, link }], paragraph, list, whole }] }` and `docx-paste` takes the same back as
+// `{ exact, lines: [{ runs: [{ text, look, link }], paragraph, list, whole }] }`, a line being `{ table: { rows, widths,
+// block } }` where the selection takes cells of a table, and `docx-paste` takes the same back as
 // `rich`. This module writes that as HTML for other programs, and reads the HTML of a web page, a mail or Word itself
 // into it. Lazy: fetched with the first copy or the first paste of HTML.
 
@@ -32,17 +33,49 @@ function runHtml(r) {
   return r.link && r.link.href ? `<a href="${esc(r.link.href)}">${h}</a>` : h;
 }
 
+/** A copied table: its merged cells, column widths and shading, with a line around each cell where the table has lines. */
+function tableHtml({ rows, widths, block }) {
+  const of = (r, c) => block?.rows?.[r]?.[c] || {};
+  const lined = block && (block.borders || block.style);
+  const col = (r, c) => (block?.rows?.[r] || []).slice(0, c).reduce((n, cell) => n + (cell.gridSpan || 1), 0);
+  let h = `<table style="border-collapse:collapse">`;
+  if (widths?.length) h += `<colgroup>${widths.map((w) => `<col style="width:${Math.round(w / 15)}px">`).join("")}</colgroup>`;
+  rows.forEach((row, r) => {
+    h += "<tr>";
+    row.forEach((lines, c) => {
+      const cell = of(r, c);
+      if (cell.verticalMerge && cell.verticalMerge !== "restart") return;
+      let down = 1;
+      if (cell.verticalMerge) {
+        const under = (y) => (block.rows[y] || []).findIndex((o, x) => col(y, x) === col(r, c) && o.verticalMerge && o.verticalMerge !== "restart");
+        while (r + down < rows.length && under(r + down) >= 0) down++;
+      }
+      const css = ["padding:2px 7px", "vertical-align:top"];
+      if (lined) css.push("border:1px solid #000");
+      if (/^#?[0-9a-f]{6}$/i.test(cell.shadingFill || "")) css.push(`background-color:#${cell.shadingFill.replace("#", "")}`);
+      h += `<td${cell.gridSpan > 1 ? ` colspan="${cell.gridSpan}"` : ""}${down > 1 ? ` rowspan="${down}"` : ""} style="${css.join(";")}">${toHtml({ lines: lines.length ? lines : [{ runs: [], whole: true }] })}</td>`;
+    });
+    h += "</tr>";
+  });
+  return h + "</table>";
+}
+
 /** The HTML of copied text. Part of one paragraph is a run of text; more is paragraphs, headings and lists. */
 export function toHtml(rich) {
   const lines = rich.lines;
   const body = (l) => (l.runs || []).map(runHtml).join("");
-  if (lines.length === 1 && !lines[0].whole) return body(lines[0]);
+  if (lines.length === 1 && !lines[0].whole && !lines[0].table) return body(lines[0]);
   let h = "";
   const open = []; // the lists open now, outermost first
   const down = (to) => {
     while (open.length > to) h += `</li></${open.pop()}>`;
   };
   for (const l of lines) {
+    if (l.table) {
+      down(0);
+      h += tableHtml(l.table);
+      continue;
+    }
     if (l.list) {
       const [kind, level] = l.list;
       const tag = kind === "bullet" ? "ul" : "ol";

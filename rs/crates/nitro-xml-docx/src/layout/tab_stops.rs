@@ -8,6 +8,8 @@ use nitro_xml_opc::small_sort::SmallSort;
 pub struct TabPlacement {
     pub width_px: f64,
     pub leader: Option<TabLeader>,
+    /// The stop, when the text set to it can go past the margin.
+    pub reach_px: Option<f64>,
 }
 
 pub fn place_tab(
@@ -39,6 +41,7 @@ pub fn place_tab(
             _ => 0.0,
         };
         return TabPlacement {
+            reach_px: custom.past_margin.then_some(custom.pos_px),
             width_px: (distance - shift).max(0.0),
             leader: custom.leader.as_ref().and_then(|l| {
                 if l.as_str() == "none" {
@@ -53,6 +56,7 @@ pub fn place_tab(
         if hanging > position_px + epsilon {
             return TabPlacement {
                 width_px: hanging - position_px,
+                reach_px: None,
                 leader: None,
             };
         }
@@ -60,6 +64,7 @@ pub fn place_tab(
     let next = (position_px / DEFAULT_TAB_STOP_PX).floor() + 1.0;
     TabPlacement {
         width_px: next * DEFAULT_TAB_STOP_PX - position_px,
+        reach_px: None,
         leader: None,
     }
 }

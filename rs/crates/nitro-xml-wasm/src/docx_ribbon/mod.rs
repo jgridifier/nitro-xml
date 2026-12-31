@@ -176,6 +176,7 @@ const ENGINE_ITEMS: &[Item] = &[
     ("home.numbering", "Numbering"),
     ("home.multilevel", "Multilevel List"),
     ("home.marks", "Show/Hide \u{b6}"),
+    ("home.select-all", "Select All"),
     ("home.style-normal", "Normal"),
     ("home.style-title", "Title"),
     ("home.style-heading-1", "Heading 1"),

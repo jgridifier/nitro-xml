@@ -113,6 +113,12 @@ impl DocxState {
         if let Some(r) = self.marks_command(id) {
             return r;
         }
+        if id == "home.select-all" {
+            // The page selects, over its painted lines, before a command comes here (lazy/docx-caret.js).
+            return Err(
+                "select_all_unavailable: Select All needs the page of an open document".into(),
+            );
+        }
         if let Some(r) = self.story_command(id) {
             return r;
         }

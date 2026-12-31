@@ -186,6 +186,8 @@ pub fn plan_paste(
     (row, col): (u32, u32),
     rows: u32,
     cols: u32,
+    // The block lands with its rows as columns; `rows` and `cols` are its size there.
+    turned: bool,
 ) -> Result<Vec<Note>, EditError> {
     if rows == 0 || cols == 0 {
         return Ok(Vec::new());
@@ -196,16 +198,19 @@ pub fn plan_paste(
     let dest = h
         .sheet(to_sheet)
         .map_err(|message| EditError::Other { message })?;
-    let in_block =
-        |n: &Note, r: u32, c: u32| n.row >= r && n.row < r + rows && n.col >= c && n.col < c + cols;
+    let inside = |n: &Note, r: u32, c: u32, h: u32, w: u32| {
+        n.row >= r && n.row < r + h && n.col >= c && n.col < c + w
+    };
+    let (from_h, from_w) = if turned { (cols, rows) } else { (rows, cols) };
+    let copied = |n: &Note| inside(n, from_row, from_col, from_h, from_w);
     let hit = src
         .notes
         .iter()
-        .find(|n| n.is_orphan_shadow() && in_block(n, from_row, from_col))
+        .find(|n| n.is_orphan_shadow() && copied(n))
         .or_else(|| {
             dest.notes
                 .iter()
-                .find(|n| n.is_orphan_shadow() && in_block(n, row, col))
+                .find(|n| n.is_orphan_shadow() && inside(n, row, col, rows, cols))
         });
     if let Some(n) = hit {
         return Err(refuse(
@@ -219,11 +224,17 @@ pub fn plan_paste(
     Ok(src
         .notes
         .iter()
-        .filter(|n| in_block(n, from_row, from_col))
+        .filter(|n| copied(n))
         .map(|n| {
             let mut copy = n.clone();
-            copy.row = row + (n.row - from_row);
-            copy.col = col + (n.col - from_col);
+            let (down, across) = (n.row - from_row, n.col - from_col);
+            let (down, across) = if turned {
+                (across, down)
+            } else {
+                (down, across)
+            };
+            copy.row = row + down;
+            copy.col = col + across;
             copy.shape_at = None;
             if let Some(thread) = &n.thread {
                 let seed = format!("copy|{to_sheet}|{}|{}", copy.row, copy.col);

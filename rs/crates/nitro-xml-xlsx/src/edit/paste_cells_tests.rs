@@ -649,3 +649,367 @@ fn catches_undone_paste_leaving_the_sheet_marked_as_having_edited_conditional_fo
         rules(&reopened)
     );
 }
+
+// ---- Paste Special ----
+
+fn special(
+    s: &mut EditorSession,
+    clip: &Value,
+    at_a1: &str,
+    options: Value,
+) -> Result<(), EditError> {
+    let a = at(at_a1);
+    let mut args = json!({ "sheet": 0, "row": a.row, "col": a.col, "clip": clip });
+    for (key, value) in options.as_object().expect("options") {
+        args[key] = value.clone();
+    }
+    s.apply_raw("pasteCells", args)
+}
+
+fn shown(s: &EditorSession, a1: &str) -> String {
+    let a = at(a1);
+    let ws = s.host().sheet(0).expect("sheet");
+    match super::super::cells::get_cell(ws, a.row, a.col).map(|c| value_of(&c.value)) {
+        None | Some(CellValue::Blank) => String::new(),
+        Some(CellValue::Number(n)) => n.to_string(),
+        Some(CellValue::Text(t)) => t,
+        Some(CellValue::Bool(b)) => b.to_string(),
+        Some(CellValue::Error(e)) => e,
+    }
+}
+
+#[test]
+fn catches_paste_values_keeping_only_the_shown_digits_or_a_formula() {
+    let (_, mut s) = session();
+    put(&mut s, "A1", "=1/3");
+    s.apply_raw(
+        "applyStyle",
+        json!({ "sheet": 0, "range": "A1", "patch": { "numFmt": "0%" } }),
+    )
+    .expect("style");
+    let clip = copy(&s, "A1");
+    special(&mut s, &clip, "C1", json!({ "mode": "values" })).expect("values");
+    assert_eq!(shown(&s, "C1"), (1.0_f64 / 3.0).to_string());
+    assert!(!input(&s, "C1").starts_with('='));
+    assert_eq!(style_of(&s, "C1").num_fmt, "General");
+    special(
+        &mut s,
+        &clip,
+        "D1",
+        json!({ "mode": "valuesNumberFormats" }),
+    )
+    .expect("numbers");
+    assert_eq!(style_of(&s, "D1").num_fmt, "0%");
+    history(&mut s, "edit.undo");
+    history(&mut s, "edit.undo");
+    assert_eq!(
+        (shown(&s, "C1"), shown(&s, "D1")),
+        (String::new(), String::new())
+    );
+}
+
+#[test]
+fn catches_no_borders_losing_the_target_s_own_borders_or_the_rest_of_the_look() {
+    let (_, mut s) = formatted();
+    s.apply_raw(
+        "applyStyle",
+        json!({ "sheet": 0, "range": "E10", "patch": { "border": { "left": { "style": "thick" } } } }),
+    )
+    .expect("border");
+    let own = style_of(&s, "E10").border;
+    let clip = copy(&s, "B2:C3");
+    special(&mut s, &clip, "E10", json!({ "mode": "noBorders" })).expect("paste");
+    let got = style_of(&s, "E10");
+    let source = style_of(&s, "B2");
+    assert_eq!(got.border, own);
+    assert_eq!(
+        (got.font, got.fill, got.num_fmt),
+        (source.font, source.fill, source.num_fmt)
+    );
+    assert_eq!(style_of(&s, "F11").border, plain(&s).border);
+    assert_eq!(input(&s, "E11"), "=E10*2");
+    assert!(validations(s.host()).iter().any(|v| v.contains("E10:E11")));
+}
+
+#[test]
+fn catches_column_widths_left_behind_or_kept_after_undo() {
+    let (_, mut s) = session();
+    put(&mut s, "A1", "5");
+    s.apply_raw(
+        "setColumnWidth",
+        json!({ "sheet": 0, "cols": [0], "width": 31.5 }),
+    )
+    .expect("width");
+    let width = |s: &EditorSession, col: u32| {
+        s.host()
+            .sheet(0)
+            .expect("sheet")
+            .columns
+            .iter()
+            .find(|c| col >= c.min && col <= c.max)
+            .and_then(|c| c.width)
+    };
+    let (e0, f0) = (width(&s, 4), width(&s, 5));
+    let clip = copy(&s, "A1:B1");
+    special(
+        &mut s,
+        &clip,
+        "E3",
+        json!({ "mode": "all", "keepColumnWidths": true }),
+    )
+    .expect("paste");
+    assert_eq!((width(&s, 4), width(&s, 5)), (Some(31.5), width(&s, 1)));
+    assert_eq!(shown(&s, "E3"), "5");
+    history(&mut s, "edit.undo");
+    assert_eq!((width(&s, 4), width(&s, 5)), (e0, f0));
+    assert_eq!(shown(&s, "E3"), "");
+    special(&mut s, &clip, "E3", json!({ "mode": "columnWidths" })).expect("widths only");
+    assert_eq!(width(&s, 4), Some(31.5));
+    assert_eq!(shown(&s, "E3"), "");
+}
+
+#[test]
+fn catches_paste_link_writing_values_or_the_wrong_reference() {
+    let (_, mut s) = session();
+    s.apply_raw("addSheet", json!({ "name": "Q1 plan" }))
+        .expect("sheet");
+    put(&mut s, "A1", "5");
+    put(&mut s, "A2", "=A1*3");
+    put(&mut s, "B1", "12/25/2026");
+    let clip = copy(&s, "A1:B2");
+    special(&mut s, &clip, "D4", json!({ "mode": "link" })).expect("link");
+    assert_eq!(input(&s, "D4"), "=A1");
+    assert_eq!(input(&s, "D5"), "=A2");
+    assert_eq!(shown(&s, "D5"), "15");
+    // A linked date reads as a date.
+    assert_eq!(style_of(&s, "E4").num_fmt, style_of(&s, "B1").num_fmt);
+    put(&mut s, "A1", "7");
+    assert_eq!(
+        (shown(&s, "D4"), shown(&s, "D5")),
+        ("7".into(), "21".into())
+    );
+    // One cell links with a fixed reference, and fills a selection.
+    let one = copy(&s, "A2");
+    special(
+        &mut s,
+        &one,
+        "G1",
+        json!({ "mode": "link", "fill": { "rows": 2, "cols": 1 } }),
+    )
+    .expect("one");
+    assert_eq!(
+        (input(&s, "G1"), input(&s, "G2")),
+        ("=$A$2".into(), "=$A$2".into())
+    );
+    // Another sheet's name goes in front, quoted when it needs it.
+    let last = s.host().sheets.len() as u32 - 1;
+    let a = json!({ "sheet": last, "row": 0, "col": 0, "clip": one, "mode": "link" });
+    s.apply_raw("pasteCells", a).expect("across");
+    assert!(s.input_text(last, 0, 0).ends_with("!$A$2"));
+    let err = special(&mut s, &clip, "B2", json!({ "mode": "link" })).expect_err("itself");
+    assert!(
+        err.to_string().contains("link cells to themselves"),
+        "{err}"
+    );
+}
+
+#[test]
+fn catches_operations_replacing_the_target_or_losing_its_formula() {
+    let (_, mut s) = session();
+    for (a1, text) in [
+        ("A1", "-1"),
+        ("C1", "100"),
+        ("C2", "=C1*2"),
+        ("C3", "text"),
+        ("C5", "8"),
+        ("E1", "4"),
+        ("E2", "=E1+1"),
+    ] {
+        put(&mut s, a1, text);
+    }
+    let one = copy(&s, "A1");
+    let fill = json!({ "rows": 5, "cols": 1 });
+    special(
+        &mut s,
+        &one,
+        "C1",
+        json!({ "mode": "values", "operation": "multiply", "fill": fill }),
+    )
+    .expect("multiply");
+    assert_eq!(input(&s, "C1"), "-100");
+    assert_eq!(input(&s, "C2"), "=(C1*2)*-1");
+    assert_eq!(shown(&s, "C2"), "200");
+    assert_eq!(input(&s, "C3"), "text");
+    assert_eq!(shown(&s, "C4"), "0");
+    assert_eq!(shown(&s, "C5"), "-8");
+    history(&mut s, "edit.undo");
+    assert_eq!(
+        (input(&s, "C1"), input(&s, "C2")),
+        ("100".into(), "=C1*2".into())
+    );
+    let block = copy(&s, "E1:E2");
+    special(
+        &mut s,
+        &block,
+        "C1",
+        json!({ "mode": "formulas", "operation": "add" }),
+    )
+    .expect("add");
+    assert_eq!(input(&s, "C1"), "104");
+    assert_eq!(input(&s, "C2"), "=(C1*2)+(C1+1)");
+    put(&mut s, "A1", "0");
+    let zero = copy(&s, "A1");
+    special(
+        &mut s,
+        &zero,
+        "C5",
+        json!({ "mode": "values", "operation": "divide" }),
+    )
+    .expect("divide");
+    assert_eq!(shown(&s, "C5"), "#DIV/0!");
+}
+
+#[test]
+fn catches_skip_blanks_wiping_the_target() {
+    let (_, mut s) = session();
+    put(&mut s, "A1", "1");
+    put(&mut s, "A3", "3");
+    put(&mut s, "C2", "keep");
+    let clip = copy(&s, "A1:A3");
+    special(
+        &mut s,
+        &clip,
+        "C1",
+        json!({ "mode": "all", "skipBlanks": true }),
+    )
+    .expect("skip");
+    assert_eq!(
+        (shown(&s, "C1"), shown(&s, "C2"), shown(&s, "C3")),
+        ("1".into(), "keep".into(), "3".into())
+    );
+    special(&mut s, &clip, "C1", json!({ "mode": "all" })).expect("all");
+    assert_eq!(shown(&s, "C2"), "");
+}
+
+#[test]
+fn catches_transpose_pointing_formulas_at_the_wrong_cells() {
+    let (_, mut s) = session();
+    for (a1, text) in [
+        ("A1", "1"),
+        ("A2", "2"),
+        ("A3", "3"),
+        ("B1", "=A1*10"),
+        ("B2", "=SUM(A1:A2)"),
+        ("B3", "=$A$3"),
+    ] {
+        put(&mut s, a1, text);
+    }
+    s.apply_raw(
+        "applyStyle",
+        json!({ "sheet": 0, "range": "B1", "patch": { "font": { "bold": true }, "border": { "bottom": { "style": "thin" } } } }),
+    )
+    .expect("style");
+    let clip = copy(&s, "A1:B3");
+    special(
+        &mut s,
+        &clip,
+        "D5",
+        json!({ "mode": "all", "transpose": true }),
+    )
+    .expect("transpose");
+    assert_eq!(
+        (shown(&s, "D5"), shown(&s, "E5"), shown(&s, "F5")),
+        ("1".into(), "2".into(), "3".into())
+    );
+    assert_eq!(input(&s, "D6"), "=D5*10");
+    assert_eq!(input(&s, "E6"), "=SUM(D5:E5)");
+    assert_eq!(input(&s, "F6"), "=$A$3");
+    assert_eq!(
+        (shown(&s, "D6"), shown(&s, "E6"), shown(&s, "F6")),
+        ("10".into(), "3".into(), "3".into())
+    );
+    let look = style_of(&s, "D6");
+    assert!(
+        look.font.bold == Some(true) && look.border.right.is_some() && look.border.bottom.is_none()
+    );
+    assert_eq!(
+        transpose_formula("=B$3+Data!C:C", (0, 0), (0, 0)),
+        "=$C2+Data!3:3"
+    );
+    assert_eq!(transpose_formula("=A1", (1, 0), (0, 0)), "=#REF!");
+}
+
+#[test]
+fn catches_a_value_pasted_under_a_merge_or_a_merge_lost_to_paste_values() {
+    let (_, mut s) = session();
+    put(&mut s, "A1", "5");
+    put(&mut s, "B1", "6");
+    s.apply_raw("mergeCells", json!({ "sheet": 0, "range": "D1:E1" }))
+        .expect("merge");
+    let one = copy(&s, "A1");
+    special(
+        &mut s,
+        &one,
+        "D1",
+        json!({ "mode": "values", "fill": { "rows": 1, "cols": 2 } }),
+    )
+    .expect("one");
+    assert_eq!(
+        (shown(&s, "D1"), shown(&s, "E1")),
+        ("5".into(), String::new())
+    );
+    assert_eq!(merges(s.host()), ["D1:E1"]);
+    let two = copy(&s, "A1:B1");
+    let err = special(&mut s, &two, "D1", json!({ "mode": "values" })).expect_err("two");
+    assert!(
+        err.to_string()
+            .contains("merged cells need to be the same size"),
+        "{err}"
+    );
+    assert_eq!(shown(&s, "D1"), "5");
+}
+
+#[test]
+fn catches_a_copied_validation_formula_read_from_the_wrong_cell() {
+    let (_, mut s) = session();
+    s.apply_raw(
+        "setDataValidation",
+        json!({ "sheet": 0, "sqref": "B2:B9", "spec": { "type": "custom", "formula1": "A2>0" } }),
+    )
+    .expect("validation");
+    let clip = copy(&s, "B5:B6");
+    special(&mut s, &clip, "D5", json!({ "mode": "validation" })).expect("validation only");
+    let host = s.host();
+    let rule = host
+        .sheet(0)
+        .expect("sheet")
+        .data_validations
+        .iter()
+        .find(|r| r.ranges.iter().any(|x| format_range(x) == "D5:D6"))
+        .expect("copied rule");
+    assert_eq!(rule.formula1.as_deref(), Some("C5>0"));
+}
+
+#[test]
+fn catches_array_results_that_cannot_be_pasted_as_values() {
+    let (_, mut s) = session();
+    put(&mut s, "A1", "=SEQUENCE(3)");
+    assert_eq!(shown(&s, "A3"), "3");
+    let clip = copy(&s, "A1:A3");
+    assert_eq!(clip["array"], true);
+    special(&mut s, &clip, "C1", json!({ "mode": "values" })).expect("values");
+    assert_eq!((shown(&s, "C1"), shown(&s, "C3")), ("1".into(), "3".into()));
+    assert!(special(&mut s, &clip, "E1", json!({ "mode": "formulas" })).is_err());
+}
+
+#[test]
+fn catches_a_copy_and_paste_in_one_command_not_reading_its_source() {
+    let (_, mut s) = session();
+    put(&mut s, "A1", "=2+3");
+    s.apply_raw(
+        "pasteCells",
+        json!({ "sheet": 0, "row": 0, "col": 2, "mode": "values", "from": { "sheet": 0, "range": "A1" } }),
+    )
+    .expect("from");
+    assert_eq!(input(&s, "C1"), "5");
+}

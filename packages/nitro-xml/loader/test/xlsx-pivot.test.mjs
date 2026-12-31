@@ -66,7 +66,7 @@ describe("PivotTable tabs", () => {
     assert.deepEqual(tabs, ["PivotTable Analyze", "PivotTable Design"]);
     const all = tabs.flatMap((t) => tabsFor("xlsx", "Sheet", true)[t]).flatMap((g) => [...(g.big || []), ...(g.rows || []).flat()]);
     const ids = all.flatMap((x) => (x.m ? x.m.map((m) => m.c) : [x.c]));
-    const own = /^pivot\.(refresh|change-source|field-list|expand|collapse|group|ungroup|clear|remove)$/;
+    const own = /^pivot\.(refresh|change-source|field-list|expand|collapse|group|ungroup|calculated-field|clear|remove)$/;
     const tools = readFileSync(new URL("../lazy/xlsx-pivot-tools.js", import.meta.url), "utf8");
     // Insert Slicer is the slicers' own (xlsx-slicer.js).
     for (const id of ids.filter((i) => i !== "insert.slicer")) {

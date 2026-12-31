@@ -59,10 +59,16 @@ export async function confirmReplace(el, title) {
 // Excel's Paste Options, in its order, with its accelerator letters. `mode` is the host's name for the paste.
 const OPTIONS = [
   ["all", "Paste (keep source formatting)", "p", "P"],
-  ["values", "Values", "v", "V"],
   ["formulas", "Formulas", "f", "F"],
+  ["formulasNumberFormats", "Formulas and number formatting", "o", "O"],
+  ["noBorders", "No borders", "b", "B"],
+  ["columnWidths", "Keep source column widths", "w", "W"],
   ["transpose", "Transpose", "t", "T"],
+  ["values", "Values", "v", "V"],
+  ["valuesNumberFormats", "Values and number formatting", "a", "A"],
+  ["valuesSourceFormats", "Values and source formatting", "e", "E"],
   ["formats", "Formatting", "r", "R"],
+  ["link", "Paste link", "n", "N"],
 ];
 
 /**

@@ -4,7 +4,7 @@
  * Filters, Columns, Rows and Values. A field is put to use by its check, by dragging it into an area, or from its menu
  * (right-click, or the arrow on it); every change is worked out at once and is one undo step. Lazy; mounted by the ribbon.
  */
-import { fieldMenu, FUNCTIONS, groupDates, query, tell, valueSettings } from "./xlsx-pivot-tools.js";
+import { calculatedField, fieldMenu, FUNCTIONS, groupField, query, tell, valueSettings } from "./xlsx-pivot-tools.js";
 import { undoKey } from "./undo-key.js";
 import { cleanMessage } from "./xlsx-dialog-kit.js";
 
@@ -220,6 +220,16 @@ export function mountPivotPane({ pane, el, root }) {
 
   function fieldChoices(f, opener) {
     const anchor = opener.getBoundingClientRect();
+    // A calculated field has no items to list: it goes in Values only.
+    const { formula, name } = info.fields[f];
+    if (formula != null) {
+      return [
+        ["Add to Values", () => drop({ field: f, to: end("values") })],
+        null,
+        ["Change Formula...", () => calculatedField(el, spec(), info, name).then(refresh)],
+        ["Delete Field", () => send({ calculated: { [name]: null } })],
+      ];
+    }
     return [
       ["Add to Filters", () => drop({ field: f, to: end("filters") })],
       ["Add to Columns", () => drop({ field: f, to: end("columns") })],
@@ -230,14 +240,15 @@ export function mountPivotPane({ pane, el, root }) {
       ...groupChoices(f),
     ];
   }
-  /** Group and Ungroup, for a column of dates and for the fields its groups made. */
+  /** Group and Ungroup, for a column of dates or numbers and for the fields its groups made. */
   function groupChoices(f) {
     const base = info.fields[f].groupOf ?? f;
-    const { name, canGroup, group } = info.fields[base];
+    const { name, canGroup, group, steps, numbers } = info.fields[base];
     if (!canGroup) return [];
+    const what = steps || numbers ? "Numbers" : "Dates";
     return [
-      ["Group Dates...", () => groupDates(el, spec(), info, f).then(refresh)],
-      ...(group.length ? [["Ungroup Dates", () => send({ group: { [name]: [] } })]] : []),
+      [`Group ${what}...`, () => groupField(el, spec(), info, f).then(refresh)],
+      ...(group.length || steps ? [[`Ungroup ${what}`, () => send({ group: { [name]: [] } })]] : []),
     ];
   }
   function chipChoices(area, index, opener) {
@@ -246,7 +257,7 @@ export function mountPivotPane({ pane, el, root }) {
     const from = { area, index };
     const chip = (a, i) => `[data-area="${a}"] [data-index="${i}"]`;
     const go = (to) => () => drop({ field: f, from, to: { area, index: to } }, chip(area, Math.min(to > index ? to - 1 : to, last)));
-    const others = AREAS.filter(([a]) => a !== area).map(([a, l]) => [`Move to ${l}`, () => drop({ field: f, from, to: end(a) }, chip(a, info[a].length))]);
+    const others = AREAS.filter(([a]) => a !== area && info.fields[f].formula == null).map(([a, l]) => [`Move to ${l}`, () => drop({ field: f, from, to: end(a) }, chip(a, info[a].length))]);
     return [
       ["Move Up", go(index - 1), index === 0],
       ["Move Down", go(index + 2), index === last],
@@ -254,7 +265,7 @@ export function mountPivotPane({ pane, el, root }) {
       ["Move to End", go(last + 1), index === last],
       null,
       ...others,
-      null,
+      ...(others.length ? [null] : []),
       area === "values" ? ["Value Field Settings...", () => settings(index)] : ["Filter and sort...", () => filterItems(f, opener.getBoundingClientRect())],
       ...(area === "values" ? [] : groupChoices(f)),
       ["Remove Field", () => drop({ field: f, from })],

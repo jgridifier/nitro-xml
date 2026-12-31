@@ -189,11 +189,17 @@ export interface XlsxInsertSparklinesEdit { command: "insertSparklines"; sheet: 
 export interface XlsxSetSparklinesEdit { command: "setSparklines"; sheet: number; row: number; col: number; kind?: "line" | "column" | "winloss"; high?: boolean; low?: boolean; negative?: boolean; first?: boolean; last?: boolean; markers?: boolean; axis?: boolean; /** One scale for the whole group. */ sameScale?: boolean; /** `accent1` to `accent6` or `dark1` (they follow the theme), or `#RRGGBB`. */ color?: string; /** Edit Data: what the group reads and the cells it stands in, as for `insertSparklines`. */ data?: string; location?: string; /** With `data` or `location`: only the sparkline of this cell. */ one?: boolean }
 /** Take out the sparklines in `range`, or with `group` the whole groups they belong to. */
 export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: number; range: string; group?: boolean }
+/**
+ * Copy the cells of `from` to `sheet`, `row`, `col` (the top left cell), as Excel's Paste Special does, without the clipboard.
+ * `mode` is what comes along (`all` when left out; `link` writes formulas that read the copied cells). `operation` puts the copied
+ * numbers together with the ones that are there.
+ */
+export interface XlsxPasteCellsEdit { command: "pasteCells"; from: { sheet: number; range: string }; sheet: number; row: number; col: number; mode?: "all" | "formats" | "noBorders" | "formulas" | "formulasNumberFormats" | "values" | "valuesNumberFormats" | "valuesSourceFormats" | "columnWidths" | "validation" | "comments" | "link"; operation?: "add" | "subtract" | "multiply" | "divide"; /** Blank cells leave what is there. */ skipBlanks?: boolean; /** Rows become columns. */ transpose?: boolean; keepColumnWidths?: boolean }
 /** A column of a PivotTable's data: its name, or its position from 0. */
 export type XlsxPivotField = string | number;
 export type XlsxPivotFunction = "sum" | "count" | "average" | "max" | "min" | "product" | "countNums" | "stdDev" | "stdDevp" | "var" | "varp";
 /** A value to work out. Left out, `function` is `sum` for numbers and `count` for anything else, `name` is like "Sum of Sales" and `numberFormat` the format of the data. */
-export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow"; name?: string; numberFormat?: string }
+export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total, or beside the other items of a `base` field: added up along them (`runTotal`), or as the difference from (`difference`, `percentDiff`) or share of (`percent`) one of them. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow" | "runTotal" | "difference" | "percent" | "percentDiff"; /** A field in `rows` or `columns`; the innermost row field when left out. */ base?: XlsxPivotField; /** What to compare with: the item before (when left out), the one after, or one as it reads in the report. */ baseItem?: "previous" | "next" | string | number | boolean | null; name?: string; numberFormat?: string }
 /** What a PivotTable shows. Each list replaces the one it had; what is left out stays. A field is on one of `rows`, `columns` and `filters`. */
 export interface XlsxPivotLayout {
   rows?: XlsxPivotField[]; columns?: XlsxPivotField[]; filters?: XlsxPivotField[]; values?: (XlsxPivotField | XlsxPivotValue)[];
@@ -202,10 +208,18 @@ export interface XlsxPivotLayout {
   sort?: Record<string, "ascending" | "descending">;
   /**
    * Shows a column of dates by these units; `[]` shows its single dates again. The smallest unit takes the column's place and the
-   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. Refused with `pivot_cannot_group` for a
-   * column that holds anything but dates.
+   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. A column of numbers takes steps instead:
+   * `{ by: 10 }`, with `start` and `end` where they are not the data's own. Refused with `pivot_cannot_group` for a column that
+   * holds anything but dates, or anything but numbers.
    */
-  group?: Record<string, ("days" | "months" | "quarters" | "years")[]>;
+  group?: Record<string, ("days" | "months" | "quarters" | "years")[] | { start?: number; end?: number; by?: number }>;
+  /**
+   * Calculated fields by name: a formula over the other fields (`{ Margin: "Profit/Sales" }`; a name with spaces goes in single
+   * quotes), worked out from their sums on every line, totals included. A new one goes to `values` unless the same command lists
+   * those. `{ name, formula }` renames one, `null` deletes it. They can only stand in `values`. A formula that can't be read is
+   * refused with `pivot_formula`.
+   */
+  calculated?: Record<string, string | { name?: string; formula?: string } | null>;
   /** Fold one item of a row field, or with no `item` all of them; `collapsed: false` unfolds. */
   collapse?: { field: XlsxPivotField; item?: string | number | boolean | null; collapsed?: boolean };
   layout?: "compact" | "outline" | "tabular"; subtotals?: boolean; /** The row of totals at the end. */ grandTotalRow?: boolean; /** The column of totals at the end. */ grandTotalColumn?: boolean;
@@ -268,6 +282,7 @@ export type XlsxEditCommand =
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
   | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
+  | XlsxPasteCellsEdit
   | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxShowPivotDetailsEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
   | XlsxInsertSlicerEdit | XlsxSetSlicerEdit | XlsxSetSlicerItemsEdit | XlsxDeleteSlicerEdit
   | XlsxAddCommentEdit | XlsxReplyCommentEdit | XlsxEditCommentEdit | XlsxResolveCommentEdit | XlsxDeleteCommentEdit;
@@ -978,6 +993,8 @@ export type NitroTheme = import("../theme/index.js").NitroTheme;
  */
 export type NitroCommandId =
   | "home.paste" | "home.paste-values" | "home.paste-formulas" | "home.paste-formatting"
+  | "home.paste-values-number" | "home.paste-values-source" | "home.paste-formulas-number"
+  | "home.paste-no-borders" | "home.paste-column-widths" | "home.paste-link"
   | "home.paste-transpose" | "home.paste-special" | "home.cut" | "home.copy"
   | "home.format-painter" | "home.format-copy" | "home.format-paste" | "home.font-name" | "home.font-size" | "home.grow-font"
   | "home.shrink-font" | "home.bold" | "home.italic" | "home.underline"
@@ -1023,7 +1040,7 @@ export type NitroCommandId =
    * `pivot.grand-totals=both|rows|columns|off`, `pivot.style=PivotStyleLight16` (`pivot.style=none`); the options toggle.
    */
   | "insert.pivot-table" | "data.refresh-all" | "pivot.refresh" | "pivot.change-source" | "pivot.field-list"
-  | "pivot.expand" | "pivot.collapse" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
+  | "pivot.expand" | "pivot.collapse" | "pivot.group" | "pivot.ungroup" | "pivot.calculated-field" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
   | "pivot.style" | "pivot.row-headers" | "pivot.column-headers" | "pivot.banded-rows" | "pivot.banded-columns"
   | "insert.sparkline-line" | "insert.sparkline-column" | "insert.sparkline-winloss"
   | "sparkline.kind" | "sparkline.high" | "sparkline.low" | "sparkline.negative" | "sparkline.first" | "sparkline.last"

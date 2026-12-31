@@ -713,3 +713,168 @@ fn catches_a_copied_sheet_whose_report_shares_the_first_ones_parts() {
     assert_eq!(names.len(), all);
     assert_eq!(shown(&again, sheet), shown(&s, sheet + 1));
 }
+
+fn lines(s: &EditorSession, sheet: u32) -> Vec<String> {
+    shown(s, sheet).iter().map(|r| r.join("|")).collect()
+}
+
+/// `s` saved and opened again: the same report, which can be changed as before.
+fn round_trip(s: &EditorSession, sheet: u32) -> EditorSession {
+    let saved = s.save(FIXTURE).expect("save");
+    check_links(&saved);
+    let mut again = EditorSession::open(&saved).expect("open");
+    let was = shown(s, sheet);
+    assert_eq!(shown(&again, sheet), was);
+    let at = json!({"sheet": sheet, "pivot": "PivotTable1"});
+    again
+        .apply_raw("refreshPivotTables", at.clone())
+        .expect("refresh");
+    assert_eq!(shown(&again, sheet), was, "worked out again from the file");
+    let told = |s: &EditorSession| pivot_json(s.host(), sheet, &at).expect("fields");
+    assert_eq!(told(&again), told(s));
+    again
+}
+
+#[test]
+fn a_calculated_field_is_added_changed_renamed_and_deleted() {
+    // Catches: a new calculated field that isn't in Values, a rename that breaks the formulas naming it, one that is
+    // lost, or counted as a column of the data, in the saved file, an undo that leaves it, and one put in rows.
+    let (mut s, data) = sales();
+    let args = json!({"rows": ["Region"], "values": ["Sales", "Per Unit"], "calculated": {"Per Unit": "=Sales/units"}});
+    let sheet = made(&mut s, data, args);
+    let want = [
+        "Row Labels|Sum of Sales|Sum of Per Unit",
+        "East|$30.00|10",
+        "West|$70.00|10",
+        "(blank)|$50.00|10",
+        "Grand Total|$150.00|10",
+    ];
+    assert_eq!(lines(&s, sheet)[2..], want);
+    let set = |calculated: Value| json!({"sheet": sheet, "pivot": "PivotTable1", "calculated": calculated});
+    let at = json!({"pivot": "PivotTable1"});
+    let fields =
+        |s: &EditorSession| pivot_json(s.host(), sheet, &at).expect("fields")["fields"].clone();
+    assert_eq!(fields(&s)[5]["formula"], "Sales/Units");
+    assert_eq!(fields(&s)[5]["inFormula"], "'Per Unit'");
+    s.apply_raw("setPivotTable", set(json!({"Double": "'Per Unit'*2"})))
+        .expect("a second");
+    s.apply_raw("setPivotTable", set(json!({"Per Unit": {"name": "Price"}})))
+        .expect("rename");
+    assert_eq!(fields(&s)[6]["formula"], "Price*2");
+    assert_eq!(lines(&s, sheet)[3], "East|$30.00|10|20");
+    let mut again = round_trip(&s, sheet);
+
+    // A slip in one is a sentence, and changes nothing.
+    for (bad, why) in [
+        (json!({"X": "Salez*2"}), "no field called Salez"),
+        (json!({"X": "A1*2"}), "can't use cells"),
+        (json!({"X": "Sales*("}), "problem with this formula"),
+        (json!({"Price": "Double"}), "comes back to itself"),
+        (json!({"Sales": "Units"}), "already exists"),
+        (json!({"Price": null}), "part of the formula of Double"),
+    ] {
+        let said = refused(&mut again, "setPivotTable", set(bad.clone()));
+        assert!(said.contains(why), "{bad}: {said}");
+    }
+    let rows = json!({"sheet": sheet, "pivot": "PivotTable1", "rows": ["Price"]});
+    assert!(refused(&mut again, "setPivotTable", rows).contains("only go in Values"));
+
+    again
+        .apply_raw(
+            "setPivotTable",
+            set(json!({"Double": null, "Price": "Units"})),
+        )
+        .expect("delete");
+    assert_eq!(lines(&again, sheet)[3], "East|$30.00|3");
+    assert_eq!(fields(&again).as_array().map(Vec::len), Some(6));
+    undo(&mut again);
+    assert_eq!(lines(&again, sheet)[3], "East|$30.00|10|20");
+}
+
+#[test]
+fn numbers_group_into_steps_and_survive_the_file() {
+    // Catches: a column of numbers that can't be grouped, set ends that are lost in the file, groups that don't follow
+    // new data at a refresh, a sum of the grouped column itself that counts instead, and no way back.
+    let (mut s, data) = sales();
+    let args = json!({"rows": ["Units"], "values": ["Units"], "group": {"Units": {"by": 2}}});
+    let sheet = made(&mut s, data, args);
+    assert_eq!(
+        lines(&s, sheet)[2..],
+        [
+            "Row Labels|Sum of Units",
+            "1-2|3",
+            "3-5|12",
+            "Grand Total|15"
+        ]
+    );
+    let set =
+        |group: Value| json!({"sheet": sheet, "pivot": "PivotTable1", "group": {"Units": group}});
+    let mut again = round_trip(&s, sheet);
+    let cell = json!({"sheet": data + 1, "row": 5, "col": 3, "text": "9"});
+    again.apply_raw("setCellInput", cell).expect("new number");
+    let all = json!({"sheet": sheet, "pivot": "PivotTable1"});
+    again.apply_raw("refreshPivotTables", all).expect("refresh");
+    assert_eq!(
+        lines(&again, sheet)[3..],
+        ["1-2|3", "3-4|7", "7-9|9", "Grand Total|19"]
+    );
+    s.apply_raw("setPivotTable", set(json!({"start": 2, "end": 4, "by": 1})))
+        .expect("ends");
+    let want = ["<2|1", "2|2", "3-4|7", ">4|5", "Grand Total|15"];
+    assert_eq!(lines(&s, sheet)[3..], want);
+    round_trip(&s, sheet);
+    let said = refused(&mut s, "setPivotTable", set(json!({"by": 0})));
+    assert!(said.contains("above 0"), "{said}");
+    s.apply_raw("setPivotTable", set(json!([]))).expect("apart");
+    assert_eq!(lines(&s, sheet)[3], "1|1");
+    let text = json!({"sheet": sheet, "pivot": "PivotTable1", "group": {"Region": {"by": 1}}});
+    assert!(refused(&mut s, "setPivotTable", text).contains("Cannot group that selection"));
+}
+
+#[test]
+fn running_totals_and_differences_survive_the_file() {
+    // Catches: a base field or item that comes back as another, a running total shown as a percentage, a difference that
+    // is lost when a field moves, and years, a calculated field and a base field mixed up by their places in the file.
+    let (mut s, data) = orders(false);
+    let args = json!({
+        "rows": ["Date"], "group": {"Date": ["months", "years"]}, "calculated": {"Twice": "Units*2"},
+        "values": [
+            {"field": "Units", "showAs": "runTotal", "base": "Date", "name": "So far"},
+            {"field": "Twice", "showAs": "difference", "name": "Change"},
+            {"field": "Units", "function": "sum", "showAs": "percent", "base": "Years (Date)", "baseItem": "2025", "name": "Of 2025"},
+        ],
+    });
+    let sheet = made(&mut s, data, args);
+    let at = json!({"pivot": "PivotTable1"});
+    let info = pivot_json(s.host(), sheet, &at).expect("fields");
+    let values = &info["values"];
+    assert_eq!(values[0]["base"], 0);
+    assert_eq!(values[0]["baseItem"], Value::Null);
+    assert_eq!(values[1]["baseItem"], "previous");
+    assert_eq!(values[2]["baseItem"], "s:2025");
+    assert_eq!(values[2]["numberFormat"], "0.00%");
+    assert_eq!(values[0]["numberFormat"], "General");
+    println!("{}", lines(&s, sheet).join("\n"));
+    let again = round_trip(&s, sheet);
+    let told = nitro_xml_xlsx::edit::pivots::list_json(
+        nitro_xml_xlsx::view::sheets_ref::AllSheetsRef::Dense(&again.host().sheets),
+    );
+    assert_eq!(told[0]["values"][2]["base"], "Years (Date)");
+    assert_eq!(told[0]["calculated"]["Twice"], "Units*2");
+
+    // The base field leaves the report: Excel shows #N/A until it is back.
+    let set = |v: Value| {
+        let mut args = json!({"sheet": sheet, "pivot": "PivotTable1"});
+        for (k, v) in v.as_object().expect("object") {
+            args[k.as_str()] = v.clone();
+        }
+        args
+    };
+    s.apply_raw("setPivotTable", set(json!({"rows": ["Years (Date)"]})))
+        .expect("move");
+    assert!(
+        lines(&s, sheet)[3].starts_with("2025|#N/A"),
+        "{:?}",
+        lines(&s, sheet)
+    );
+}

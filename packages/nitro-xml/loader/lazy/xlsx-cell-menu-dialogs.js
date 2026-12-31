@@ -300,32 +300,98 @@ export async function removeLink(el) {
 
 // ---- Paste Special… ----
 
+// Excel's dialog: what each choice is called, its letter, and the engine's mode for it.
 const PASTE_KINDS = [
-  ["home.paste", "All", "Formulas as they were copied (references move with the paste)."],
-  ["home.paste-formulas", "Formulas", "The copied formulas without a cut's move."],
-  ["home.paste-values", "Values", "The displayed text, never a formula."],
+  ["all", "All", "A"],
+  ["formulas", "Formulas", "F"],
+  ["values", "Values", "V"],
+  ["formats", "Formats", "T"],
+  ["comments", "Comments and Notes", "C"],
+  ["validation", "Validation", "N"],
+  ["noBorders", "All except borders", "x"],
+  ["columnWidths", "Column widths", "w"],
+  ["formulasNumberFormats", "Formulas and number formats", "r"],
+  ["valuesNumberFormats", "Values and number formats", "u"],
 ];
+const PASTE_OPERATIONS = [
+  ["none", "None", "o"],
+  ["add", "Add", "d"],
+  ["subtract", "Subtract", "S"],
+  ["multiply", "Multiply", "M"],
+  ["divide", "Divide", "i"],
+];
+/** What a paste of plain text can be. */
+const TEXT_KINDS = ["all", "formulas", "values"];
+const underlined = (label, key) => {
+  const i = label.indexOf(key);
+  return `${label.slice(0, i)}<u>${key}</u>${label.slice(i + 1)}`;
+};
+const choice = (group, [id, label, key], on) =>
+  `<label class="ps-c"><input type="radio" name="ps-${group}" value="${id}" data-key="${key.toLowerCase()}" data-testid="paste-special-${group === "op" ? "op-" : ""}${id}"${on ? " checked" : ""}><span>${underlined(label, key)}</span></label>`;
 
-/** Excel's Paste Special over the Paste options the editor can do; Transpose swaps rows and columns of values. */
+/** Excel's Paste Special: what to paste, an operation with the values that are there, Skip blanks, Transpose, Paste Link. */
 export async function openPasteSpecial(el) {
+  const clip = el._nxClip;
+  const kind = clip ? clip.kind() : "text";
   const { dlg, done } = openDialog(el, {
     testid: "paste-special-dialog",
     title: "Paste Special",
-    html: `<div class="bar" role="radiogroup" aria-label="Paste">${PASTE_KINDS.map(
-      ([id, label, hint], i) =>
-        `<label style="display:flex;gap:6px;align-items:center" title="${hint}"><input type="radio" name="ps" value="${id}" data-testid="paste-special-${id.slice(5)}"${i === 0 ? " checked" : ""}>${label}</label>`,
-    ).join("")}</div>
-<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-testid="paste-special-transpose">Transpose (values only)</label>
-<div class="foot"><button type="button" class="ok" data-testid="paste-special-ok">OK</button><button type="button" data-testid="paste-special-cancel">Cancel</button></div>`,
+    html: `<style>.ps-g{border:0;margin:0 0 10px;padding:0;display:grid;grid-template-columns:1fr 1fr;grid-auto-flow:column;gap:2px 16px}.ps-g legend{font-weight:600;padding:0 0 4px}.xg-rd .ps-c{display:flex;gap:6px;align-items:center;min-height:24px}.xg-rd .ps-c:has(:disabled){opacity:.55}.ps-foot{justify-content:flex-start!important}.ps-foot .sp{flex:1}</style>
+<fieldset class="ps-g" style="grid-template-rows:auto repeat(5,auto)" aria-label="Paste"><legend>Paste</legend>${PASTE_KINDS.map((k, i) => choice("kind", k, i === 0)).join("")}</fieldset>
+<fieldset class="ps-g" style="grid-template-rows:auto repeat(3,auto)" aria-label="Operation"><legend>Operation</legend>${PASTE_OPERATIONS.map((k, i) => choice("op", k, i === 0)).join("")}</fieldset>
+<div class="ps-g" style="grid-template-rows:auto"><label class="ps-c"><input type="checkbox" data-key="b" data-testid="paste-special-skip-blanks"><span>Skip <u>b</u>lanks</span></label><label class="ps-c"><input type="checkbox" data-key="e" data-testid="paste-special-transpose"><span>Transpos<u>e</u></span></label></div>
+<div class="foot ps-foot"><button type="button" data-key="l" data-testid="paste-special-link">Paste <u>L</u>ink</button><span class="sp"></span><button type="button" class="ok" data-testid="paste-special-ok">OK</button><button type="button" data-testid="paste-special-cancel">Cancel</button></div>`,
   });
+  dlg.style.width = "min(440px,calc(100vw - 24px))";
+  const q = (id) => dlg.querySelector(`[data-testid=paste-special-${id}]`);
+  const picked = (group) => dlg.querySelector(`input[name=ps-${group}]:checked`).value;
+  // What the copied cells cannot be pasted as is there, greyed, as in Excel.
+  const { needsFormulas } = await import("./xlsx-paste-modes.js");
+  for (const r of dlg.querySelectorAll("input[name=ps-kind]")) {
+    r.disabled = kind === "text" ? !TEXT_KINDS.includes(r.value) : kind === "array" && r.value !== "all" && needsFormulas(r.value);
+  }
+  const ops = [...dlg.querySelectorAll("input[name=ps-op]")];
+  const show = () => {
+    const mode = picked("kind");
+    const numbers = kind === "cells" ? needsFormulas(mode) || mode.startsWith("values") : kind === "array" && mode.startsWith("values");
+    for (const r of ops) r.disabled = r.value !== "none" && !numbers;
+    if (!numbers) ops[0].checked = true;
+    q("skip-blanks").disabled = kind === "text";
+    q("link").disabled = kind === "text";
+  };
+  show();
   let chosen = null;
-  dlg.querySelector("[data-testid=paste-special-ok]").addEventListener("click", () => {
-    const transpose = dlg.querySelector("[data-testid=paste-special-transpose]").checked;
-    chosen = transpose ? "home.paste-transpose" : dlg.querySelector("input[name=ps]:checked").value;
+  const ok = () => {
+    const mode = picked("kind");
+    const transpose = q("transpose").checked;
+    // Text has the plain pastes only, by their names.
+    if (kind === "text" || (kind === "array" && mode === "all")) chosen = transpose ? "transpose" : mode;
+    else chosen = { mode, transpose, operation: picked("op"), skipBlanks: q("skip-blanks").checked };
+    // The dialog's plain choices are the menu's: they keep the Paste Options button.
+    if (typeof chosen === "object" && !transpose && !chosen.skipBlanks && chosen.operation === "none" && !["comments", "validation", "columnWidths"].includes(mode)) chosen = mode;
+    dlg.close();
+  };
+  q("ok").addEventListener("click", ok);
+  q("link").addEventListener("click", () => {
+    chosen = "link";
     dlg.close();
   });
-  dlg.querySelector("[data-testid=paste-special-cancel]").addEventListener("click", () => dlg.close());
-  dlg.querySelector("input[name=ps]:checked").focus();
+  q("cancel").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("change", show);
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.target.closest("button")) {
+      e.preventDefault();
+      return void ok();
+    }
+    // The underlined letters, alone or with Alt.
+    if (e.ctrlKey || e.metaKey || !/^(Key[A-Z])$/.test(e.code || "")) return;
+    const hit = dlg.querySelector(`[data-key=${e.code.slice(3).toLowerCase()}]:not(:disabled)`);
+    if (!hit) return;
+    e.preventDefault();
+    hit.focus();
+    hit.click();
+  });
+  dlg.querySelector("input[name=ps-kind]:checked").focus();
   await done;
-  if (chosen) await el.shellAction("cmd", chosen);
+  if (chosen && clip) await clip.pasteSpecial(chosen);
 }

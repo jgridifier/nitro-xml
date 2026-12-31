@@ -7,7 +7,8 @@
  * at, so every position after a wrap was one character short: End then typing landed before the
  * paragraph's last character, and Home on line 2 then typing landed before the space on line 1. The caret drawn one
  * letter off after a tab or a line break, a click there typing in the wrong place, and a new header that took its first
- * letter and then lost the caret to the text while the formatting marks showed.
+ * letter and then lost the caret to the text while the formatting marks showed. The arrow of a tab clipped to nothing.
+ * A click while the page finishes loading, whose caret an older answer moved to the title.
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -114,7 +115,6 @@ try {
 	await run('End twice on line 1', 0, ['End', 'End'], (t, lines) => insertAt(t, line2Start(t, lines)));
 	const lines = await open();
 	await page.mouse.click(lines[0].x, lines[0].y);
-	await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
 	await page.keyboard.press('End');
 	await until(
 		([y, x]) => {
@@ -173,6 +173,11 @@ try {
 		const text = sr.querySelector('.dve-story-on .dve-print-line > span').getBoundingClientRect();
 		return sr.querySelector('.nxc').getBoundingClientRect().left > text.right + 100;
 	}, null, 'the caret at the tab stop after Tab in a header');
+	const arrow = await page.evaluate(() => {
+		const tab = document.querySelector('nitro-docx').shadowRoot.querySelector('.dve-story-on [data-mk="tab"]');
+		return tab ? parseFloat(getComputedStyle(tab, '::after').height) : 0;
+	});
+	check(arrow > 10, `the arrow that marks the tab is ${arrow}px tall`);
 	await page.keyboard.type('mid');
 	await caretAt('mid', true, 'the caret after the word at the tab stop');
 	for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');

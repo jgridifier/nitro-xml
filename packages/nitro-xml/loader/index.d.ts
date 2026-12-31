@@ -1445,7 +1445,7 @@ export class ShellViewerElement extends ViewerElement {
   scrollbars?: "show" | "hide";
   /** Word editor spelling: use this checker instead of the built-in dictionary. `spellcheck="false"` (attribute or `spellcheck = false`) disables squiggles and never loads the dictionary. */
   spellchecker?: NitroSpellchecker | null;
-  /** Override the location of the lazily fetched en-US word list. */
+  /** Override the location of the lazily fetched en-US word list. Your own is a text file with one word per line. */
   spellDictionaryUrl?: string;
   /**
    * True when the loaded document has unsaved edits; false in read-only mode.

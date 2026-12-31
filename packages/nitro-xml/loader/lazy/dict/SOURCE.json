@@ -1,6 +1,6 @@
 {
   "file": "en-US.txt",
-  "description": "en_US spelling word list for the lazy squiggle checker (#685): the SCOWL en_US Hunspell dictionary expanded to one word per line by scripts/dict/build_en_us.py.",
+  "description": "en_US spelling word list for the lazy squiggle checker (#685): the SCOWL en_US Hunspell dictionary expanded to one word per line by scripts/dict/build_en_us.py. The first line, `#packed`, says that a line can start with a character from 1 to @ (code 48 + n): the word starts with the first n letters of the word before it. A list of your own needs no such line: one word per line.",
   "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/en (index.dic + index.aff, version 2020.12.07, derived from SCOWL http://wordlist.sourceforge.net)",
   "licence": "SCOWL permissive licence (MIT-style, plus public-domain components); full text in en-US.LICENSE.txt, to be kept with every redistribution",
   "words": 120782,

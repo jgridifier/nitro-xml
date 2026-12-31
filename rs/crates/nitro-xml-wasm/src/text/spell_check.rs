@@ -123,14 +123,27 @@ impl SpellChecker {
         self.words.len()
     }
 
-    /// Replace the dictionary with one word per line.
+    /// Replace the dictionary with one word per line. After a first line `#packed` a line can start with a character
+    /// `'0' + n`: the word starts with the first `n` letters of the word before it (`scripts/dict/build_en_us.py`).
     pub fn load_words(&mut self, list: &str) -> usize {
-        self.words = list
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
+        let words = list.lines().map(str::trim).filter(|l| !l.is_empty());
+        self.words = match list.strip_prefix("#packed") {
+            None => words.map(str::to_owned).collect(),
+            Some(_) => {
+                let mut word = String::new();
+                words
+                    .skip(1)
+                    .map(|line| {
+                        let shared = line.bytes().next().filter(|b| (b'0'..=b'@').contains(b));
+                        let kept = shared.map_or(0, |b| usize::from(b - b'0'));
+                        let end = word.char_indices().nth(kept).map_or(word.len(), |c| c.0);
+                        word.truncate(end);
+                        word.push_str(&line[usize::from(shared.is_some())..]);
+                        word.clone()
+                    })
+                    .collect()
+            }
+        };
         self.words.len()
     }
 
@@ -350,6 +363,29 @@ mod perf_tests {
         let mut s = SpellChecker::default();
         s.load_words(&std::fs::read_to_string(path).expect("en-US word list"));
         s
+    }
+
+    #[test]
+    fn the_packed_list_holds_every_word_and_a_plain_one_still_loads() {
+        // Catches: words lost or joined wrong when the list is unpacked, and a list of the host's own read as packed.
+        let d = real_dictionary();
+        assert_eq!(d.len(), 120_782);
+        for word in [
+            "A's",
+            "Aachen",
+            "abandonment's",
+            "zygote's",
+            "internationalization",
+        ] {
+            assert!(d.words.contains(word), "{word}");
+        }
+        assert!(!d
+            .words
+            .iter()
+            .any(|w| w.contains(|c: char| c.is_ascii_digit() || c == '#')));
+        let mut own = SpellChecker::default();
+        assert_eq!(own.load_words("Nitro\r\n3D\n\nxml\n"), 3);
+        assert!(own.words.contains("3D") && own.words.contains("Nitro"));
     }
 
     #[test]

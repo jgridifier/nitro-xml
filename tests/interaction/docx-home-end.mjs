@@ -5,7 +5,9 @@
  *
  * Catches: End on a wrapped line drawing the caret at the start of the next one, so a second End went to that line's end; the caret counting only painted characters while Word layout drops the space each line wraps
  * at, so every position after a wrap was one character short: End then typing landed before the
- * paragraph's last character, and Home on line 2 then typing landed before the space on line 1.
+ * paragraph's last character, and Home on line 2 then typing landed before the space on line 1. The caret drawn one
+ * letter off after a tab or a line break, a click there typing in the wrong place, and a new header that took its first
+ * letter and then lost the caret to the text while the formatting marks showed.
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -139,6 +141,55 @@ try {
 		const [head, tail] = [paras[i], paras[i + 1]];
 		check(tail[0] === 'X' && head + tail.slice(1) === text, `Enter, Home, X in one go: saved ${JSON.stringify([head, tail])}`);
 	}
+
+	// A tab and a line break are characters: the caret stands, a click lands and a letter goes in where the page shows it.
+	const caretAt = async (word, after, what) => {
+		await until(
+			([word, after]) => {
+				const sr = document.querySelector('nitro-docx').shadowRoot;
+				const span = [...sr.querySelectorAll('.dve-print-line > span')].find((n) => n.textContent.startsWith(word));
+				const bar = sr.querySelector('.nxc');
+				if (!span || bar.style.display === 'none') return false;
+				const [s, b] = [span.getBoundingClientRect(), bar.getBoundingClientRect()];
+				return Math.abs(b.left - (after ? s.right : s.left)) < 3 && b.top < s.bottom && b.bottom > s.top;
+			},
+			[word, after],
+			what,
+		);
+	};
+	const page1 = await open();
+	await page.mouse.click(page1[0].x, page1[0].y);
+	await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
+	// With the formatting marks on, as this once lost a new header.
+	await page.keyboard.press('Control+Shift+Digit8');
+	const top = await page.evaluate(() => { const r = document.querySelector('nitro-docx').shadowRoot.querySelector('.dve-print-page').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 40 }; });
+	await page.mouse.dblclick(top.x, top.y);
+	await until(() => !!document.querySelector('nitro-docx').shadowRoot.querySelector('.dve-story-on'), null, 'the header to open');
+	await page.keyboard.type('Left');
+	await caretAt('Left', true, 'the caret after the first word of a new header');
+	await page.keyboard.press('Tab');
+	await until(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const text = sr.querySelector('.dve-story-on .dve-print-line > span').getBoundingClientRect();
+		return sr.querySelector('.nxc').getBoundingClientRect().left > text.right + 100;
+	}, null, 'the caret at the tab stop after Tab in a header');
+	await page.keyboard.type('mid');
+	await caretAt('mid', true, 'the caret after the word at the tab stop');
+	for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+	await caretAt('mid', false, 'the caret between the tab and the word after it');
+	await page.keyboard.press('ArrowLeft');
+	await caretAt('Left', true, 'the caret between the first word and the tab');
+	const mid = await page.evaluate(() => { const r = [...document.querySelector('nitro-docx').shadowRoot.querySelectorAll('.dve-story-on span')].find((n) => n.textContent === 'mid').getBoundingClientRect(); return { x: r.x + 1, y: r.y + r.height / 2 }; });
+	await page.mouse.click(mid.x, mid.y);
+	await page.keyboard.type('Z');
+	await until(() => document.querySelector('nitro-docx').shadowRoot.querySelector('.dve-story-on').textContent.includes('Zmid'), null, 'a letter typed where the word after a tab was clicked');
+	await page.keyboard.press('End');
+	await page.keyboard.press('Shift+Enter');
+	await page.keyboard.type('below');
+	await caretAt('below', true, 'the caret on the line after a line break');
+	const saved = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+	const header = Object.entries(zipEntries(saved)).find(([n]) => /^word\/header\d+\.xml$/.test(n))?.[1]().toString('utf8') || '';
+	check(/Left<\/w:t>.*<w:tab\/>.*Zmid<\/w:t>.*<w:br\/>.*below/s.test(header), `the header saved is ${JSON.stringify(header.slice(-600))}`);
 } finally {
 	await browser.close();
 	server.close();

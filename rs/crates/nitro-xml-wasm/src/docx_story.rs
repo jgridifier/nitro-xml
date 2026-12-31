@@ -771,6 +771,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_header_keeps_the_caret_while_the_formatting_marks_show() {
+        // Catches: the first letter of a header taking the caret to the title, and Tab there going nowhere, with \u{b6} on.
+        let mut s = open(NOTES);
+        s.session.set_marks(true);
+        s.open_story(NOTES, 0, true).expect("open");
+        keys(&mut s, NOTES, &["H", "Tab", "m"]);
+        let k = s.caret_json().expect("caret");
+        assert_eq!(k, json!(["wordheader1xml-p0", 3, 3]));
+        let text = saved_text(&s, NOTES, "headers", "default").expect("header");
+        assert_eq!(text, ["H\tm"]);
+    }
+
+    #[test]
     fn looking_at_an_empty_header_leaves_the_document_as_it_was() {
         // Catches: a header painted, or counted, after it was opened and closed with nothing typed.
         let mut s = open(NOTES);

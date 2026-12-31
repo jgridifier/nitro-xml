@@ -457,6 +457,14 @@ impl DocxState {
                 (bi, off + 1),
             ),
             "Tab" => return Ok(KeyOutcome::Ignored),
+            // Word: a new line of the same paragraph, with no number of its own in a list.
+            "Enter" if shift => (
+                "ins",
+                Some(serde_json::json!({
+                    "command": "insertText", "blockIndex": bi, "offset": off, "text": "\n",
+                })),
+                (bi, off + 1),
+            ),
             // Enter on an empty list item ends the list (one level up when nested).
             "Enter" if in_list && text.is_empty() => (
                 "",
@@ -1338,6 +1346,7 @@ impl DocxState {
         // flush_pending_body is a no-op when body_truncated is already false.
         let mut next = Self::open(&bytes)?;
         next.flush_pending_body(&bytes)?;
+        next.session.set_marks(self.session.marks());
         if self.adopt_edited_paragraphs(&mut next)? {
             return Ok(());
         }
@@ -1347,7 +1356,6 @@ impl DocxState {
         let review_mode = self.session.review_mode;
         let review_markup = self.session.review_markup;
         let review_comments = self.session.review_comments;
-        let marks = self.session.marks();
         let edit = self.edit.take();
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
@@ -1360,7 +1368,6 @@ impl DocxState {
         next.session.review_mode = review_mode;
         next.session.review_markup = review_markup;
         next.session.review_comments = review_comments;
-        next.session.set_marks(marks);
         next.session.retain_layout_input();
         next.edit = edit;
         next.typing = typing;
@@ -1368,6 +1375,10 @@ impl DocxState {
         next.picked = self.picked.take();
         next.toc_pending = self.toc_pending;
         next.review_author = author;
+        // A header's text is a document of its own that must stay known as one.
+        next.id_prefix = std::mem::take(&mut self.id_prefix);
+        next.shown_fields = self.shown_fields.take();
+        next.session.now = self.session.now;
         next.zoom = zoom;
         let n = next.page_count();
         if n > 0 {
@@ -2042,6 +2053,22 @@ mod tests {
         state.dispatch_chrome("edit.redo").expect("redo");
         assert_eq!(&para_texts(&state)[..3], ["Page 1 a", "b", "cseed=4"]);
         assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
+    fn shift_enter_breaks_the_line_and_keeps_the_paragraph() {
+        // Catches: Shift+Enter starting a new paragraph (and a new number in a list) as Enter does.
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        state
+            .type_key("Enter", false, false, false, true)
+            .expect("shift+enter");
+        type_keys(&mut state, &["a"]);
+        let now = para_texts(&state);
+        assert_eq!(now.len(), before.len());
+        assert_eq!(now[0], "Page 1 \naseed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
     }
 
     #[test]

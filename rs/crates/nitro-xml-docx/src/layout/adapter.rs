@@ -1441,4 +1441,20 @@ mod tab_tests {
         let got = words(SpacingRule::Reference, header, HEADER);
         assert!(got[1].1 < 60.0, "{got:?}");
     }
+
+    #[test]
+    fn a_line_break_at_the_end_leaves_a_line_to_type_on() {
+        // Catches: Shift+Enter at the end of a paragraph showing nothing until a letter follows it.
+        let lines = |rule: SpacingRule| {
+            let mut model = model(json!([{ "text": "one\n" }]));
+            model.paragraph_spacing = rule;
+            let input = adapt_document_model(&model, &mut |_| {}, &LayoutReviewOptions::default());
+            let laid = layout_document(&input, &create_fake_measurer());
+            let laid = serde_json::to_value(&laid).unwrap();
+            let lines = &laid["pages"][0]["columns"][0]["blocks"][0]["lines"];
+            lines.as_array().expect("lines").len()
+        };
+        assert_eq!(lines(SpacingRule::Larger), 2);
+        assert_eq!(lines(SpacingRule::Reference), 1);
+    }
 }

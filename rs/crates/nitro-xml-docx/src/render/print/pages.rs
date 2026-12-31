@@ -621,6 +621,10 @@ fn paint_line<I: StringIntern>(
     if let Some(n) = line.trailing_hidden {
         dom.attr(line_el, "data-trail", &n.to_string());
     }
+    if line.ends.as_deref().is_some_and(|e| e.starts_with("line")) {
+        // A line break is a character the caret counts.
+        dom.attr(line_el, "data-brk", "");
+    }
     dom.px(line_el, "top", line.y_px);
     dom.px(line_el, "height", line.height_px);
     for fragment in &line.fragments {

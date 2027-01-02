@@ -68,6 +68,9 @@ pub struct DocxState {
     pub(crate) id_prefix: String,
     /// In a header's own state: the number of the page it is edited on, how many there are, and how many in its section.
     pub(crate) shown_fields: Option<[String; 3]>,
+    /// AutoCorrect as you type (see `docx_autocorrect`); `None` is off. The viewer turns it on, so a host that drives the
+    /// engine itself gets the text it sends.
+    pub(crate) autocorrect: Option<nitro_xml_pptx::autocorrect::Options>,
 }
 
 /// Smallest page-count growth that repaints a whole-document viewer while its layout is still growing.
@@ -133,6 +136,7 @@ impl DocxState {
             story: None,
             story_stepped: false,
             id_prefix: String::new(),
+            autocorrect: None,
             shown_fields: None,
         })
     }

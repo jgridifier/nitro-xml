@@ -263,7 +263,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     // Rail with several slides selected: Delete, Duplicate and Hide Slide act on the whole set, as one undo step.
     if (op === "cmd" && rail) {
-      if (/^edit\.(undo|redo)(-n:\d+)?$/.test(arg)) rail.clear();
+      if (/^edit\.(undo|redo|repeat)(-n:\d+)?$/.test(arg)) rail.clear();
       else {
         const multi = rail.command(arg);
         if (multi) return multi;
@@ -2250,7 +2250,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       // New, delete, duplicate, move, undo and redo change the slide list the thumbnails were rendered from;
       // in Normal view only a changed slide order (which includes the count) matters, whatever command did it
       // (text edits are not re-rendered until the sorter opens).
-      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || /^edit\.(undo|redo)(-n:\d+)?$/.test(arg) || order() !== was)) await refreshThumbs();
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || /^edit\.(undo|redo|repeat)(-n:\d+)?$/.test(arg) || order() !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;

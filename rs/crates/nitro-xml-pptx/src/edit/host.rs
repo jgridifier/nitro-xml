@@ -104,6 +104,7 @@ fn rekey_children(
         };
         allocated.push(fresh.clone());
         child.id = fresh;
+        child.copied_from = Some(old);
         rekey_children(&mut child.children, slide, allocated);
     }
 }
@@ -313,6 +314,11 @@ impl EditableSlide {
     }
 }
 
+/// Whether neither end of a line is attached: the snapshot of any other element leaves the field out.
+fn unattached<T>(ends: &[Option<T>; 2]) -> bool {
+    ends.iter().all(Option::is_none)
+}
+
 /// Slim editor element. Snapshot fields match `parity/undo/snapshot.mjs` `snapshotPptx`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditableElement {
@@ -464,6 +470,15 @@ pub struct EditableElement {
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_group: Option<u64>,
+    /// The element this one was copied from, until the edit that made it is done.
+    #[serde(skip)]
+    pub copied_from: Option<String>,
+    /// What the start and end of a line or connector are attached to ([`super::connect`]).
+    #[serde(default, skip_serializing_if = "unattached")]
+    pub glue: [Option<super::connect::Glue>; 2],
+    /// `glue` as the file states it. Save writes `a:stCxn` / `a:endCxn` only where the two differ.
+    #[serde(default, skip_serializing_if = "unattached")]
+    pub file_glue: [super::connect::GlueRef; 2],
     /// The element can hold text (see `can_hold_text`). False for a picture, table, chart,
     /// group or connector.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -637,6 +652,9 @@ impl EditableElement {
             clone_origin: None,
             group_slot: None,
             copy_group: None,
+            copied_from: None,
+            glue: [None, None],
+            file_glue: [None, None],
             text_body,
             orig_text: None,
             orig_stored_text: None,
@@ -839,6 +857,7 @@ impl PptxHost {
             (read.into_iter().map(|(s, _)| s).collect::<Vec<_>>(), of)
         };
         let mut slides = Vec::with_capacity(count);
+        let slide_ids = pres.slide_paths().to_vec();
         let mut chart_parts: BTreeMap<String, std::sync::Arc<str>> = BTreeMap::new();
         for i in 0..count {
             let comments = pres.slide_comments(i);
@@ -847,7 +866,7 @@ impl PptxHost {
             let notes = slide.notes_text.clone();
             let mut by_spid: std::collections::HashMap<&str, String> =
                 std::collections::HashMap::new();
-            let elements: Vec<EditableElement> = slide
+            let mut elements: Vec<EditableElement> = slide
                 .own_elements()
                 .enumerate()
                 .map(|(i, el)| {
@@ -858,12 +877,36 @@ impl PptxHost {
                     }
                     let mut editable = editable_from_dump(el);
                     editable.source_sp_index = Some(i);
+                    super::slide_link::name_linked_slides(&mut editable, &slide_ids);
                     if let Some(spid) = el.shape_id.as_deref() {
                         by_spid.entry(spid).or_insert_with(|| editable.id.clone());
                     }
                     editable
                 })
                 .collect();
+            // Connectors name the shapes they are attached to by `spid` too, a group's members included.
+            let attached: Vec<_> = slide
+                .own_elements()
+                .enumerate()
+                .filter(|(_, el)| el.glue.iter().any(Option::is_some))
+                .map(|(i, el)| (i, el.glue.clone()))
+                .collect();
+            if !attached.is_empty() {
+                fn name<'a>(
+                    el: &'a DumpElement,
+                    ids: &mut std::collections::HashMap<&'a str, &'a str>,
+                ) {
+                    if let Some(spid) = el.shape_id.as_deref() {
+                        ids.entry(spid).or_insert(el.id.as_str());
+                    }
+                    for child in el.children.iter().flatten() {
+                        name(child, ids);
+                    }
+                }
+                let mut ids = std::collections::HashMap::new();
+                slide.own_elements().for_each(|el| name(el, &mut ids));
+                super::connect::read_glue(&mut elements, &attached, &ids);
+            }
             // Animations target shapes by `spid`; the editor names them by element.
             let animations = slide
                 .show
@@ -1181,6 +1224,9 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         clone_origin: None,
         group_slot: None,
         copy_group: None,
+        copied_from: None,
+        glue: [None, None],
+        file_glue: [None, None],
         text_body: can_hold_text(&el.type_),
         orig_text: el.text.clone(),
         orig_stored_text,
@@ -1443,6 +1489,24 @@ impl PptxHost {
         if patch.lock_aspect.is_some() {
             el.lock_aspect = patch.lock_aspect;
         }
+        self.touch(slide_index)
+    }
+
+    /// Attach the line `element_id` at its `start`, its `end` or `both` to the nearest connection points
+    /// ([`super::connect::attach`]); the newest shape when no element is named.
+    pub fn attach_line(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        which: &str,
+    ) -> Result<(), String> {
+        let slide = self.slide_mut(slide_index)?;
+        let index = match (element_id, element_index) {
+            (None, None) => slide.elements.len().checked_sub(1).ok_or("no line")?,
+            _ => Self::resolve_index(slide, element_id, element_index)?,
+        };
+        super::connect::attach(&mut slide.elements, index, which);
         self.touch(slide_index)
     }
 
@@ -2325,6 +2389,7 @@ impl PptxHost {
         copy.source_sp_index = None;
         copy.xml_share_of = share;
         copy.copy_group = Some(group);
+        copy.copied_from = Some(source_id);
         rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         copy.x += shapes::DUPLICATE_OFFSET_PX;
         copy.y += shapes::DUPLICATE_OFFSET_PX;
@@ -2366,6 +2431,7 @@ impl PptxHost {
         }
         copy.copy_group = Some(group);
         copy.id = unused_element_id(&slide.elements, &format!("paste-{source_id}"));
+        copy.copied_from = Some(source_id);
         rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         // Step the stored EMU box by the same exact amount: the px box is rounded.
         let nudge_emu = (nudge_px * EMU_PER_PIXEL as f64).round() as i64;
@@ -2873,6 +2939,12 @@ impl PptxHost {
 
 fn reassign_element_id(el: &mut EditableElement, prefix: &str) {
     el.id = format!("{prefix}{}", el.id);
+    for g in el.glue.iter_mut().flatten() {
+        g.to = format!("{prefix}{}", g.to);
+    }
+    for (to, _) in el.file_glue.iter_mut().flatten() {
+        *to = format!("{prefix}{to}");
+    }
     for child in &mut el.children {
         reassign_element_id(child, prefix);
     }
@@ -2926,6 +2998,15 @@ impl EditHost for PptxHost {
         self.opened_emu = opened_emu;
         self.follow_restored_page(page);
         Ok(())
+    }
+
+    /// Lines go with the shapes they are attached to, in the step that moved those.
+    fn settle(&mut self) {
+        for slide in &mut self.slides {
+            if super::connect::follow(slide) {
+                self.dirty_parts.insert(slide.path.clone());
+            }
+        }
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

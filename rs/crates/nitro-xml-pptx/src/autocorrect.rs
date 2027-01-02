@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! AutoCorrect and AutoFormat As You Type for PowerPoint text: what the character just typed should change around it, as
-//! PowerPoint does it. Pure text in, fixes out: the caller types the character first, then makes the fix an undo step of
+//! AutoCorrect and AutoFormat As You Type for PowerPoint and Word text: what the character just typed should change around
+//! it, as they do it. Pure text in, fixes out: the caller types the character first, then makes the fix an undo step of
 //! its own, so one Ctrl+Z takes back the correction and keeps what was typed.
 
 use serde::Deserialize;
@@ -23,6 +23,12 @@ pub struct Options {
     pub replace: bool,
     /// "Automatic bulleted and numbered lists".
     pub lists: bool,
+    /// "Internet and network paths with hyperlinks" (Word).
+    pub links: bool,
+    /// "Ordinals (1st) with superscript" (Word).
+    pub ordinals: bool,
+    /// "Border lines": `---` and Enter draw one (Word).
+    pub borders: bool,
     /// The text is English: days, "i" and the typing slips are English words, and are left alone in other languages.
     pub english: bool,
 }
@@ -37,6 +43,9 @@ impl Default for Options {
             symbols: true,
             replace: true,
             lists: true,
+            links: true,
+            ordinals: true,
+            borders: true,
             english: true,
         }
     }
@@ -553,9 +562,128 @@ pub fn list_start(text: &[char], caret: usize, opts: &Options) -> Option<ListSta
     })
 }
 
+/// The web or mail address that ends at `end`, past the punctuation of its sentence: its characters, and what it opens.
+pub fn address_before(text: &[char], end: usize) -> Option<(usize, usize, String)> {
+    let end = end.min(text.len());
+    let breaks = |c: &char| c.is_whitespace() || BREAKS.contains(c) || *c == '\u{0}';
+    let token = text[..end].iter().rposition(breaks).map_or(0, |i| i + 1);
+    let from = token
+        + text[token..end]
+            .iter()
+            .take_while(|c| "([{<\"'“‘".contains(**c))
+            .count();
+    let mut to = end;
+    while to > from {
+        let last = text[to - 1];
+        // A bracket the address opened itself belongs to it: /wiki/Rust_(film).
+        let own = last == ')' && text[from..to].contains(&'(');
+        if own || !".,:;!?)]}>\"'”’…".contains(last) {
+            break;
+        }
+        to -= 1;
+    }
+    let address: String = text[from..to].iter().collect();
+    let lower = address.to_ascii_lowercase();
+    let host_of = |rest: &str| {
+        let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
+        let mut labels = host.split('.');
+        labels.clone().count() > 1 && labels.all(|l| !l.is_empty())
+    };
+    let href = if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        (!rest.is_empty()).then(|| address.clone())?
+    } else if lower.strip_prefix("www.").is_some_and(host_of) {
+        format!("http://{address}")
+    } else {
+        let (name, host) = address.split_once('@')?;
+        let plain = |c: char| c.is_alphanumeric() || "._%+-".contains(c);
+        let named = !name.is_empty() && name.chars().all(plain);
+        let hosted = host_of(host)
+            && host
+                .chars()
+                .all(|c| c.is_alphanumeric() || ".-".contains(c));
+        (named && hosted).then(|| format!("mailto:{address}"))?
+    };
+    Some((from, to, href))
+}
+
+/// The letters of an ordinal that ends at `end`: `st` of `1st`, `th` of `12th`. Not of `1th` or of `A1st`.
+pub fn ordinal_before(text: &[char], end: usize) -> Option<(usize, usize)> {
+    let mut end = end.min(text.len());
+    while end > 0 && ".,:;!?)".contains(text[end - 1]) {
+        end -= 1;
+    }
+    let letters = end.checked_sub(2)?;
+    let digits = text[..letters]
+        .iter()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    let start = letters - digits;
+    let alone = start == 0 || text[start - 1].is_whitespace() || "([“\"".contains(text[start - 1]);
+    let last = text[letters.checked_sub(1)?];
+    let teen = digits > 1 && text[letters - 2] == '1';
+    let want = match last {
+        '1' if !teen => ['s', 't'],
+        '2' if !teen => ['n', 'd'],
+        '3' if !teen => ['r', 'd'],
+        _ => ['t', 'h'],
+    };
+    (digits > 0 && alone && text[letters..end] == want).then_some((letters, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catches_addresses_and_ordinals_found_in_ordinary_text() {
+        // Catches: "e.g." or "3@5" made into a link, the full stop of the sentence taken into one, or "1th" raised.
+        let address = |t: &str| {
+            let c: Vec<char> = t.chars().collect();
+            address_before(&c, c.len())
+                .map(|(a, b, href)| (c[a..b].iter().collect::<String>(), href))
+        };
+        for (typed, shown, href) in [
+            ("see www.a.com.", "www.a.com", "http://www.a.com"),
+            (
+                "(https://a.com/x?y=1)",
+                "https://a.com/x?y=1",
+                "https://a.com/x?y=1",
+            ),
+            (
+                "to me.too@a.co.uk,",
+                "me.too@a.co.uk",
+                "mailto:me.too@a.co.uk",
+            ),
+            (
+                "http://a.com/b_(c)",
+                "http://a.com/b_(c)",
+                "http://a.com/b_(c)",
+            ),
+        ] {
+            assert_eq!(address(typed), Some((shown.into(), href.into())), "{typed}");
+        }
+        for no in [
+            "e.g.", "www.", "www", "3@5", "a@b", "@team.x", "https://", "x.y", "",
+        ] {
+            assert_eq!(address(no), None, "{no}");
+        }
+        let ordinal = |t: &str| {
+            let c: Vec<char> = t.chars().collect();
+            ordinal_before(&c, c.len())
+        };
+        for yes in [
+            "1st", "the 2nd", "3rd,", "4th", "11th", "12th", "21st", "112th",
+        ] {
+            assert!(ordinal(yes).is_some(), "{yes}");
+        }
+        for no in ["1th", "11st", "A1st", "st", "first", "2", "x 13rd"] {
+            assert_eq!(ordinal(no), None, "{no}");
+        }
+    }
 
     /// `typed` typed one character at a time with every fix made as it comes.
     fn type_out(typed: &str, opts: &Options) -> String {
@@ -693,6 +821,9 @@ mod tests {
             symbols: false,
             replace: false,
             lists: false,
+            links: false,
+            ordinals: false,
+            borders: false,
             english: true,
         };
         let typed = "teh \"THe\" monday 1/2 (c) i ";

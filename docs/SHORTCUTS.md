@@ -27,6 +27,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+:, Mod+Shift+; | edit.insert-time | Insert the current time |
 | docx, pptx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
 | xlsx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
+| pptx | F4, Mod+Y | edit.repeat | Repeat, or redo |
 | xlsx | F4 | edit.repeat | Repeat the last action, or cycle a reference in a formula |
 | xlsx | Mod+  | edit.select-column | Select the entire column |
 | xlsx | Shift+  | edit.select-row | Select the entire row |
@@ -114,6 +115,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | pptx | Mod+Shift+G | home.ungroup | Ungroup |
 | xlsx | Alt+F1 | insert.chart-column | Insert an embedded chart |
 | docx | Mod+K | insert.link | Link |
+| pptx | Mod+K | insert.link | Link |
 | xlsx | Mod+K | insert.link | Insert link |
 | docx | Mod+Enter | insert.page-break | Page Break |
 | pptx | Mod+M | insert.slide | New Slide |

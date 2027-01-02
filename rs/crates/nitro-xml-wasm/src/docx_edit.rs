@@ -375,7 +375,7 @@ impl DocxState {
 
     /// Keys at the caret: typing, Enter, Backspace/Delete (joining paragraphs at the edges) and
     /// Left/Right. Up/Down/Home/End need line geometry, so the loader resolves those from the DOM.
-    pub fn type_key(
+    pub(crate) fn type_plain_key(
         &mut self,
         key: &str,
         ctrl: bool,
@@ -384,7 +384,7 @@ impl DocxState {
         shift: bool,
     ) -> Result<KeyOutcome, String> {
         if let Some(story) = self.story_mut() {
-            return story.type_key(key, ctrl, meta, alt, shift);
+            return story.type_plain_key(key, ctrl, meta, alt, shift);
         }
         self.stamp_track_date();
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
@@ -600,6 +600,16 @@ impl DocxState {
             done_len: self.done_len().unwrap_or(0),
         });
         Ok(KeyOutcome::Edited)
+    }
+
+    /// The last thing that happened was typing that ended at `off` in paragraph `bi`.
+    pub(crate) fn just_typed(&self, bi: usize, off: usize) -> bool {
+        self.typing.as_ref().is_some_and(|t| {
+            t.kind == "ins"
+                && t.offset == off
+                && t.block_id == self.block_id(bi)
+                && Some(t.done_len) == self.done_len()
+        })
     }
 
     fn done_len(&self) -> Option<usize> {
@@ -1155,7 +1165,7 @@ impl DocxState {
             .map(|e| e.session.history.done().len())
             .unwrap_or(0);
         self.delete_range(start, end)?;
-        let outcome = self.type_key(key, false, false, false, false).ok()?;
+        let outcome = self.type_plain_key(key, false, false, false, false).ok()?;
         if !matches!(outcome, KeyOutcome::Edited) {
             return self.caret_json();
         }
@@ -1166,6 +1176,12 @@ impl DocxState {
             .unwrap_or(0);
         // Merge the type entry with the delete entry into one undo step.
         if len_after == len_before + 2 {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.session.history.merge_last_into_previous();
+            }
+        }
+        // A quote typed over a selection curls as part of replacing it: one Ctrl+Z brings the selection back.
+        if self.autocorrect_typed(key).ok()? {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
             }
@@ -1375,6 +1391,7 @@ impl DocxState {
         next.picked = self.picked.take();
         next.toc_pending = self.toc_pending;
         next.review_author = author;
+        next.autocorrect = self.autocorrect.take();
         // A header's text is a document of its own that must stay known as one.
         next.id_prefix = std::mem::take(&mut self.id_prefix);
         next.shown_fields = self.shown_fields.take();

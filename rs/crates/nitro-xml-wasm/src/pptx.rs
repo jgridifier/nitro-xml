@@ -163,6 +163,8 @@ pub struct PptxState {
     pub(crate) desk_margin: f64,
     /// What the view last showed, so a refresh can rebuild only the slides an edit changed.
     pub(crate) incr: Option<crate::pptx_incr::IncrView>,
+    /// What F4 and Ctrl+Y do again (see `pptx_repeat`).
+    pub(crate) repeat: Option<crate::pptx_repeat::Repeat>,
 }
 
 impl PptxState {
@@ -222,6 +224,7 @@ impl PptxState {
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,
             incr: None,
+            repeat: None,
         })
     }
 

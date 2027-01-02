@@ -840,6 +840,10 @@ fn link_arg(id: &str, args: &Value) -> Result<String, EditError> {
             format!("{id}: an address has no spaces or control characters"),
         ));
     }
+    // A slide of the deck, as `slide_link::resolve_args` left it.
+    if crate::edit::slide_link::action_of(raw).is_some() {
+        return Ok(raw.to_owned());
+    }
     let lower = raw.to_ascii_lowercase();
     let url = if lower.starts_with("www.") {
         format!("https://{raw}")
@@ -854,7 +858,7 @@ fn link_arg(id: &str, args: &Value) -> Result<String, EditError> {
     if !ok {
         return Err(EditError::refused(
             "link_scheme",
-            format!("{id}: links go to web (http, https) or mail (mailto) addresses, not {raw}"),
+            format!("{id}: links go to web (http, https) or mail (mailto) addresses or to a slide, not {raw}"),
         ));
     }
     Ok(url)
@@ -1621,6 +1625,14 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.font-color", "Font Color", None, true),
     pptx_cmd!("home.indent", "Increase Indent", None, true),
     pptx_cmd!("home.outdent", "Decrease Indent", None, true),
+    // Alt+Shift+Up / Down: the paragraphs the caret or the selection touches go past the one above or below.
+    pptx_cmd!("home.move-paragraph-up", "Move Paragraph Up", None, true),
+    pptx_cmd!(
+        "home.move-paragraph-down",
+        "Move Paragraph Down",
+        None,
+        true
+    ),
     pptx_cmd!("home.line-spacing", "Line Spacing", None, true),
     pptx_cmd!("home.subscript", "Subscript", None, true),
     pptx_cmd!("home.superscript", "Superscript", None, true),
@@ -1629,8 +1641,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.char-spacing", "Character Spacing", None, true),
     pptx_cmd!("home.change-case", "Change Case", None, true),
     pptx_cmd!("home.clear-format", "Clear All Formatting", None, true),
-    // Insert > Link (#558): the selected text, or with shapes selected each shape, links to a web or mail address;
-    // `remove` unlinks.
+    // Insert > Link (#558): the selected text, or with shapes selected each shape, links to a web or mail address,
+    // or to a slide of the deck (`slide`: next, previous, first, last, end, or a slide number); `remove` unlinks.
     pptx_cmd!("insert.link", "Link", Some("Ctrl+K"), true),
     pptx_cmd!("home.shape-fill", "Shape Fill", None, true),
     pptx_cmd!("home.shape-outline", "Shape Outline", None, true),
@@ -1856,6 +1868,24 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("slideshow.use-timings", "Use Timings", None, true),
 ];
 
+/// An `Option<bool>` a shared reference can set, and threads can share (the Python binding holds the surface).
+#[derive(Default)]
+struct Flag(std::sync::atomic::AtomicU8);
+
+impl Flag {
+    fn set(&self, on: Option<bool>) {
+        let n = on.map_or(0, |on| 1 + u8::from(on));
+        self.0.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn get(&self) -> Option<bool> {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            n => Some(n == 2),
+        }
+    }
+}
+
 /// Chrome + shape registry for one pptx editor session.
 pub struct PptxCommandSurface {
     pub registry: CommandRegistry,
@@ -1869,9 +1899,106 @@ pub struct PptxCommandSurface {
     pending_run_format: Option<PendingRunFormat>,
     /// Slides kept by Copy Slide / Cut Slide for Paste Slides (#1422), in deck order.
     slide_clip: Vec<crate::edit::host::EditableSlide>,
+    /// The copies Ctrl+D goes on from with the same spacing.
+    duplicate_run: Option<DuplicateRun>,
+    /// Which way the last command's toggle went (Bold on or off), for Repeat.
+    turned_on: Flag,
+}
+
+/// Whether the registry op with `args` turned a toggle on or off; `None` when it holds none.
+fn turned_on(args: &Value) -> Option<bool> {
+    const FLAGS: [&str; 7] = [
+        "bold",
+        "italic",
+        "underline",
+        "strike",
+        "doubleStrike",
+        "smallCaps",
+        "allCaps",
+    ];
+    FLAGS
+        .iter()
+        .filter_map(|k| args.get(*k)?.as_bool())
+        .reduce(|a, b| a | b)
+        .or_else(|| Some(args.get("baseline")?.as_i64()? != 0))
+        .or_else(|| {
+            let kind = args.get("kind").or_else(|| args.get("listKind"))?;
+            Some(kind.as_str()? != "none")
+        })
+}
+
+/// `"on": true | false` of a toggle command sets it that way whatever the text has now; without it the command flips.
+fn on_arg(args: &Value) -> Option<bool> {
+    args.get("on").and_then(Value::as_bool)
+}
+
+/// The copies the last Duplicate made. Until something other than a move of them happens, the next Duplicate puts its
+/// copies as far from these as these are from what they were copied from (PowerPoint's "smart duplicate").
+struct DuplicateRun {
+    slide: u32,
+    /// Each copy's id, and where the shape it was copied from had its top-left.
+    copies: Vec<(String, f64, f64)>,
+    /// The history position the run stands at: any other step ends it.
+    at: u64,
 }
 
 impl PptxCommandSurface {
+    /// Which way the toggle of the last command went (`Some(true)`: Bold came on); `None` when it was no toggle.
+    pub fn turned_on(&self) -> Option<bool> {
+        self.turned_on.get()
+    }
+
+    /// Where the next Duplicate of `ids` puts each copy, when they are the copies of a run still going on.
+    fn duplicate_places(
+        &self,
+        slide: u32,
+        ids: &[String],
+        session: &EditSession<PptxHost, EditHistory>,
+    ) -> Option<Vec<(f64, f64)>> {
+        let run = self.duplicate_run.as_ref().filter(|r| {
+            r.slide == slide && r.at == session.history.position() && r.copies.len() == ids.len()
+        })?;
+        let now = top_lefts(session, slide, ids)?;
+        let mut moved = false;
+        let places = ids
+            .iter()
+            .zip(&now)
+            .map(|(id, (x, y))| {
+                let (_, fx, fy) = run.copies.iter().find(|c| c.0 == *id)?;
+                moved |= (x - fx).abs() > 0.01 || (y - fy).abs() > 0.01;
+                Some((2.0 * x - fx, 2.0 * y - fy))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // A copy put back exactly on its source has no spacing to repeat.
+        moved.then_some(places)
+    }
+
+    /// `copies` were just made of shapes whose top-lefts were `from`: the next Duplicate goes on from them.
+    pub(crate) fn start_duplicate_run(
+        &mut self,
+        slide: u32,
+        copies: &[String],
+        from: Option<Vec<(f64, f64)>>,
+        session: &EditSession<PptxHost, EditHistory>,
+    ) {
+        self.duplicate_run = from.map(|from| DuplicateRun {
+            slide,
+            copies: copies
+                .iter()
+                .zip(from)
+                .map(|(id, (x, y))| (id.clone(), x, y))
+                .collect(),
+            at: session.history.position(),
+        });
+    }
+
+    /// A step the run survives (a move of the copies, a measured height) took the history from `before` to `now`.
+    pub fn keep_duplicate_run(&mut self, before: u64, now: u64) {
+        if let Some(run) = self.duplicate_run.as_mut().filter(|r| r.at == before) {
+            run.at = now;
+        }
+    }
+
     /// The character format held for text typed at `offset` of shape `shape_id`, if the caret is still there.
     pub fn pending_style_at(
         &self,
@@ -1934,6 +2061,8 @@ impl PptxCommandSurface {
             align_to_slide: false,
             pending_run_format: None,
             slide_clip: Vec::new(),
+            duplicate_run: None,
+            turned_on: Flag::default(),
         };
         if read_only {
             surface.set_read_only(true);
@@ -1979,6 +2108,7 @@ impl PptxCommandSurface {
             return Err(self.registry.unsupported_error(id));
         }
         self.last_command = Some(id.to_string());
+        self.turned_on.set(None);
 
         // A shape command with nothing selected is refused: it never falls back to some other shape.
         if SELECTION_COMMANDS.contains(&id) && selection.element_ids.is_empty() {
@@ -2033,6 +2163,14 @@ impl PptxCommandSurface {
         {
             self.pending_run_format = None;
         }
+
+        // A link to a slide names it by number; the session keeps it by id.
+        let to_slide = if id == "insert.link" {
+            crate::edit::slide_link::resolve_args(id, args, &session.host.slides)?
+        } else {
+            None
+        };
+        let args = to_slide.as_ref().unwrap_or(args);
 
         // Insert > Link (#558) needs text to link: a range or the selected shape, not a caret or a table cell.
         if id == "insert.link" {
@@ -2115,6 +2253,12 @@ impl PptxCommandSurface {
             };
             if let Some((from, to)) = named.or(whole) {
                 return self.dispatch_range_style(id, args, from, to, selection, session);
+            }
+            // An empty box set one way: its style takes it (the arms below only flip).
+            if on_arg(args).is_some() {
+                let targets = command_targets(session, selection, id, Needs::Text)?;
+                let ops = Self::plan_each(id, args, &targets, selection.slide_index, session)?;
+                return self.run_ops(id, &ops, session);
             }
         }
 
@@ -2342,7 +2486,13 @@ impl PptxCommandSurface {
                 }
                 // The buttons are toggles: when every touched paragraph already shows the kind (own or inherited)
                 // the list goes off for them, otherwise it goes on for all of them.
-                let kind = {
+                let kind = if let Some(on) = on_arg(args) {
+                    if on {
+                        pressed
+                    } else {
+                        "none"
+                    }
+                } else {
                     let el = session
                         .host
                         .slide(selection.slide_index)
@@ -2364,6 +2514,34 @@ impl PptxCommandSurface {
                     patch["endParagraph"] = json!(to);
                 }
                 self.run_shape_op("setShapeBullets", &patch, session)
+            }
+            "home.move-paragraph-up" | "home.move-paragraph-down" => {
+                let (Some(from), Some(to)) = paragraph_range_args(id, args)? else {
+                    return Err(EditError::refused(
+                        "paragraph_needed",
+                        format!("{id}: name the paragraphs (fromParagraph, toParagraph)"),
+                    ));
+                };
+                let element_id = selection.primary_id().ok_or_else(|| {
+                    EditError::refused("no_selection", format!("{id} needs a selected shape"))
+                })?;
+                let slide = selection.slide_index;
+                let up = id == "home.move-paragraph-up";
+                // At the top or the bottom there is nothing to pass, and no step to undo.
+                let last = session
+                    .host
+                    .slide(slide)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                    .map(|el| crate::edit::text::paragraph_count(el) as u32);
+                if (up && from == 0) || (!up && last == Some(to + 1)) {
+                    return Ok(());
+                }
+                session
+                    .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                        host.move_paragraphs(slide, element_id, from as usize, to as usize, up)
+                    })
+                    .map(|_| ())
             }
             "home.grow-font" | "home.shrink-font" => {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
@@ -2740,17 +2918,24 @@ impl PptxCommandSurface {
                 if !self.registry.is_enabled("duplicateShape") {
                     return Err(EditError::unsupported("home.duplicate"));
                 }
-                // Every selected shape is copied in one history step; the copies become the selection.
+                // Every selected shape is copied in one history step; the copies become the selection. Copies just
+                // made and moved into place are copied on with the same spacing.
                 let slide = selection.slide_index;
                 let ids = selection.element_ids.clone();
-                let sources: Vec<(String, Option<(f64, f64)>)> =
-                    ids.into_iter().map(|id| (id, None)).collect();
+                let from = top_lefts(session, slide, &ids);
+                let places = self.duplicate_places(slide, &ids, session);
+                let sources: Vec<(String, Option<(f64, f64)>)> = ids
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, id)| (id, places.as_ref().map(|p| p[i])))
+                    .collect();
                 let (copies, _) = session.run(
                     "home.duplicate",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| duplicate_into(host, slide, &sources),
                 )?;
+                self.start_duplicate_run(slide, &copies, from, session);
                 selection.select(copies);
                 Ok(())
             }
@@ -2878,7 +3063,7 @@ impl PptxCommandSurface {
                 });
                 // A line drawn right to left or bottom to top: the frame plus which corner it starts at. An Arrow
                 // or Double Arrow carries its arrowheads.
-                for key in ["flipH", "flipV", "headEnd", "tailEnd"] {
+                for key in ["flipH", "flipV", "headEnd", "tailEnd", "attach"] {
                     if let (Some(flag), Some(map)) = (args.get(key), op_args.as_object_mut()) {
                         map.insert(key.to_owned(), flag.clone());
                     }
@@ -4363,6 +4548,7 @@ impl PptxCommandSurface {
         if let Some((op, _)) = ops.iter().find(|(op, _)| !self.registry.is_enabled(op)) {
             return Err(self.registry.unsupported_error(op));
         }
+        self.turned_on.set(turned_on(&ops[0].1));
         let registry = &self.registry;
         session
             .run(
@@ -4578,6 +4764,7 @@ impl PptxCommandSurface {
         if !self.registry.is_enabled(id) {
             return Err(self.registry.unsupported_error(id));
         }
+        self.turned_on.set(turned_on(args));
         let kind = kind_for_op(id);
         let scopes = vec![EditScope::Workbook];
         let registry = &self.registry;
@@ -4782,10 +4969,15 @@ impl PptxCommandSurface {
                     } else {
                         crate::edit::cell_format::ListKind::Numbered
                     };
-                    let kind = {
-                        let cell = Self::cell_of_selected_table(session, selection, id, row, col)?;
-                        crate::edit::cell_format::toggled_kind(cell, pressed, from, to)
-                            .map_err(|message| EditError::Other { message })?
+                    let kind = match on_arg(args) {
+                        Some(true) => pressed,
+                        Some(false) => crate::edit::cell_format::ListKind::None,
+                        None => {
+                            let cell =
+                                Self::cell_of_selected_table(session, selection, id, row, col)?;
+                            crate::edit::cell_format::toggled_kind(cell, pressed, from, to)
+                                .map_err(|message| EditError::Other { message })?
+                        }
                     };
                     patch["listKind"] = json!(match kind {
                         crate::edit::cell_format::ListKind::Bullet => "bullet",
@@ -4953,6 +5145,7 @@ impl PptxCommandSurface {
                         let kinds = cf::touched_kinds(cell_at(at), 0, last(at)).map_err(other)?;
                         on &= kinds.iter().all(|k| *k == pressed);
                     }
+                    on = on_arg(args).map_or(on, |want| !want);
                     let kind = match (on, pressed) {
                         (true, _) => "none",
                         (false, ListKind::Numbered) => "numbered",
@@ -5018,9 +5211,11 @@ impl PptxCommandSurface {
                 ops.push((op, patch));
             }
         }
-        let Some(&(op, _)) = ops.first() else {
+        let Some((op, first)) = ops.first() else {
             return Ok(());
         };
+        self.turned_on.set(turned_on(first));
+        let op = *op;
         let registry = &self.registry;
         session
             .run(op, kind_for_op(op), vec![EditScope::Workbook], |host| {
@@ -5044,33 +5239,37 @@ fn character_format_patch(
     all: AllRunsHave<'_>,
     patch: &mut Value,
 ) -> Result<(), EditError> {
+    let flips = |has: &dyn Fn(&TextSegmentSnap) -> bool| match on_arg(args) {
+        Some(on) => Ok(on),
+        None => all(has).map(|a| !a),
+    };
     match id {
-        "home.bold" => patch["bold"] = json!(!all(&|s| s.bold)?),
-        "home.italic" => patch["italic"] = json!(!all(&|s| s.italic)?),
-        "home.underline" => patch["underline"] = json!(!all(&|s| s.underline)?),
+        "home.bold" => patch["bold"] = json!(flips(&|s| s.bold)?),
+        "home.italic" => patch["italic"] = json!(flips(&|s| s.italic)?),
+        "home.underline" => patch["underline"] = json!(flips(&|s| s.underline)?),
         "home.strikethrough" => {
-            let on = !all(&|s| s.strike)?;
+            let on = flips(&|s| s.strike)?;
             patch["strike"] = json!(on);
             if on {
                 patch["doubleStrike"] = json!(false);
             }
         }
         "home.double-strike" => {
-            let on = !all(&|s| s.double_strike)?;
+            let on = flips(&|s| s.double_strike)?;
             patch["doubleStrike"] = json!(on);
             if on {
                 patch["strike"] = json!(false);
             }
         }
         "home.small-caps" => {
-            let on = !all(&|s| s.small_caps)?;
+            let on = flips(&|s| s.small_caps)?;
             patch["smallCaps"] = json!(on);
             if on {
                 patch["allCaps"] = json!(false);
             }
         }
         "home.caps" => {
-            let on = !all(&|s| s.all_caps)?;
+            let on = flips(&|s| s.all_caps)?;
             patch["allCaps"] = json!(on);
             if on {
                 patch["smallCaps"] = json!(false);
@@ -5082,8 +5281,8 @@ fn character_format_patch(
             } else {
                 crate::edit::text::BASELINE_SUBSCRIPT
             };
-            let on = all(&|s| s.baseline == Some(want))?;
-            patch["baseline"] = json!(if on { 0 } else { want });
+            let on = flips(&|s| s.baseline == Some(want))?;
+            patch["baseline"] = json!(if on { want } else { 0 });
         }
         "home.font-name" => {
             patch["typeface"] = match typeface_arg(args)? {
@@ -7514,6 +7713,21 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "deleteSlide" | "duplicateSlide" | "reorderSlide" => ChangeKind::Structure,
         _ => ChangeKind::Other,
     }
+}
+
+/// The top-left of each of `ids`; `None` when one of them is not a top-level shape of the slide.
+pub(crate) fn top_lefts(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[String],
+) -> Option<Vec<(f64, f64)>> {
+    let slide = session.host.slide(slide).ok()?;
+    ids.iter()
+        .map(|id| {
+            let el = slide.elements.iter().find(|e| e.id == *id)?;
+            Some((el.x, el.y))
+        })
+        .collect()
 }
 
 /// Copy each of `sources` (shape id, and where the copy's top-left goes: `None` keeps the duplicate nudge) inside

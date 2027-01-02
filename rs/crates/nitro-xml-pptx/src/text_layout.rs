@@ -1233,12 +1233,7 @@ fn collect_paint_runs(
                     hyperlink_tooltip,
                     hyperlink_target: r_pr
                         .and_then(|rp| child_local(rp, "hlinkClick", ns::A))
-                        .and_then(|h| {
-                            h.attrs
-                                .iter()
-                                .find(|a| a.local == "id" && a.ns.as_deref() == Some(ns::R))
-                        })
-                        .map(|a| a.value.clone()),
+                        .and_then(crate::edit::slide_link::link_ref),
                     line_break: false,
                     baseline_shift: resolve_baseline_shift(resolved.baseline_hundredths),
                     run_spacing_hundredths: r_pr

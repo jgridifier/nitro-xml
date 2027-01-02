@@ -686,6 +686,16 @@ impl PptxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        if nitro_xml_pptx::editor::undo_names::bare_id(id) == "edit.repeat" {
+            return self.repeat_last(id);
+        }
+        let before = self.history_position();
+        let effect = self.run_chrome(id)?;
+        self.note_command(id, before)?;
+        Ok(effect)
+    }
+
+    fn run_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
         // The viewer appends `@text` to a clipboard command while text is being edited: it then
         // acts on the shape's text, otherwise on the selected shapes themselves.
@@ -716,6 +726,8 @@ impl PptxState {
                 ("home.font-size", serde_json::json!({ "size": size }))
             })
         };
+        // A toggle set one way: `home.bold=on`, `home.bullets=off`.
+        let font_args = font_args.or_else(|| crate::pptx_repeat::toggle_args(id));
         // The colour pickers do the same: `home.font-color=C00000`, `home.shape-fill=scheme:accent1:75000:25000`,
         // `home.shape-fill=none`, `home.shape-outline=weight:1.5`, `home.shape-dash=sysDash`.
         let font_args = font_args.or_else(|| colour_args(id));
@@ -897,6 +909,7 @@ impl PptxState {
         if matches!(id, "home.cut" | "home.copy" | "home.paste") {
             return self.clipboard_command(id, text_mode);
         }
+        let caret_shift = self.paragraph_move_shift(id, &font_args);
         let history_move = matches!(id, "edit.undo" | "edit.redo");
         if !history_move {
             self.cell_redo.clear();
@@ -918,6 +931,10 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
+        // The caret goes with the paragraph it is in.
+        if let Some(caret) = self.text_caret.as_mut() {
+            caret.offset = caret.offset.saturating_add_signed(caret_shift);
+        }
         // An edit ends a cell range, which names cells as they were; the alignments, Shading, Borders, Cell Size,
         // Cell Margins and the text formats leave the cells selected.
         if !id.starts_with("tablelayout.anchor-") && !cell_design && text_cells.is_none() {
@@ -938,9 +955,46 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
+    /// How far the text of the paragraphs a Move Paragraph command names moves, in code points: the length of the
+    /// paragraph it passes, with its break. 0 at the top or bottom, and for every other command.
+    fn paragraph_move_shift(&self, id: &str, args: &Value) -> isize {
+        let up = match id {
+            "home.move-paragraph-up" => true,
+            "home.move-paragraph-down" => false,
+            _ => return 0,
+        };
+        let n = |k: &str| args.get(k).and_then(Value::as_u64).map(|n| n as usize);
+        let passed = if up {
+            n("fromParagraph").and_then(|p| p.checked_sub(1))
+        } else {
+            n("toParagraph").map(|p| p + 1)
+        };
+        let Some((passed, edit)) = passed.zip(self.edit.as_ref()) else {
+            return 0;
+        };
+        let text = edit
+            .selection
+            .primary_id()
+            .and_then(|shape| self.shape_text_on_slide(edit.selection.slide_index, shape))
+            .unwrap_or_default();
+        let len = text
+            .split('\n')
+            .nth(passed)
+            .map_or(0, |line| line.chars().count() as isize + 1);
+        if up {
+            -len
+        } else {
+            len
+        }
+    }
+
     /// `home.space-before` and `home.space-after` as the `home.paragraph` command they stand for: 12 pt of space, or none
     /// when every paragraph they act on has 12 pt already. `None` for any other command.
-    fn space_command(&mut self, id: &str, at: Option<&str>) -> Result<Option<String>, String> {
+    pub(crate) fn space_command(
+        &mut self,
+        id: &str,
+        at: Option<&str>,
+    ) -> Result<Option<String>, String> {
         let before = match id {
             "home.space-before" => true,
             "home.space-after" => false,
@@ -1191,45 +1245,9 @@ impl PptxState {
         at: &str,
         in_cell: Option<(u32, u32)>,
     ) -> Result<Value, String> {
-        let characters = matches!(
-            id,
-            "home.bold"
-                | "home.italic"
-                | "home.underline"
-                | "home.strikethrough"
-                | "home.double-strike"
-                | "home.small-caps"
-                | "home.caps"
-                | "home.subscript"
-                | "home.superscript"
-                | "home.font-name"
-                | "home.font-size"
-                | "home.font-color"
-                | "home.grow-font"
-                | "home.shrink-font"
-                | "home.highlight"
-                | "home.char-spacing"
-                | "home.change-case"
-                | "home.clear-format"
-                | "insert.link"
-        );
-        if !characters
-            && !matches!(
-                id,
-                "home.indent"
-                    | "home.outdent"
-                    | "home.align-left"
-                    | "home.align-center"
-                    | "home.align-right"
-                    | "home.align-justify"
-                    | "home.bullets"
-                    | "home.numbering"
-                    | "home.line-spacing"
-                    | "home.paragraph"
-            )
-        {
+        let Some(characters) = crate::pptx_repeat::range_kind(id) else {
             return Err(format!("{id} does not take a text range"));
-        }
+        };
         let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
         let (from, to) = at.split_once(':').ok_or_else(bad)?;
         let from: usize = from.parse().map_err(|_| bad())?;
@@ -1272,6 +1290,12 @@ impl PptxState {
         if characters {
             return Ok(serde_json::json!({ "rangeFrom": from, "rangeTo": to }));
         }
+        // A paragraph selected with its break (a triple-click) moves alone: the selection only touches the next one.
+        let to = if id.starts_with("home.move-paragraph-") && to > from && flat[to - 1] == '\n' {
+            to - 1
+        } else {
+            to
+        };
         let para = |offset: usize| flat[..offset].iter().filter(|c| **c == '\n').count();
         Ok(serde_json::json!({ "fromParagraph": para(from), "toParagraph": para(to) }))
     }
@@ -1836,6 +1860,7 @@ impl PptxState {
             return Err("apply_geometry_batch: no edits".to_string());
         }
         self.sync_editor_selection();
+        let (from, before) = (self.place_of(&parsed[0].1), self.history_position());
         let edit = self
             .edit
             .as_mut()
@@ -1843,6 +1868,7 @@ impl PptxState {
         self.fit_edited = true;
         edit.dispatch_batch("patchShapeGeometry", &parsed)
             .map_err(|e| e.to_string())?;
+        self.note_geometry(&parsed[0].1, from, before);
         self.notes_run = None;
         self.pull_editor_selection();
         Ok(OfficeEffect::Applied)
@@ -1884,12 +1910,14 @@ impl PptxState {
             ));
         }
         self.sync_editor_selection();
+        let before = self.history_position();
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         edit.duplicate_shapes_at(&placements)
             .map_err(|e| e.to_string())?;
+        self.note_command("home.duplicate", before)?;
         self.notes_run = None;
         self.pull_editor_selection();
         Ok(OfficeEffect::Applied)
@@ -1922,12 +1950,16 @@ impl PptxState {
         self.text_edited |= command == "setShapeText";
         self.fit_edited = true;
         let before = self.done_len();
+        let (from, position) = (self.place_of(&args), self.history_position());
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         edit.dispatch_command(&command, &args)
             .map_err(|e| e.to_string())?;
+        if command == "patchShapeGeometry" {
+            self.note_geometry(&args, from, position);
+        }
         if command == "setNotesText" {
             let continues =
                 merge_notes && notes_slide.is_some() && self.notes_run == notes_slide.zip(before);
@@ -2065,6 +2097,11 @@ impl PptxState {
         let Some(plan) = incr.plan(host, self.pres.slide_paths(), original)? else {
             return Ok(false);
         };
+        for (i, _) in &plan.parts {
+            let links =
+                nitro_xml_pptx::edit::slide_link::session_links(&host.slides[*i], &host.slides);
+            self.pres.add_session_links(links);
+        }
         let slides = crate::pptx_incr::parse_plan(&mut self.pres, &plan)?;
         // The view is rebuilt: nothing below fails.
         let texts_before = self.autofit_before_refresh();
@@ -2240,6 +2277,10 @@ impl PptxState {
     /// reverts both; otherwise (another edit ran first) it is its own step, never dropped, so a
     /// save never carries a stale `a:ext/@cy`. Returns the applied edit specs.
     pub(crate) fn commit_resolved_refits(&mut self) -> Result<Vec<String>, String> {
+        self.keep_repeat(Self::commit_refits)
+    }
+
+    fn commit_refits(&mut self) -> Result<Vec<String>, String> {
         let mut specs = Vec::new();
         for (slide, id, change) in self.sp_autofit.take_resolved() {
             let mark = self.refit_marks.remove(&(slide, id.clone()));
@@ -4101,6 +4142,7 @@ impl PptxState {
             &ids,
             self.touched_text_range(),
         )
+        .and_then(|link| nitro_xml_pptx::edit::slide_link::shown(&link, &edit.session.host.slides))
         .unwrap_or_default());
         // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
         let hidden_list = hidden
@@ -4964,6 +5006,54 @@ impl PptxState {
             }
         };
         self.editor_ids(slide, &host, false)
+    }
+
+    /// The shapes of the shown slide a line can attach to, back to front, in slide pixels: `{ schema: 1, shapes:
+    /// [[left, top, right, bottom, x0, y0, x1, y1, ...]] }`, the box the shape fills and then its connection points.
+    pub fn sites_json(&mut self) -> Value {
+        let active = self.active;
+        let shapes: Vec<Vec<f64>> = self
+            .pres
+            .slide(active)
+            .map(|s| nitro_xml_pptx::edit::connect::targets(s.own_elements()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| {
+                let f = t.frame;
+                let (x0, y0, x1, y1) =
+                    nitro_xml_pptx::editor::align::aabb(f.x, f.y, f.width, f.height, f.rotation);
+                let mut row = vec![x0, y0, x1, y1];
+                row.extend(t.points.into_iter().flat_map(|(x, y)| [x, y]));
+                row
+            })
+            .collect();
+        serde_json::json!({ "schema": 1, "shapes": shapes })
+    }
+
+    /// Each slide's title, for the Link dialog's list of slides: `{ schema: 1, titles: ["Agenda", ""] }`.
+    pub fn slide_titles_json(&self) -> Value {
+        let titles: Vec<String> = self
+            .edit
+            .iter()
+            .flat_map(|e| &e.session.host.slides)
+            .map(|s| {
+                let title = s.elements.iter().find(|e| {
+                    let type_ = match (&e.placeholder, &e.loaded_ph) {
+                        (Some(ph), _) => Some(ph.type_.as_str()),
+                        (None, Some(ph)) => ph.type_.as_deref(),
+                        _ => None,
+                    };
+                    matches!(type_, Some("title" | "ctrTitle"))
+                });
+                title
+                    .map(shape_plain)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        serde_json::json!({ "schema": 1, "titles": titles })
     }
 
     /// The current slide's shapes for the Selection Pane, front to back (the top of the pane is the front of the

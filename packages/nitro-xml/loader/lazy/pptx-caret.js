@@ -1426,6 +1426,13 @@ export function attach(el) {
     // Alt+Left / Alt+Right rotate the selected shape (browser Back otherwise): the default is cancelled here, at once,
     // because the shortcut lookup that decides what the key does is asynchronous and the page would be gone by then.
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) e.preventDefault();
+    // F4 does the last action again on what is selected now (the engine knows what that was).
+    if (e.key === "F4" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      el.shellAction("cmd", "edit.repeat").then(() => el._tick(), (err) => el._fail && el._fail(err));
+      return;
+    }
     // New Slide joins the queue of typed keys at once: behind the asynchronous shortcut lookup, the characters typed next
     // went to the old slide.
     if ((mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && /^m$/i.test(e.key)) {
@@ -1605,6 +1612,15 @@ export function attach(el) {
       }
     }
 
+    // Alt+Shift+Up / Down: the paragraphs the caret or the selection touches change places with the one above or below.
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing && (e.key === "ArrowUp" || e.key === "ArrowDown") && editing && caret) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (splitCell(caret.shapeId)) return; // a cell keeps its paragraphs in order
+      el.shellAction("cmd", e.key === "ArrowUp" ? "home.move-paragraph-up" : "home.move-paragraph-down").then(() => el._tick(), (err) => el._fail && el._fail(err));
+      return;
+    }
+
     // Handle caret navigation within a text box directly (pptx type_key treats
     // Arrow keys as slide navigation and ignores Home/End). Arrows move the caret
     // (Shift+Arrow extends the text selection) only while editing text; a single
@@ -1740,7 +1756,7 @@ export function attach(el) {
   /** Every format command: the selection the user made is still theirs afterwards. */
   // Commands that add an object, which is then what is selected.
   const INSERTS_OBJECT = /^insert\.(chart|smartart|wordart|equation|shape|picture|media)\b/;
-  const KEEPS_SELECTION = /^insert\.link=|^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
+  const KEEPS_SELECTION = /^insert\.link=|^edit\.repeat|^home\.move-paragraph|^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
   /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
   const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets(=[\w-]+|=\{.*\})?|numbering(=\w+|=\{.*\})?|line-spacing(=[\d.]+)?|paragraph(=[\w.:;-]+)?)$/;
   // The ribbon asks, as a Line Spacing menu opens, what the selection's paragraphs show: say where the selection is
@@ -1766,6 +1782,11 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Ctrl+Y and F4 with an undone step are a redo, which moves the caret like any other.
+    if (op === "cmd" && arg === "edit.repeat") {
+      const redo = el._ch && el._ch.querySelector('[data-a="cmd"][data-g="edit.redo"]');
+      if (redo && !redo.disabled && redo.getAttribute("aria-disabled") !== "true") arg = "edit.redo";
+    }
     // Ctrl+K (#558) names no address: open Insert Hyperlink over the ribbon, which sends `insert.link=<address>`.
     const ribbon = op === "cmd" && arg === "insert.link" && editable() && frameOf(el);
     if (ribbon) {
@@ -1780,7 +1801,8 @@ export function attach(el) {
     const characterCmd = op === "cmd" && CHARACTER_FORMATS.test(arg);
     // Format Painter copies from, and paints onto, the text range too (a word, a selection, a whole paragraph).
     const painterCmd = op === "cmd" && /^home\.(format-painter|format-copy|format-paste)$/.test(arg);
-    if (editing && caret && (paragraphCmd || characterCmd || painterCmd)) {
+    const moves = op === "cmd" && /^(home\.move-paragraph-(up|down)|edit\.repeat)$/.test(arg);
+    if (editing && caret && (paragraphCmd || characterCmd || painterCmd || moves)) {
       const [lo, hi] = selRange();
       arg = `${arg}@at:${lo}:${hi}`;
     }
@@ -1801,6 +1823,13 @@ export function attach(el) {
     if (keptSelection && editable()) {
       // Formatting changes no text, so the offsets still name the same characters.
       ({ anchor, anchorK, caret, caretK } = keptSelection);
+      if (moves) {
+        // A moved paragraph takes its selection along: the engine's caret says how far.
+        const c = await origAction("pptx-caret", "");
+        const by = c && c.k ? c.k[1] - caret.offset : 0;
+        anchor.offset += by; caret.offset += by;
+        if (by) anchorK = caretK = null;
+      }
       updateSel(); drawHighlights(); place(true);
     } else if (op === "cmd" && INSERTS_OBJECT.test(arg) && !(r && r.pe) && editable()) {
       // The new object is the selection: text edited before the command is left, so Delete and the arrows act on the object.

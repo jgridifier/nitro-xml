@@ -9,8 +9,12 @@ import { fromFrame } from "../frame-scope.js";
 
 const DEFAULT = { "text-box": [240, 48], shape: [200, 120], line: [200, 0] };
 const DRAG_PX = 4;
+/** Screen px within which the end of a line jumps to a shape's connection point (`SITE_PX` in the engine). */
+const SITE_PX = 10;
 const BAND_LINE =
   "position:fixed;z-index:40;pointer-events:none;box-sizing:border-box;height:0;border-top:1px dashed var(--acc,currentColor);transform-origin:0 0";
+const DOT =
+  "position:fixed;z-index:41;pointer-events:none;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--acc,#0f6cbd)";
 const BAND =
   "position:fixed;z-index:40;pointer-events:none;box-sizing:border-box;border:1px dashed var(--acc,currentColor);background:transparent";
 
@@ -33,6 +37,15 @@ export function armPlacement(el, kind, touched, now, ends) {
   const on = (t, type, fn, opts) => t.addEventListener(type, fn, { ...opts, signal: ac.signal });
   let band = null;
   let start = null;
+  let shapes = [];
+  let dots = null;
+  // The shapes a line can attach to; until they are here (or without them) it is drawn free.
+  const d = el._d;
+  if (isLine && d && d._request)
+    d._request("sa", () => d._worker.postMessage({ type: "sa", op: "pptx-sites", arg: "" })).then(
+      (msg) => (shapes = JSON.parse(msg.result).shapes),
+      () => {},
+    );
   const prevCursor = el.style.cursor;
   el.style.cursor = "crosshair";
   el.dataset.placing = kind;
@@ -40,6 +53,7 @@ export function armPlacement(el, kind, touched, now, ends) {
   const end = () => {
     ac.abort();
     band && band.remove();
+    dots && dots.remove();
     el.style.cursor = prevCursor;
     delete el.dataset.placing;
   };
@@ -49,6 +63,30 @@ export function armPlacement(el, kind, touched, now, ends) {
     const r = s.getBoundingClientRect();
     const k = r.width / s.offsetWidth;
     return { x: (x - r.left) / k, y: (y - r.top) / k, w: s.offsetWidth, h: s.offsetHeight };
+  };
+  /**
+   * The connection point a line end at client point `e` jumps to (`null` when none is near), in slide and client px. The
+   * points of the shape it is over show as dots, as in PowerPoint; Alt (Command on a Mac) draws free.
+   */
+  const aim = (e) => {
+    const free = el._nxMacModifier ? e.metaKey : e.altKey;
+    const r = !free && shapes.length && stage() ? stage().getBoundingClientRect() : null;
+    const aimed = r && aimAt(shapes, toSlide(e.clientX, e.clientY), (SITE_PX * stage().offsetWidth) / r.width);
+    const client = (p) => [r.left + (p[0] * r.width) / stage().offsetWidth, r.top + (p[1] * r.height) / stage().offsetHeight];
+    dots && dots.remove();
+    dots = null;
+    if (!aimed) return null;
+    dots = document.createElement("div");
+    dots.dataset.testid = "connection-points";
+    for (const p of aimed.points) {
+      const [x, y] = client(p);
+      const dot = dots.appendChild(document.createElement("i"));
+      dot.style.cssText = `${DOT};left:${x}px;top:${y}px`;
+    }
+    document.body.appendChild(dots);
+    if (!aimed.hit) return null;
+    const [cx, cy] = client(aimed.hit);
+    return { x: aimed.hit[0], y: aimed.hit[1], cx, cy };
   };
   /** The release point of a line drawn from `a` to `p`; Shift pulls it onto the nearest 45 degree ray (PowerPoint). */
   const lineEnd = (a, p, shift) => {
@@ -80,7 +118,7 @@ export function armPlacement(el, kind, touched, now, ends) {
     }
     return [x, y, x, y];
   };
-  const commit = async (x0, y0, x1, y1, shift) => {
+  const commit = async (x0, y0, x1, y1, shift, attach) => {
     const s = stage();
     const w = s.offsetWidth;
     const h = s.offsetHeight;
@@ -102,6 +140,7 @@ export function armPlacement(el, kind, touched, now, ends) {
         height: Math.abs(by - ay),
         flipH: bx < ax,
         flipV: by < ay,
+        ...(attach && dragged ? { attach } : {}),
         ...(ends && ends.headEnd ? { headEnd: ends.headEnd } : {}),
         ...(ends && ends.tailEnd ? { tailEnd: ends.tailEnd } : {}),
       };
@@ -144,7 +183,8 @@ export function armPlacement(el, kind, touched, now, ends) {
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
       e.preventDefault();
       e.stopPropagation();
-      start = { ...toSlide(e.clientX, e.clientY), cx: e.clientX, cy: e.clientY };
+      const site = isLine ? aim(e) : null;
+      start = { ...toSlide(e.clientX, e.clientY), cx: e.clientX, cy: e.clientY, ...site, site };
       band = document.createElement("div");
       band.style.cssText = BAND;
       document.body.appendChild(band);
@@ -156,10 +196,11 @@ export function armPlacement(el, kind, touched, now, ends) {
     el,
     "pointermove",
     (e) => {
+      const site = isLine ? aim(e) : null;
       if (!start) return;
       if (isLine) {
         // The band is the line itself: from the press point, turned and sized to the (constrained) release point.
-        const end = lineEnd({ x: start.cx, y: start.cy }, { x: e.clientX, y: e.clientY }, e.shiftKey);
+        const end = site ? { x: site.cx, y: site.cy } : lineEnd({ x: start.cx, y: start.cy }, { x: e.clientX, y: e.clientY }, e.shiftKey);
         const dx = end.x - start.cx;
         const dy = end.y - start.cy;
         band.style.cssText = BAND_LINE;
@@ -186,9 +227,10 @@ export function armPlacement(el, kind, touched, now, ends) {
       e.preventDefault();
       e.stopPropagation();
       const a = start;
-      const b = toSlide(e.clientX, e.clientY);
+      const site = isLine ? aim(e) : null;
+      const b = site || toSlide(e.clientX, e.clientY);
       end();
-      void commit(a.x, a.y, b.x, b.y, e.shiftKey).catch(fail);
+      void commit(a.x, a.y, b.x, b.y, e.shiftKey && !site, a.site ? (site ? "both" : "start") : site && "end").catch(fail);
     },
     { capture: true },
   );
@@ -220,4 +262,18 @@ export function armPlacement(el, kind, touched, now, ends) {
     void commit(...middle()).catch(fail);
   }
   return end;
+}
+
+/**
+ * The front-most of `shapes` (`[left, top, right, bottom, x0, y0, x1, y1, ...]`, back to front) that slide point `at` is on
+ * or within `reach` of: its connection points, and the nearest of them when it is within `reach`.
+ */
+export function aimAt(shapes, at, reach) {
+  const over = shapes.findLast((s) => at.x >= s[0] - reach && at.y >= s[1] - reach && at.x <= s[2] + reach && at.y <= s[3] + reach);
+  if (!over) return null;
+  const points = [];
+  for (let i = 4; i < over.length; i += 2) points.push([over[i], over[i + 1]]);
+  const away = (p) => Math.hypot(p[0] - at.x, p[1] - at.y);
+  const hit = points.reduce((a, b) => (away(b) < away(a) ? b : a));
+  return { points, hit: away(hit) <= reach ? hit : null };
 }

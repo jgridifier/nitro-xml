@@ -767,6 +767,15 @@
               "flipV": {
                 "type": "boolean",
                 "description": "a:xfrm/@flipV: a line starts at the frame's bottom edge."
+              },
+              "attach": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "end",
+                  "both"
+                ],
+                "description": "Attach this end of a line (or both) to the nearest connection point of a shape within 10 px. It then follows that shape and is saved as a:stCxn / a:endCxn."
               }
             }
           }
@@ -863,6 +872,15 @@
               "flipV": {
                 "type": "boolean",
                 "description": "A line drawn bottom to top starts at the frame's bottom edge (a:xfrm/@flipV)."
+              },
+              "attach": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "end",
+                  "both"
+                ],
+                "description": "Attach this end of a line (or both) to the nearest connection point of a shape within 10 px. It then follows that shape and is saved as a:stCxn / a:endCxn."
               },
               "headEnd": {
                 "$ref": "#/$defs/lineEnd"

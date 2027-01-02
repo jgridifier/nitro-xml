@@ -106,6 +106,8 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.italic | Italic | — | no |
 | home.layout | Layout | — | no |
 | home.line-spacing | Line Spacing | — | no |
+| home.move-paragraph-down | Move Paragraph Down | — | no |
+| home.move-paragraph-up | Move Paragraph Up | — | no |
 | home.numbering | Numbering | — | no |
 | home.outdent | Decrease Indent | — | no |
 | home.paragraph | Paragraph | — | no |

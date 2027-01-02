@@ -67,6 +67,8 @@ async function typeAtEnd(page, text) {
 		const r = line.getBoundingClientRect();
 		return { x: r.x + Math.min(120, r.width / 2), y: r.y + r.height / 2 };
 	});
+	// The slips are typed for the spelling check: AutoCorrect (docx-autocorrect.mjs) would mend them first.
+	await page.evaluate(() => document.querySelector('nitro-docx').setAttribute('autocorrect', 'off'));
 	await page.mouse.click(pt.x, pt.y);
 	await page.waitForTimeout(350);
 	await page.keyboard.type(text, { delay: 30 });

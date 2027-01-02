@@ -236,6 +236,7 @@ fn rewrite_document(
         .collect();
     dedupe_nested_ids(sp_tree, &mut units, &mut renames, &aliased);
     remap_copied_connectors(&mut units, &renames, &copy_info);
+    write_glue(&mut units, &slide.elements);
     // Animations name shapes by their final cNvPr id, so map each element to the id it is written with.
     let targets: HashMap<String, super::animation_xml::Target> = if slide.animations_dirty {
         slide
@@ -1094,8 +1095,11 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
     // `text` is the loader's summary, where a paragraph break and an `a:br` both read `\n`; the typed text tells them apart.
+    // Paragraphs moved past each other (Alt+Shift+Up / Down) are written anew even when they read the same.
+    let moved = el.para_src.windows(2).any(|w| w[0] > w[1]);
     let text_changed = el.text.is_some()
-        && (el.text != el.orig_text
+        && (moved
+            || el.text != el.orig_text
             || el.orig_stored_text.as_ref().is_some_and(|orig| {
                 *orig != crate::edit::shapes::stored_text_of(&el.text_segments)
             }));
@@ -1158,6 +1162,10 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
                 wanted
             ));
         }
+        apply_run_styles(shape, el, &rebuilt);
+    } else if moved {
+        // Each run is where the text writer put it, not where it was in the file.
+        let rebuilt = node_segments(shape);
         apply_run_styles(shape, el, &rebuilt);
     } else {
         apply_run_styles(shape, el, &segments_before);
@@ -1345,14 +1353,27 @@ fn apply_shape_link(shape: &mut Element, el: &EditableElement) {
     };
     remove_children(c_nv, ns::A, &["hlinkClick"]);
     if !url.is_empty() {
-        let mut link = elem(ns::A, "hlinkClick");
-        link.attrs.push(Attr {
-            ns: Some(ns::R.into()),
-            local: "id".to_owned(),
-            value: link_rel_id(url),
-        });
-        c_nv.children.insert(0, Node::Element(link));
+        c_nv.children.insert(0, Node::Element(link_click(url)));
     }
+}
+
+/// The `a:hlinkClick` of a link to `url`. One to the next, previous, first or last slide has an action and no target.
+fn link_click(url: &str) -> Element {
+    use crate::edit::slide_link::{action_of, SLIDE_JUMP};
+    let action = action_of(url);
+    let mut link = elem(ns::A, "hlinkClick");
+    link.attrs.push(Attr {
+        ns: Some(ns::R.into()),
+        local: "id".to_owned(),
+        value: match action.as_deref() {
+            None | Some(SLIDE_JUMP) => link_rel_id(url),
+            Some(_) => String::new(),
+        },
+    });
+    if let Some(action) = action {
+        set_attr(&mut link, "action", &action);
+    }
+    link
 }
 
 /// Change Picture (#1424): a picture loaded from the file whose image was replaced points its `a:blip` at the new
@@ -3796,15 +3817,7 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
     if style.link != base.link {
         match style.link.as_deref() {
             Some("") => remove_children(rpr, ns::A, &["hlinkClick"]),
-            Some(url) => {
-                let mut link = elem(ns::A, "hlinkClick");
-                link.attrs.push(Attr {
-                    ns: Some(ns::R.into()),
-                    local: "id".to_owned(),
-                    value: link_rel_id(url),
-                });
-                set_rpr_child(rpr, &["hlinkClick"], link);
-            }
+            Some(url) => set_rpr_child(rpr, &["hlinkClick"], link_click(url)),
             None => {}
         }
     }
@@ -4662,6 +4675,86 @@ fn remap_copied_connectors(
                     .and_then(|(j, _)| finals.get(j).copied().flatten())
             });
         }
+    }
+}
+
+/// Write what each line is attached to where an edit changed it: `a:stCxn` / `a:endCxn` with the id the shape is saved
+/// with. The members of a group are written too, when they line up with the model's.
+fn write_glue(units: &mut [Element], elements: &[EditableElement]) {
+    fn changed(el: &EditableElement) -> bool {
+        (0..2).any(|k| wanted(el, k) != file_ref(el, k)) || el.children.iter().any(changed)
+    }
+    fn wanted(el: &EditableElement, k: usize) -> Option<(&str, u32)> {
+        el.glue[k].as_ref().map(|g| (g.to.as_str(), g.site))
+    }
+    fn file_ref(el: &EditableElement, k: usize) -> Option<(&str, u32)> {
+        el.file_glue[k].as_ref().map(|(to, i)| (to.as_str(), *i))
+    }
+    /// How many shapes of its own the group `node` has.
+    fn members(node: &Element) -> usize {
+        let shape =
+            |c: &&Node| matches!(c, Node::Element(e) if SHAPE_LOCALS.contains(&e.local.as_str()));
+        node.children.iter().filter(shape).count()
+    }
+    fn ids<'a>(unit: &Element, el: &'a EditableElement, out: &mut HashMap<&'a str, String>) {
+        if let Some(id) = cnv_pr_ref(unit).and_then(|c| attr(c, "id")) {
+            out.insert(&el.id, id.to_owned());
+        }
+        if unit.local == "grpSp" && members(unit) == el.children.len() {
+            let shapes = unit.children.iter().filter_map(|c| match c {
+                Node::Element(e) if SHAPE_LOCALS.contains(&e.local.as_str()) => Some(e),
+                _ => None,
+            });
+            for (node, child) in shapes.zip(&el.children) {
+                ids(node, child, out);
+            }
+        }
+    }
+    fn write(unit: &mut Element, el: &EditableElement, ids: &HashMap<&str, String>) {
+        if unit.local == "grpSp" {
+            if members(unit) == el.children.len() {
+                let shapes = unit.children.iter_mut().filter_map(|c| match c {
+                    Node::Element(e) if SHAPE_LOCALS.contains(&e.local.as_str()) => Some(e),
+                    _ => None,
+                });
+                for (node, child) in shapes.zip(&el.children) {
+                    write(node, child, ids);
+                }
+            }
+            return;
+        }
+        let Some(nv) =
+            child_mut(unit, "nvCxnSpPr", ns::P).and_then(|nv| child_mut(nv, "cNvCxnSpPr", ns::P))
+        else {
+            return;
+        };
+        for (k, tag) in ["stCxn", "endCxn"].into_iter().enumerate() {
+            let want = wanted(el, k);
+            if want == file_ref(el, k) {
+                continue;
+            }
+            remove_children(nv, ns::A, &[tag]);
+            let Some((id, site)) = want.and_then(|(to, site)| Some((ids.get(to)?, site))) else {
+                continue;
+            };
+            let mut end = elem(ns::A, tag);
+            set_attr(&mut end, "id", id);
+            set_attr(&mut end, "idx", &site.to_string());
+            // After the locks, the start before the end.
+            let before = |c: &Node| matches!(c, Node::Element(e) if e.local == "cxnSpLocks" || (k == 1 && e.local == "stCxn"));
+            let at = nv.children.iter().rposition(before).map_or(0, |i| i + 1);
+            nv.children.insert(at, Node::Element(end));
+        }
+    }
+    if !elements.iter().any(changed) {
+        return;
+    }
+    let mut final_ids = HashMap::new();
+    for (unit, el) in units.iter().zip(elements) {
+        ids(unit, el, &mut final_ids);
+    }
+    for (unit, el) in units.iter_mut().zip(elements) {
+        write(unit, el, &final_ids);
     }
 }
 

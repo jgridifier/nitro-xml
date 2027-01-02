@@ -806,6 +806,9 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
 /// Ctrl+M is New Slide here, not Word's Increase Indent (#527).
 /// Ctrl+G is Group here, not Excel's Go To (#713).
 const PPTX_SHORTCUTS: &[Shortcut] = &[
+    // Before the shared Redo row: with nothing to redo, Ctrl+Y repeats the last action, as F4 does.
+    cmd(&["F4", "Mod+Y"], "Repeat, or redo", "edit.repeat"),
+    cmd(&["Mod+K"], "Link", "insert.link"),
     cmd(&["Mod+M"], "New Slide", "insert.slide"),
     cmd(&["Mod+D"], "Duplicate", "home.duplicate"),
     cmd(&["Mod+A"], "Select All", "home.select-all"),
@@ -837,7 +840,7 @@ const PPTX_SHORTCUTS: &[Shortcut] = &[
 pub fn shortcut_tables(format: &str) -> [&'static [Shortcut]; 2] {
     match format {
         "docx" => [OFFICE_SHORTCUTS, WORD_SHORTCUTS],
-        "pptx" => [OFFICE_SHORTCUTS, PPTX_SHORTCUTS],
+        "pptx" => [PPTX_SHORTCUTS, OFFICE_SHORTCUTS],
         _ => [SHORTCUTS, &[]],
     }
 }
@@ -1025,6 +1028,16 @@ mod tests {
             command_for("xlsx", "d", "KeyD", false),
             Some("home.fill-down")
         );
+    }
+
+    #[test]
+    fn pptx_link_and_repeat_keys() {
+        // Catches: Ctrl+K doing nothing in the PowerPoint editor although it has the Link dialog, and Ctrl+Y only ever
+        // redoing there, so it does nothing once the redo list is empty.
+        assert_eq!(command_for("pptx", "k", "KeyK", false), Some("insert.link"));
+        assert_eq!(command_for("pptx", "y", "KeyY", false), Some("edit.repeat"));
+        assert_eq!(command_for("pptx", "Z", "KeyZ", true), Some("edit.redo"));
+        assert_eq!(command_for("docx", "y", "KeyY", false), Some("edit.redo"));
     }
 
     #[test]

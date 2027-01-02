@@ -265,15 +265,11 @@ fn run_highlight(run: &Element) -> Option<String> {
     (val.len() == 6 && val.bytes().all(|b| b.is_ascii_hexdigit())).then(|| val.to_ascii_uppercase())
 }
 
-/// `a:rPr/a:hlinkClick/@r:id`: the relationship the run links through (resolved to its address by the package).
+/// `a:rPr/a:hlinkClick`: the relationship the run links through (resolved to its address by the package), or the slide
+/// it jumps to.
 fn run_link_id(run: &Element) -> Option<String> {
     let rpr = child_local(run, "rPr", ns::A)?;
-    let link = child_local(rpr, "hlinkClick", ns::A)?;
-    link.attrs
-        .iter()
-        .find(|a| a.local == "id" && a.ns.as_deref() == Some(ns::R))
-        .map(|a| a.value.clone())
-        .filter(|s| !s.is_empty())
+    super::slide_link::link_ref(child_local(rpr, "hlinkClick", ns::A)?)
 }
 
 fn paragraph_indent_emu(p_pr: Option<&Element>) -> Option<i64> {

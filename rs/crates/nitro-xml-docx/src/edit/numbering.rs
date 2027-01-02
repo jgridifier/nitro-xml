@@ -235,6 +235,16 @@ pub fn set_list(
     Ok(())
 }
 
+/// Start a list of `style` at this paragraph: bullets share a definition, and numbers count from 1 (`1. ` typed at its start).
+pub fn start_list(
+    host: &mut DocxHost,
+    block_index: usize,
+    style: &ListStyle,
+) -> Result<(), EditError> {
+    let num = add_list(host, style, style.is_bullet())?;
+    apply_numbering(host, block_index, num, 0)
+}
+
 /// A definition of `style`: with `reuse` one the document has, else a new one, whose numbers count from 1.
 fn add_list(host: &mut DocxHost, style: &ListStyle, reuse: bool) -> Result<u32, EditError> {
     let catalog = host

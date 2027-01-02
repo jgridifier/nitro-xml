@@ -225,7 +225,10 @@ fn save_slides(
                 clones::load_part(&mut source_pkg, part)
             })?;
             rels_changed |= added;
-            rels_changed |= add_link_rels(slide, &mut current);
+            rels_changed |= add_link_rels(slide, &slide.path, &mut current, &|id| {
+                let to = host.slides.iter().find(|s| s.id == id)?;
+                Some(to.path.clone())
+            });
             let (mut map, mut planned) =
                 plan_pictures(slide, &current, &mut used_parts, &host.media_store);
             replaced.extend(charts_xml::plan(
@@ -1632,6 +1635,55 @@ mod tests {
         )
     }
 
+    #[test]
+    fn moved_paragraphs_take_their_own_properties_along_and_undo_in_one_step() {
+        // Catches: Alt+Shift+Up / Down moving only the words, so the bullet, level, colour or the properties the model
+        // does not know stay behind with the paragraph's old place, or two paragraphs that read the same not trading
+        // their formatting at all.
+        const ONE: &str = r#"<a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="1800"/><a:t>One</a:t></a:r></a:p>"#;
+        const TWO: &str = r#"<a:p><a:pPr fontAlgn="base" indent="-342900" lvl="1" marL="342900"><a:buChar char="-"/></a:pPr><a:r><a:rPr b="1" kern="1200" lang="fr-FR"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:rPr><a:t>Same</a:t></a:r><a:r><a:rPr i="1" lang="en-US"/><a:t> text</a:t></a:r></a:p>"#;
+        const THREE: &str = r#"<a:p><a:r><a:rPr lang="de-DE" sz="900"/><a:t>Same</a:t></a:r><a:r><a:rPr lang="de-DE" sz="900"/><a:t> text</a:t></a:r></a:p>"#;
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{ONE}{TWO}{THREE}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        );
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        editor.select_elements([id]);
+        let run = |editor: &mut crate::editor::PptxEditor, dir: &str, from: u32, to: u32| {
+            editor
+                .dispatch_command(
+                    &format!("home.move-paragraph-{dir}"),
+                    &serde_json::json!({ "fromParagraph": from, "toParagraph": to }),
+                )
+                .expect("move");
+        };
+        let body = |editor: &crate::editor::PptxEditor| {
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            let xml = part_text(&saved, "ppt/slides/slide1.xml");
+            let from = xml.find("<a:p>").expect("paragraph");
+            let to = xml.find("</p:txBody>").expect("body end");
+            xml[from..to].to_owned()
+        };
+        // The second and third read the same: only their properties show that they moved.
+        run(&mut editor, "down", 1, 1);
+        assert_eq!(body(&editor), format!("{ONE}{THREE}{TWO}"));
+        // Two at once, past the first.
+        run(&mut editor, "up", 1, 2);
+        assert_eq!(body(&editor), format!("{THREE}{TWO}{ONE}"));
+        // At the top there is nothing to pass.
+        run(&mut editor, "up", 0, 1);
+        assert_eq!(editor.session.history.done().len(), 2, "and no step");
+        assert_eq!(body(&editor), format!("{THREE}{TWO}{ONE}"));
+        for _ in 0..2 {
+            editor
+                .dispatch_command("edit.undo", &serde_json::Value::Null)
+                .expect("undo");
+        }
+        assert_eq!(body(&editor), format!("{ONE}{TWO}{THREE}"));
+    }
+
     /// Slide with two shapes (2, 3), a connector (4) glued to both, and a group (5) of two shapes (6, 7).
     fn connector_group_package() -> Vec<u8> {
         let cxn = r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="4" name="Link"/><p:cNvCxnSpPr><a:stCxn id="2" idx="3"/><a:endCxn id="3" idx="1"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="600000" y="300000"/><a:ext cx="1000000" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom></p:spPr></p:cxnSp>"#;
@@ -1881,6 +1933,121 @@ mod tests {
         let (ids, st, en) = saved_refs(&editor);
         assert!(st[1] != "2" && ids.contains(&st[1]), "{st:?} in {ids:?}");
         assert!(en[1] != "3" && ids.contains(&en[1]), "{en:?} in {ids:?}");
+    }
+
+    /// Start and end of the line `id` on the first slide, to a tenth of a pixel.
+    fn line_ends(editor: &crate::editor::PptxEditor, id: &str) -> [(f64, f64); 2] {
+        let els = &editor.session.host.slides[0].elements;
+        let el = els.iter().find(|e| e.id == id).expect("line");
+        let b = crate::edit::connect::frame_of(el);
+        let tenth = |n: f64| (n * 10.0).round() / 10.0;
+        b.ends().map(|(x, y)| (tenth(x), tenth(y)))
+    }
+
+    fn run(editor: &mut crate::editor::PptxEditor, id: &str, args: serde_json::Value) {
+        editor.dispatch_command(id, &args).expect(id);
+    }
+
+    #[test]
+    fn catches_a_connector_from_the_file_staying_behind_when_its_shape_moves() {
+        // Catches: moving, aligning or resizing a shape leaving its connector where it was, the connector's other end
+        // moving too, the follow taking a second undo step, and a connector dragged away or whose shape is deleted
+        // still saved as attached.
+        let bytes = connector_group_package();
+        let open = || crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let saved = |editor: &crate::editor::PptxEditor| {
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            let xml = part_text(&saved, "ppt/slides/slide1.xml");
+            (cxn_refs(&xml, "stCxn"), cxn_refs(&xml, "endCxn"))
+        };
+        let refs = |st: &[&str], en: &[&str]| {
+            let own = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            (own(st), own(en))
+        };
+        let mut editor = open();
+        let (a, _, conn) = ids_of_kinds(&editor);
+        let was = line_ends(&editor, &conn);
+        let x = editor.session.host.slides[0].elements[0].x;
+        let at = |id: &str, x: f64, y: f64| serde_json::json!({ "slideIndex": 0, "elementId": id, "x": x, "y": y });
+        run(&mut editor, "patchShapeGeometry", at(&a, x + 40.0, 210.0));
+        let now = line_ends(&editor, &conn);
+        assert_eq!(now[1], was[1], "the other end stays");
+        assert!((now[0].0 - was[0].0 - 40.0).abs() < 0.11, "{was:?} {now:?}");
+        assert!(now[0].1 > was[0].1 + 150.0, "{was:?} {now:?}");
+        assert_eq!(saved(&editor), refs(&["2"], &["3"]));
+        run(&mut editor, "edit.undo", serde_json::Value::Null);
+        assert_eq!(line_ends(&editor, &conn), was);
+        assert_eq!(editor.session.host.slides[0].elements[0].x, x);
+
+        // The connector dragged off on its own lets go of both shapes, and no longer follows.
+        run(&mut editor, "patchShapeGeometry", at(&conn, 300.0, 300.0));
+        assert_eq!(saved(&editor), refs(&[], &[]));
+        let off = line_ends(&editor, &conn);
+        run(&mut editor, "patchShapeGeometry", at(&a, x + 40.0, 210.0));
+        assert_eq!(line_ends(&editor, &conn), off);
+
+        // A deleted shape takes its attachment with it; undo brings both back.
+        let mut editor = open();
+        editor.select_elements([a.clone()]);
+        run(&mut editor, "home.delete", serde_json::Value::Null);
+        assert_eq!(saved(&editor), refs(&[], &["3"]));
+        run(&mut editor, "edit.undo", serde_json::Value::Null);
+        run(&mut editor, "patchShapeGeometry", at(&a, x + 40.0, 210.0));
+        assert_ne!(line_ends(&editor, &conn)[0], was[0]);
+        assert_eq!(saved(&editor), refs(&["2"], &["3"]));
+    }
+
+    #[test]
+    fn catches_a_drawn_line_not_attached_in_the_saved_file() {
+        // Catches: a line drawn from one shape to another saved without `a:stCxn` / `a:endCxn`, with the ids the shapes
+        // had before the save numbered them, or attached where the user never asked; and one end dragged to another
+        // point leaving the old point in the file.
+        let bytes = connector_group_package();
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        for (id, x) in [("one", 100.0), ("two", 400.0)] {
+            let args = serde_json::json!({ "shapeType": "rect", "id": id, "x": x, "y": 300.0, "width": 100.0, "height": 60.0 });
+            run(&mut editor, "insert.shape", args);
+        }
+        // A few pixels short of the right of one and the left of two.
+        let line = serde_json::json!({
+            "shapeType": "straightConnector1", "id": "line", "x": 203.0, "y": 328.0, "width": 194.0, "height": 0.0,
+            "attach": "both",
+        });
+        run(&mut editor, "insert.shape", line);
+        assert_eq!(line_ends(&editor, "line"), [(200.0, 330.0), (400.0, 330.0)]);
+        let xml_of = |editor: &crate::editor::PptxEditor| {
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            part_text(&saved, "ppt/slides/slide1.xml")
+        };
+        let xml = xml_of(&editor);
+        let ids = cnv_pr_ids(&xml);
+        let (one, two) = (&ids[ids.len() - 3], &ids[ids.len() - 2]);
+        let ends = format!(
+            r#"<p:cNvCxnSpPr><a:stCxn id="{one}" idx="3"/><a:endCxn id="{two}" idx="1"/></p:cNvCxnSpPr>"#
+        );
+        assert!(xml.contains(&ends), "{ends} not in {xml}");
+
+        // The end goes to the bottom of two; the start keeps its point.
+        let drag = serde_json::json!({
+            "slideIndex": 0, "elementId": "line", "x": 200.0, "y": 330.0, "width": 250.0, "height": 30.0, "attach": "end",
+        });
+        run(&mut editor, "patchShapeGeometry", drag);
+        let xml = xml_of(&editor);
+        assert!(xml.contains(&format!(r#"<a:stCxn id="{one}" idx="3"/>"#)));
+        assert!(
+            xml.contains(&format!(r#"<a:endCxn id="{two}" idx="2"/>"#)),
+            "{xml}"
+        );
+
+        // Turned a quarter, two's bottom faces left.
+        let turn = serde_json::json!({ "slideIndex": 0, "elementId": "two", "rotation": 90.0 });
+        run(&mut editor, "patchShapeGeometry", turn);
+        assert_eq!(line_ends(&editor, "line")[1], (420.0, 330.0));
+
+        // Without `attach` a line that happens to touch a shape is only a line.
+        let plain = serde_json::json!({ "shapeType": "line", "id": "plain", "x": 200.0, "y": 330.0, "width": 50.0, "height": 0.0 });
+        run(&mut editor, "insert.shape", plain);
+        assert_eq!(cxn_refs(&xml_of(&editor), "stCxn").len(), 2);
     }
 
     fn timing_package() -> Vec<u8> {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// PowerPoint's AutoCorrect as you type: what is on (the engine makes the corrections, nitro_xml_pptx::autocorrect) and the
-// AutoCorrect Options dialog (Review > AutoCorrect Options). On by default, as in PowerPoint; `autocorrect="off"` on the
-// element turns it off. The choices are the browser's, not the deck's: they are kept in localStorage. Lazy.
+// PowerPoint's and Word's AutoCorrect as you type: what is on (the engine makes the corrections, nitro_xml_pptx::autocorrect)
+// and the AutoCorrect Options dialog (Review > AutoCorrect Options). On by default, as in Office; `autocorrect="off"` on the
+// element turns it off. The choices are the browser's, not the file's: they are kept in localStorage. Lazy.
 
-/** Each option, with the name PowerPoint gives it. */
+/** Each option, with the name Office gives it; `docx`: only Word has it here. */
 export const OPTIONS = [
   ["sentences", "Capitalize first letter of sentences"],
   ["initials", "Correct TWo INitial CApitals"],
@@ -12,7 +12,12 @@ export const OPTIONS = [
   ["quotes", "Straight quotes with “smart quotes”"],
   ["symbols", "Fractions (1/2) with ½, hyphens (--) with a dash"],
   ["lists", "Automatic bulleted and numbered lists"],
+  ["links", "Web and email addresses with links", "docx"],
+  ["ordinals", "Ordinals (1st) with superscript", "docx"],
+  ["borders", "Three hyphens (---) and Enter with a line", "docx"],
 ];
+/** The engine op that takes the options, by app. */
+const op = (el) => (el.localName === "nitro-docx" ? "docx-autocorrect" : "pptx-autocorrect");
 const KEY = "nitro-xml:autocorrect";
 
 /** The options saved in this browser; what is not saved is on. */
@@ -38,11 +43,11 @@ export function engineOptions(el, options = saved()) {
 export function applyAutocorrect(el, action) {
   if (!el._nxAutocorrect && typeof MutationObserver === "function" && el.isConnected) {
     el._nxAutocorrect = new MutationObserver(() => {
-      if (el.document) action("pptx-autocorrect", engineOptions(el)).catch((e) => el._emitError(e));
+      if (el.document) action(op(el), engineOptions(el)).catch((e) => el._emitError(e));
     });
     el._nxAutocorrect.observe(el, { attributes: true, attributeFilter: ["autocorrect"] });
   }
-  return action("pptx-autocorrect", engineOptions(el));
+  return action(op(el), engineOptions(el));
 }
 
 /** Review > AutoCorrect Options. */
@@ -50,6 +55,7 @@ export function openAutocorrectDialog(root, el, opener) {
   root.querySelector(".cfd")?.remove();
   const off = engineOptions(el) === "";
   const now = saved();
+  const word = el.localName === "nitro-docx";
   const box = document.createElement("div");
   box.className = "cfd";
   box.setAttribute("role", "dialog");
@@ -58,7 +64,7 @@ export function openAutocorrectDialog(root, el, opener) {
   box.dataset.testid = "autocorrect-dialog";
   box.innerHTML = `<div class="cfd-b"><h2>AutoCorrect Options</h2>
   <p style="margin:0">As you type:</p>
-  ${OPTIONS.map(([k, label]) => `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-k="${k}" data-testid="autocorrect-${k}"${now[k] ? " checked" : ""}${off ? " disabled" : ""}> ${label}</label>`).join("")}
+  ${OPTIONS.filter((o) => word || !o[2]).map(([k, label]) => `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-k="${k}" data-testid="autocorrect-${k}"${now[k] ? " checked" : ""}${off ? " disabled" : ""}> ${label}</label>`).join("")}
   <p style="margin:0">${off ? "AutoCorrect is turned off for this editor." : "Ctrl+Z right after a correction takes it back and keeps what you typed."}</p>
   <p class="cfd-e" role="alert" data-e></p>
   <div class="cfd-a"><button type="button" data-a="ok" data-testid="autocorrect-ok">OK</button><button type="button" data-a="cancel" data-testid="autocorrect-cancel">Cancel</button></div></div>`;
@@ -69,9 +75,10 @@ export function openAutocorrectDialog(root, el, opener) {
   };
   const ok = async () => {
     if (off) return close();
-    const next = Object.fromEntries([...box.querySelectorAll("[data-k]")].map((c) => [c.dataset.k, c.checked]));
+    // What this app does not show keeps its setting.
+    const next = { ...now, ...Object.fromEntries([...box.querySelectorAll("[data-k]")].map((c) => [c.dataset.k, c.checked])) };
     try {
-      await el.shellAction("pptx-autocorrect", engineOptions(el, next));
+      await el.shellAction(op(el), engineOptions(el, next));
     } catch (e) {
       box.querySelector("[data-e]").textContent = String((e && e.message) || e);
       return;
@@ -80,7 +87,7 @@ export function openAutocorrectDialog(root, el, opener) {
       localStorage.setItem(KEY, JSON.stringify(next));
     } catch (e) {
       // It holds for this document; say that it will not be remembered.
-      box.querySelector("[data-e]").textContent = "This browser does not let the page save settings, so they last until the deck is closed.";
+      box.querySelector("[data-e]").textContent = "This browser does not let the page save settings, so they last until the file is closed.";
       console.warn("nitro-xml: AutoCorrect options not saved", e);
       return;
     }

@@ -581,6 +581,7 @@ pub(crate) mod tests {
             text_warp_adj2: None,
             editor_text: None,
             sp_effects: Default::default(),
+            glue: [None, None],
             chart_r_id: None,
             chart_xml: None,
             chart_part_path: None,

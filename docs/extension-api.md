@@ -83,7 +83,7 @@ await el.registerContextItem({
 | --- | --- | --- |
 | xlsx | `cell`, `row`, `col` | rows join the built-in menu after a separator |
 | pptx | `shape`, `slide` | not shown while a text box is being edited (the browser menu stays there) |
-| docx | `text` | docx has no menu of its own: yours opens only when a row applies, otherwise the browser menu (with spelling suggestions) is left alone |
+| docx | `text` | rows come after the built-in ones in the full ribbon. In the other toolbars docx has no menu of its own: yours opens only when a row applies, otherwise the browser menu (with spelling suggestions) is left alone |
 
 `ctx.area` names the menu. A throwing `when` hides the row and fires an `error` event.
 

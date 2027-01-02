@@ -15,7 +15,7 @@ const STYLE = `
 .nx-cs-body label{display:flex;align-items:center;gap:8px;padding:2px 0;cursor:default}
 .nx-cs-msg{padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .nx-cs-foot{display:flex;justify-content:flex-end;gap:8px;padding:6px 12px 12px}
-.nx-cs-foot button{min-width:72px;padding:4px 12px;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,var(--nx-radius,4px));cursor:pointer;transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear}
+.nx-cs-foot button{min-width:72px;padding:4px 12px;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bds,var(--nx-border-strong,#8a8886));border-radius:var(--r,var(--nx-radius,4px));cursor:pointer;transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear}
 .nx-cs-foot button[data-ok]{background:var(--acc,var(--nx-accent,#185abd));border-color:var(--acc,var(--nx-accent,#185abd));color:var(--acf,var(--nx-accent-contrast,#fff))}
 .nx-cs-foot button:focus-visible,.nx-cs-body input:focus-visible{outline:2px solid var(--acc,var(--nx-accent,#185abd));outline-offset:1px}
 `;

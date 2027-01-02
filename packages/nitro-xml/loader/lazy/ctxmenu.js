@@ -3,21 +3,28 @@
 // with the arrow keys and hands the activated row back to its caller; which rows exist, whether they are enabled
 // and which existing command each one runs is decided by the per-app files (xlsx-ctxmenu.js, pptx-ctxmenu.js,
 // ribbon/thumb-menu.js). A letter runs or finds a row as in Office (menu-letters.js).
+import { menuIcon } from "./menu-icons.js";
 import { letterKey } from "./menu-letters.js";
 
 const STYLE = `
 .nx-cx{position:fixed;z-index:60;box-sizing:border-box;min-width:200px;max-width:min(320px,94vw);display:flex;flex-direction:column;padding:4px;background:var(--nx-surface-2,var(--bg,var(--nx-bg,#fff)));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,var(--nx-radius-lg,6px));box-shadow:var(--sh,var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22)));animation:nx-in var(--d2,var(--nx-dur-2,150ms)) var(--ez-out,var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)));font:var(--t-md,var(--nx-text-md,13px))/1.3 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
 .nx-cx:focus{outline:none}
-.nx-cx [role^=menuitem]{all:unset;box-sizing:border-box;padding:6px 12px;cursor:pointer;border-radius:var(--rs,var(--nx-radius-sm,2px));white-space:nowrap;transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear}
+.nx-cx [role^=menuitem]{all:unset;box-sizing:border-box;position:relative;padding:5px 12px;cursor:pointer;border-radius:var(--rs,var(--nx-radius-sm,2px));white-space:nowrap;transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear}
 .nx-cx [role^=menuitem]:hover:not([aria-disabled=true]),.nx-cx [role^=menuitem]:focus-visible{background:var(--hov,var(--nx-hover,color-mix(in srgb,currentcolor 8%,transparent)));outline:none}
 .nx-cx [role^=menuitem][aria-disabled=true]{opacity:.45;cursor:default}
 .nx-cx [role^=menuitem][data-k]{display:flex;align-items:center;justify-content:space-between;gap:24px}
-.nx-cx [role^=menuitem][data-sub]{display:flex;justify-content:space-between;gap:24px}
-.nx-cx [role^=menuitem][data-sub]::after{content:"\\25B8" / "";font-size:11px}
+.nx-cx [role^=menuitem][data-sub]{padding-right:28px}
+.nx-cx [role^=menuitem][data-sub]::after{content:"";position:absolute;right:12px;top:50%;width:5px;height:5px;margin-top:-3px;border:solid var(--mut,var(--nx-ink-muted,#605e5c));border-width:1px 1px 0 0;rotate:45deg}
+/* icons share one column with the tick of a toggle, so every label of a menu starts at the same place */
+.nx-cx[data-ic] [role^=menuitem]{padding-left:36px}
+.nx-cx svg.ci{position:absolute;left:10px;top:50%;width:16px;height:16px;margin-top:-8px;fill:none;stroke:var(--nx-icon,currentColor);stroke-width:var(--nx-icon-stroke,1.25);stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.nx-cx svg.ci *{vector-effect:non-scaling-stroke}
+.nx-cx svg.ci .a{stroke:var(--nx-icon-accent,var(--acc,var(--nx-accent,currentColor)))}
 .nx-cx [role^=menuitem][data-k]::after{content:attr(data-k) / "";color:var(--mut,var(--nx-ink-muted,#605e5c));font-size:12px}
-.nx-cx [role=menuitemcheckbox]{position:relative}
 .nx-cx [role=menuitemcheckbox]::before{content:"";position:absolute;left:1px;width:10px;font-size:11px;text-align:center}
 .nx-cx [role=menuitemcheckbox][aria-checked=true]::before{content:"\\2713" / "";font-weight:600}
+.nx-cx[data-ic] [role=menuitemcheckbox]::before{left:13px}
+.nx-cx [aria-checked=true] svg.ci{display:none}
 .nx-cx [role=separator]{height:1px;margin:4px 2px;background:var(--bd,var(--nx-border,#e1dfdd))}
 @keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
 @media(prefers-reduced-motion:reduce){.nx-cx{animation-duration:.01ms}.nx-cx [role^=menuitem]{transition-duration:.01ms}}
@@ -77,6 +84,12 @@ export function openMenu({ root, x, y, label, items, fallback, onError, area }) 
       if (toggle) b.setAttribute("aria-checked", String(it.checked));
       b.tabIndex = -1;
       b.textContent = it.label;
+      // The icon is decoration: the row's text stays the label alone.
+      const icon = menuIcon(it.id);
+      if (icon) {
+        b.prepend(icon);
+        m.dataset.ic = "";
+      }
       if (it.shortcut) {
         // Drawn by CSS (`::after`), so the row's text and accessible name stay the label; announced as a shortcut instead.
         b.dataset.k = it.shortcut;

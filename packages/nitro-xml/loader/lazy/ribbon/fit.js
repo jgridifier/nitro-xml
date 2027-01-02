@@ -18,20 +18,25 @@ export const FIT_CSS = `
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb.lg)>.col2{grid-row:1/span 3}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg{flex-direction:row;justify-content:flex-start;align-items:center;gap:calc(var(--sp) * 0.5);min-width:0;width:auto;height:22px;padding:0 calc(var(--sp) * 0.75) 0 calc(var(--sp) * 0.5)}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg svg{width:16px;height:16px}
+.rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg .ll{flex-direction:row;gap:4px}
+.rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg .ll svg{width:12px;height:12px}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rd{align-self:flex-start;min-width:0;line-height:22px}
 /* Word's Styles gallery: two styles a row instead of four; the list still scrolls. */
 .ox .rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1{flex-wrap:wrap;width:158px;height:auto}
 .ox .rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{box-sizing:border-box;width:calc(50% - 2px);min-width:0}
 /* Level 2: icons only. The label text goes; aria-label and title stay on every button (index.js btn()). */
 .rg[data-lvl="2"] .rb.lg{padding:0 calc(var(--sp) * 0.5)}
-.rg[data-lvl="2"] .rb.lg>span,.rg[data-lvl="2"] .rb.wide>span{display:none}
+.rg[data-lvl="2"] .rb.lg .lt,.rg[data-lvl="2"] .rb.wide>span{display:none}
+.rg[data-lvl="2"] .ll:not(:has(svg)){display:none}
 .rg[data-lvl="2"] .rb.sm.wide{width:auto;min-width:0;justify-content:center;padding:0 calc(var(--sp) * 0.5)}
-.rg[data-lvl="3"]{position:relative;justify-content:center;padding:0 calc(var(--sp) * 0.5);border-right:0}
+/* A folded group is one large button, as in Office: its picture, its name and an arrow, with the line between groups kept. */
+.rg[data-lvl="3"]{position:relative;padding-top:calc(var(--sp) * 0.25)}
 .rg[data-lvl="3"] .gl{display:none}
-.rg[data-lvl="3"] .rgc{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:calc(var(--sp) * 0.5);height:32px;padding:0 var(--sp) 0 calc(var(--sp) * 1.25);border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);font-size:var(--t-sm);white-space:nowrap;cursor:pointer;color:var(--fg)}
-.rg[data-lvl="3"] .rgc svg{width:12px;height:12px}
+.rg[data-lvl="3"] .rgc{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:calc(var(--sp) * 0.375);min-width:54px;height:66px;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75) 0;border:1px solid transparent;border-radius:var(--r);font-size:var(--t-sm);white-space:nowrap;cursor:pointer;color:var(--fg)}
+.rg[data-lvl="3"] .rgc>svg{width:24px;height:24px}
 /* The chip's all:unset above out-ranks the frame's shared focus ring (style.js, last rule block): restate that ring with the same tokens. */
 .rg[data-lvl="3"] .rgc:focus-visible{outline:2px solid var(--focus);outline-offset:-2px;box-shadow:inset 0 0 0 3px var(--fi)}
+.rg[data-lvl="3"] .rgc:hover{border-color:var(--bd)}
 .rg[data-lvl="3"] .rgc:hover,.rg[data-lvl="3"][data-open] .rgc{background:var(--hov)}
 .rg[data-lvl="3"][data-open] .rgc{border-color:var(--acc);background:var(--sel)}
 .rg[data-lvl="3"]:not([data-open]) .rr{display:none}
@@ -47,7 +52,7 @@ const canIconOnly = (g) => plain(g) && !!g.querySelector(".rr > .rb.lg, .rb.wide
 
 /**
  * @param {{ root: HTMLElement, onRefit: () => void }} o  `onRefit` runs when the levels changed (closes an open group popup).
- * @returns {{ fit: () => void }}
+ * @returns {{ fit: () => void, reveal: (tab: HTMLElement | null) => void }}
  */
 export function attachRibbonFit({ root, onRefit }) {
   const body = () => root.querySelector(".rbn");
@@ -59,7 +64,24 @@ export function attachRibbonFit({ root, onRefit }) {
     return !!c && getComputedStyle(c).display !== "none";
   };
   let lastWidth = -1;
+  /** The tab strip: `data-more` while tabs are cut off on the right (style.js fades that edge). */
+  const strip = () => root.querySelector(".tabs [role=tablist]");
+  function edge() {
+    const s = strip();
+    if (s) s.toggleAttribute("data-more", s.scrollWidth - s.clientWidth - s.scrollLeft > 1);
+  }
+  strip()?.addEventListener("scroll", edge, { passive: true });
+  /** Brings a picked tab into the strip when the window is too narrow for every tab; the page itself never scrolls. */
+  function reveal(tab) {
+    const s = strip();
+    if (!s || !tab || s.scrollWidth <= s.clientWidth) return;
+    const t = tab.getBoundingClientRect();
+    const b = s.getBoundingClientRect();
+    if (t.left < b.left + 28) s.scrollLeft -= b.left + 28 - t.left;
+    else if (t.right > b.right - 28) s.scrollLeft += t.right - b.right + 28;
+  }
   function fit() {
+    edge();
     const b = body();
     if (!b || b.hidden) return;
     // A group popup is open and the window is the width it was measured at: nothing to re-measure, and a pass must not
@@ -95,5 +117,5 @@ export function attachRibbonFit({ root, onRefit }) {
     }
     done();
   }
-  return { fit };
+  return { fit, reveal };
 }

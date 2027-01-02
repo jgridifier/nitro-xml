@@ -263,8 +263,7 @@ export function attachPictures(el, o) {
         return false;
       }
       e.preventDefault();
-      void el.shellAction("docx-picture", k).then(show, fail);
-      return true;
+      return el.shellAction("docx-picture", k).then(show, fail);
     },
     /** The page was painted again. */
     painted() {

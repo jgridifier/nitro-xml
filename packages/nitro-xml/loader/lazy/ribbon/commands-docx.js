@@ -311,7 +311,7 @@ const design = () => [
   {
     g: "Document Formatting",
     big: [
-      { ...menu("fontColor", "Colors", THEME_COLORS_MENU, "Colors: change the document's theme colors"), c: "design.colors", tid: "design.colors" },
+      { ...menu("palette", "Colors", THEME_COLORS_MENU, "Colors: change the document's theme colors"), c: "design.colors", tid: "design.colors" },
       { ...menu("font", "Fonts", THEME_FONTS_MENU, "Fonts: change the theme's heading and body fonts"), c: "design.fonts", tid: "design.fonts" },
     ],
   },

@@ -1641,7 +1641,7 @@ mod tests {
         // does not know stay behind with the paragraph's old place, or two paragraphs that read the same not trading
         // their formatting at all.
         const ONE: &str = r#"<a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="1800"/><a:t>One</a:t></a:r></a:p>"#;
-        const TWO: &str = r#"<a:p><a:pPr marL="342900" indent="-342900" lvl="1" fontAlgn="base"><a:buChar char="-"/></a:pPr><a:r><a:rPr lang="fr-FR" b="1" kern="1200"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:rPr><a:t>Same</a:t></a:r><a:r><a:rPr lang="en-US" i="1"/><a:t> text</a:t></a:r></a:p>"#;
+        const TWO: &str = r#"<a:p><a:pPr fontAlgn="base" indent="-342900" lvl="1" marL="342900"><a:buChar char="-"/></a:pPr><a:r><a:rPr b="1" kern="1200" lang="fr-FR"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:rPr><a:t>Same</a:t></a:r><a:r><a:rPr i="1" lang="en-US"/><a:t> text</a:t></a:r></a:p>"#;
         const THREE: &str = r#"<a:p><a:r><a:rPr lang="de-DE" sz="900"/><a:t>Same</a:t></a:r><a:r><a:rPr lang="de-DE" sz="900"/><a:t> text</a:t></a:r></a:p>"#;
         let slide = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

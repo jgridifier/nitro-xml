@@ -406,11 +406,13 @@ impl DocxState {
 mod tests {
     use super::*;
 
-    /// A document of empty text, AutoCorrect on, the caret at its start.
+    /// A document that starts with an empty paragraph, AutoCorrect on, the caret in it.
     fn blank() -> DocxState {
         let bytes = include_bytes!("../../../../fixtures/upstream/docx/bdfae0732058_empty.docx");
         let mut s = DocxState::open(bytes).expect("open");
         s.ensure_edit(bytes).expect("edit");
+        s.set_caret(0, 0);
+        type_out(&mut s, "\n");
         s.autocorrect = Some(Options::default());
         s.set_caret(0, 0);
         s

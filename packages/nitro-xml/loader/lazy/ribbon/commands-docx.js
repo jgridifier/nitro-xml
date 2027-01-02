@@ -13,6 +13,7 @@ import {
   FONT_SIZES,
   LINE_SPACINGS,
   NUMBER_GALLERY,
+  PROOFING,
   THEMES_MENU,
   THEME_COLORS_MENU,
   THEME_FONTS_MENU,
@@ -452,6 +453,7 @@ const layout = () => [
 // ---- Review ----
 
 const review = () => [
+  { ...PROOFING },
   {
     g: "Comments",
     big: [

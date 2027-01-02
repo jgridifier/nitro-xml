@@ -1916,12 +1916,15 @@ const PPTX_PICTURE_FORMAT = [
   sizeGroup(),
 ];
 
+/** Review > Proofing, in PowerPoint and Word. */
+export const PROOFING = { g: "Proofing", big: [{ i: "caps", l: "AutoCorrect Options", t: "AutoCorrect Options: capitals, curly quotes and automatic lists as you type", dlg: "autocorrect", tid: "autocorrect-options" }] };
+
 /**
  * PowerPoint Review > Comments (#1432). New Comment opens a draft in the pane (lazy/pptx-comments.js) pinned to the
  * selected shape, or to the slide; Delete removes the current thread, this slide's or the whole deck's.
  */
 const PPTX_REVIEW = [
-  { g: "Proofing", big: [{ i: "caps", l: "AutoCorrect Options", t: "AutoCorrect Options: capitals, curly quotes and automatic lists as you type", dlg: "autocorrect", tid: "autocorrect-options" }] },
+  { ...PROOFING },
   {
     g: "Comments",
     big: [

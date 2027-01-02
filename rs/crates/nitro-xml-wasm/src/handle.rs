@@ -1781,7 +1781,7 @@ impl Handle {
             return self.docx_sel_format(arg);
         }
         // AutoCorrect as you type: the options as JSON (an absent one is on), or nothing to turn it off.
-        if op == "pptx-autocorrect" {
+        if matches!(op, "pptx-autocorrect" | "docx-autocorrect") {
             let opts = if arg.is_empty() {
                 None
             } else {
@@ -1791,6 +1791,8 @@ impl Handle {
             };
             if let Some(pptx) = self.pptx.as_mut() {
                 pptx.autocorrect = opts;
+            } else if let Some(docx) = self.docx.as_mut() {
+                docx.autocorrect = opts;
             }
             return Ok("{}".into());
         }

@@ -901,6 +901,12 @@ export function attach(el) {
     const d = el.document;
     if (!d || d._nxc) return;
     d._nxc = 1;
+    // AutoCorrect as you type: the engine corrects once it is told what to. The first key waits for that (half a second
+    // at most), or the first word would go uncorrected.
+    let ready = Promise.race([
+      import("./pptx-autocorrect.js").then((m) => m.applyAutocorrect(el, origAction)).catch((e) => el._emitError(e)),
+      new Promise((r) => setTimeout(r, 500)),
+    ]);
     const orig = d.editorKey.bind(d);
     restoreKey = () => { d.editorKey = orig; d._nxc = 0; d._nxReCaret = null; };
     d._nxCaretK = null;
@@ -936,6 +942,11 @@ export function attach(el) {
     };
     const sendKey = async (ev, mac, turn) => {
       for (let wait; (wait = turns.ahead(turn)); ) await wait;
+      // Every key pressed meanwhile waits for the same answer, so they keep their order.
+      if (ready) {
+        await ready;
+        ready = null;
+      }
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
       const isShiftArrow = ev.shiftKey && CARET_KEYS.includes(ev.key);
       const isNavKey = !ev.shiftKey && CARET_KEYS.includes(ev.key);

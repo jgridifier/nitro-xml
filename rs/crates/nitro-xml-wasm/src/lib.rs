@@ -21,6 +21,7 @@ mod chart_notice_tests;
 mod chrome;
 mod doc_theme;
 mod docx;
+mod docx_autocorrect;
 mod docx_comments;
 mod docx_edit;
 mod docx_refresh;

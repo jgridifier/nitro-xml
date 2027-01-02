@@ -1343,7 +1343,7 @@ export type NitroSlideShowEvent = CustomEvent<NitroSlideShowDetail>;
 /** What the host's storage call answered: a fetch `Response`, or a plain object. */
 export type NitroStorageAnswer =
   | Response
-  | { ok?: boolean; status?: number; versionTag?: string | null; conflict?: boolean }
+  | { ok?: boolean; status?: number; versionTag?: string | null; conflict?: boolean; locked?: boolean }
   | void;
 /** `nitro-conflict` detail: the save found a newer copy in storage. Fetch it, then `mergeRemote`. */
 export interface NitroConflictDetail {
@@ -1355,6 +1355,13 @@ export interface NitroConflictDetail {
   mine: Uint8Array;
 }
 export type NitroConflictEvent = CustomEvent<NitroConflictDetail>;
+/** `nitro-locked` detail: storage does not take a save now because the file is open somewhere else (423), for
+ *  example in a colleague's Word, Excel or PowerPoint. The edits stay unsaved; save again later. */
+export interface NitroLockedDetail extends NitroConflictDetail {
+  /** Seconds storage asked to wait (`Retry-After`), or null when it did not say. */
+  retryAfter: number | null;
+}
+export type NitroLockedEvent = CustomEvent<NitroLockedDetail>;
 /** `nitro-merge` detail: the Excel or Word merge report. */
 export type NitroMergeEvent = CustomEvent<NitroMergeReport | NitroDocxMergeReport | NitroPptxMergeReport>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
@@ -1409,10 +1416,12 @@ export class ShellViewerElement extends ViewerElement {
   /**
    * Save through the host's own storage call (docs/co-editing.md). `put` writes `bytes` with
    * `versionTag` as a precondition (`If-Match`) and answers with the fetch `Response` or
-   * `{ ok?, status?, versionTag?, conflict? }`. Success keeps the new tag (from `versionTag` or the
-   * `ETag` header), clears `dirty` and fires `nitro-save`. A 409/412 or `conflict: true` fires
-   * `nitro-conflict` and rejects with code `save_conflict`, leaving the edits unsaved; any other
-   * failure rejects with `save_failed`. Sign-in, retries and locks stay with the host.
+   * `{ ok?, status?, versionTag?, conflict?, locked? }`; a client that throws with a `statusCode` is read the same
+   * way. Success keeps the new tag (from `versionTag` or the `ETag` header), clears `dirty` and fires `nitro-save`.
+   * A 409/412 or `conflict: true` fires `nitro-conflict` and rejects with code `save_conflict`. A 423 or
+   * `locked: true` (a colleague has the file open in Office) fires `nitro-locked` and rejects with `save_locked`.
+   * Both leave the edits unsaved; any other failure rejects with `save_failed`. Sign-in, retries and locks stay
+   * with the host.
    */
   saveVersion(
     put: (bytes: Uint8Array, info: { versionTag: string | null; name: string }) => Promise<NitroStorageAnswer> | NitroStorageAnswer,
@@ -1922,6 +1931,7 @@ declare global {
     "nitro-mode": NitroModeEvent;
     "nitro-save": NitroSaveEvent;
     "nitro-conflict": NitroConflictEvent;
+    "nitro-locked": NitroLockedEvent;
     "nitro-merge": NitroMergeEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;

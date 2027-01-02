@@ -6,7 +6,7 @@ import { saveVersion, mergeRemote } from "../lazy/cosave.js";
 function fakeElement({ name = "book.xlsx", tag = "\"v1\"", readonly = false } = {}) {
   const el = new EventTarget();
   const events = [];
-  for (const t of ["nitro-conflict", "nitro-save", "nitro-merge"]) el.addEventListener(t, (e) => events.push([t, e.detail]));
+  for (const t of ["nitro-conflict", "nitro-locked", "nitro-save", "nitro-merge"]) el.addEventListener(t, (e) => events.push([t, e.detail]));
   let n = 0;
   el._d = { _name: name, save: async () => new Uint8Array([++n]) };
   el._readonly = readonly;
@@ -48,6 +48,32 @@ describe("saveVersion (#698)", () => {
     assert.equal(events[0][0], "nitro-conflict");
     assert.equal(events[0][1].status, 412);
     assert.equal(events[0][1].versionTag, "\"v1\"");
+  });
+
+  it("tells a file open in Office from a newer copy and from a failure", async () => {
+    // Catches: a 423 (a colleague has the file open) read as a plain failure, or as a conflict that sends the host to merge a copy that did not change.
+    const { el, events } = fakeElement();
+    const locked = new Response(null, { status: 423, headers: { "Retry-After": "30" } });
+    await assert.rejects(
+      saveVersion(el, async () => locked),
+      (e) => e.code === "save_locked" && e.retryAfter === 30 && e.mine instanceof Uint8Array,
+    );
+    await assert.rejects(saveVersion(el, async () => ({ locked: true })), { code: "save_locked", retryAfter: null });
+    assert.deepEqual(events.map((e) => e[0]), ["nitro-locked", "nitro-locked"]);
+    assert.equal(events[1][1].status, 423);
+    assert.equal(el.saved.length, 0);
+    assert.equal(el._versionTag, "\"v1\"");
+    assert.equal((await saveVersion(el, async () => ({ versionTag: "v2" }))).versionTag, "v2");
+  });
+
+  it("reads the status a storage client throws", async () => {
+    // Catches: the Graph SDK, which throws with `statusCode`, skipping the conflict and locked paths; or another error being swallowed.
+    const { el, events } = fakeElement();
+    const thrown = (o) => async () => { throw Object.assign(new Error("graph"), o); };
+    await assert.rejects(saveVersion(el, thrown({ statusCode: 412 })), { code: "save_conflict" });
+    await assert.rejects(saveVersion(el, thrown({ statusCode: 423 })), { code: "save_locked" });
+    await assert.rejects(saveVersion(el, thrown({ statusCode: 401, code: "InvalidAuthenticationToken" })), { code: "InvalidAuthenticationToken" });
+    assert.deepEqual(events.map((e) => e[0]), ["nitro-conflict", "nitro-locked"]);
   });
 
   it("takes a plain object answer and other failures", async () => {

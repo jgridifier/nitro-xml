@@ -239,6 +239,10 @@ async function coEditing(x: NitroXlsxElement): Promise<void> {
   );
   const next: string | null = saved.versionTag;
   await x.saveVersion(() => ({ versionTag: "\"v3\"" }));
+  x.addEventListener("nitro-locked", (e) => {
+    const wait: number | null = e.detail.retryAfter;
+    void wait;
+  });
   x.addEventListener("nitro-conflict", (e) => {
     const mine: Uint8Array = e.detail.mine;
     const stale: string | null = e.detail.versionTag;

@@ -31,4 +31,16 @@ npm ci
 bash adapters/rust/build.sh
 node build.mjs
 node run.mjs --runs="${SCOREBOARD_RUNS:-7}" --warmup="${SCOREBOARD_WARMUP:-2}" --out="$OUT/parse.json"
+
+# The size tiers (S to XL, generated here), in the same Chrome and then headless in Node, which also measures peak
+# memory. About 15 minutes, so only on a run started by hand, or with SCOREBOARD_TIERS=1.
+if [ "${SCOREBOARD_TIERS:-}" = 1 ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; then
+  (cd "$ROOT" && python3 fixtures/gen/generate.py --all >/dev/null)
+  node run.mjs --corpus=tiers --out="$OUT/parse-tiers.json"
+  node node-run.mjs --corpus=tiers --out="$OUT/node-tiers.json"
+  # The job keeps no artifacts: the result files go to the log, to be published from there by hand
+  # (node print-results.mjs --read <log> <dir> takes them out again).
+  node print-results.mjs "$OUT/parse.json" "$OUT/parse-tiers.json" "$OUT/node-tiers.json"
+fi
+
 node check.mjs "$OUT/parse.json" "$SUMMARY"

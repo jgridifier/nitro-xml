@@ -10,11 +10,11 @@ import { buildTabs, makeModel, specOf } from "./xlsx-format-cells-tabs.js";
 const STYLE = `
 .nx-fc{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 14px;min-width:420px;min-height:250px;align-content:start}
 .nx-fc[hidden]{display:none!important}
-.nx-fc select[size]{width:100%;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886))}
+.nx-fc select[size]{width:100%;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bds,var(--nx-border-strong,#8a8886))}
 .nx-fc-side{display:grid;gap:6px;align-content:start;min-width:0}
 .nx-fc-side label{display:grid;gap:2px}
 .nx-fc-side label.nx-fc-check{display:flex}
-.nx-fc-side input[type=text],.nx-fc-side input[type=number],.nx-fc-side select{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));padding:2px 4px}
+.nx-fc-side input[type=text],.nx-fc-side input[type=number],.nx-fc-side select{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bds,var(--nx-border-strong,#8a8886));padding:2px 4px}
 .nx-fc-sample{padding:6px 8px;min-height:1.4em;border:1px solid var(--bd,var(--nx-border,#c8c6c4));overflow-wrap:anywhere}
 .nx-fc-err{grid-column:1/-1;color:var(--nx-danger,#a4262c);min-height:1.4em}
 .nx-fc [hidden]{display:none!important}

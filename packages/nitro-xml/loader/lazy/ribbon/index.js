@@ -8,6 +8,7 @@
 import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { hostRead } from "../s.js";
+import { attachDialogFrame, DIALOG_CSS } from "./dialog-frame.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
 import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse.js";
@@ -37,6 +38,7 @@ import { attachSheetTabs } from "./sheet-tabs.js";
 import { attachKeyTips } from "./keytips.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { focused, fromFrame, markRoot } from "../frame-scope.js";
+import { bigLabel, setFace } from "./big-label.js";
 import { mountHostButtons } from "./host-buttons.js";
 import { markCurrentStyle, moreStyles, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
@@ -134,14 +136,16 @@ export function mountOffice(o) {
   const base = o.theme === null ? null : (o.theme ?? getTheme());
   applyTheme(root, base);
   const style = document.createElement("style");
-  style.textContent = CSS + COLLAPSE_CSS + FIT_CSS;
+  style.textContent = CSS + COLLAPSE_CSS + FIT_CSS + DIALOG_CSS;
 
   const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const tabButton = (n, first) =>
     `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-t="${n}"${CONTEXT_TABS[n] ? ` data-ctx="${CONTEXT_TABS[n]}"` : ""}>${n}</button>`;
+  /** A large button with a name of its own, drawn on two lines (big-label.js). */
+  const big = (x, size) => size.startsWith("lg") && !x.arr && !x.gal && !x.cb && x.sp !== "arrow";
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m || x.sp === "arrow" ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}${x.arr ? " arr" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.sp ? ` data-sp="${x.sp}" data-pick="${x.pick}"` : ""}${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m || x.sp === "arrow" ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal || x.arr ? "" : svg(x.i)}${x.sp === "main" ? '<i class="cpsw" aria-hidden="true"></i>' : ""}${(size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl) && x.sp !== "arrow" && !x.arr ? `<span>${esc(x.l)}</span>` : ""}${x.m && x.sp !== "arrow" ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m || x.sp === "arrow" ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}${x.arr ? " arr" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.sp ? ` data-sp="${x.sp}" data-pick="${x.pick}"` : ""}${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m || x.sp === "arrow" ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal || x.arr ? "" : svg(x.i)}${x.sp === "main" ? '<i class="cpsw" aria-hidden="true"></i>' : ""}${big(x, size) ? bigLabel(x.l, x.m ? svg("chevDown") : "") : `${(x.wide || x.gal || x.m || x.cb || x.lbl) && x.sp !== "arrow" && !x.arr ? `<span>${esc(x.l)}</span>` : ""}${x.m && x.sp !== "arrow" ? svg("chevDown") : ""}`}</button>`;
   // PowerPoint's font name / size: a typed value and a list, both bound to one command (font-box.js).
   const boxHtml = (x) =>
     `<span class="fb ${x.box}"><input type="text" class="rb fbi" role="combobox" aria-haspopup="menu" aria-expanded="false" aria-autocomplete="none" autocomplete="off" spellcheck="false" tabindex="-1" data-box="${x.box}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><button type="button" class="rb sm dd fba" tabindex="-1" aria-label="${esc(x.lt)}" title="${esc(x.lt)}" aria-haspopup="menu" aria-expanded="false" data-testid="${esc(testId(x))}-options" data-k="${x.k}">${svg("chevDown")}</button></span>`;
@@ -153,11 +157,13 @@ export function mountOffice(o) {
     r
       .map((x, i) => (x.sz ? sizeBoxHtml(x) : x.box ? boxHtml(x) : x.sp === "arrow" ? "" : x.sp === "main" ? `<span class="cps">${btn(x, "sm")}${btn(r[i + 1], "sm")}</span>` : btn(x, "sm")))
       .join("");
+  /** The picture of a folded group: its first large button's, or its first control's. */
+  const groupIcon = (g) => g.i || g.big.find((x) => x.i)?.i || g.rows.flat().find((x) => x.i)?.i || "more";
   const panel = (name) =>
     tabsSpec[name]
       .map(
         (g) =>
-          `<div class="rg${g.cmp ? " cmp" : ""}" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
+          `<div class="rg${g.cmp ? " cmp" : ""}" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}">${svg(groupIcon(g))}${bigLabel(g.g, svg("chevDown"))}</button><div class="rr">${g.big
             .map((x, i, all) =>
               x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : x.cls === "split-arrow" ? "" : all[i + 1]?.cls === "split-arrow" ? `<div class="spl">${btn(x, "lg split-main")}${btn(all[i + 1], "lg split-arrow")}</div>` : btn(x, "lg"),
             )
@@ -302,13 +308,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now, ends);
   };
 
+  attachDialogFrame(root, signal);
+
   // ---- injected rules for the viewer's shadow root ----
   let shadowStyle = null;
   function skin() {
     const sr = o.el.shadowRoot;
     if (!sr || !full || shadowStyle?.isConnected || signal.aborted) return;
     shadowStyle = document.createElement("style");
-    shadowStyle.textContent = SHADOW_CSS + (o.format === "docx" ? CANVAS_CSS : o.format === "pptx" ? DESK_CSS : "");
+    shadowStyle.textContent = SHADOW_CSS + DIALOG_CSS + (o.format === "docx" ? CANVAS_CSS : o.format === "pptx" ? DESK_CSS : "");
     sr.appendChild(shadowStyle);
   }
 
@@ -737,8 +745,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
       } else if (it.rc) {
         const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
-        const lab = b.querySelector("span");
-        if (lab && lab.textContent !== text) lab.textContent = text;
+        setFace(b, text);
         b.setAttribute("aria-label", `${text}. Show the Reviewing Pane`);
         dis = false;
       } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
@@ -762,16 +769,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       b.disabled = dis;
       // The Number format box names the active cell's format category (Excel's box); it keeps its own name until the engine reports one.
       if (it.nf) {
-        const face = b.querySelector("span");
-        const shown = ch()?.querySelector(".nx-cs")?.dataset.nf || it.l;
-        if (face && face.textContent !== shown) face.textContent = shown;
+        setFace(b, ch()?.querySelector(".nx-cs")?.dataset.nf || it.l);
       }
       // Excel's button turns into Unprotect Sheet while the sheet is protected.
       if (it.prot) {
         const shown = xg?.dataset.protect ? "Unprotect Sheet" : it.l;
-        const face = b.querySelector("span");
-        if (face && face.textContent !== shown) {
-          face.textContent = shown;
+        if (setFace(b, shown)) {
           b.setAttribute("aria-label", shown);
           b.title = shown === it.l ? it.t : "Unprotect Sheet: let people change every cell again";
         }
@@ -1148,6 +1151,26 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     fail(e);
     if (o.format === "docx") import("./word-dialogs.js").then((d) => d.showRefusal(root, it.l, e, docFocus)).catch(fail);
   };
+  // Word: the right-click menu of the page.
+  if (o.format === "docx" && edit && full)
+    void import("./word-menu.js").then((m) => {
+      if (signal.aborted) return;
+      m.attachWordMenu({
+        el: o.el,
+        act,
+        open: (name) => {
+          const send = (id) => act("cmd", id);
+          if (name === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, send, docFocus, ch())).catch(fail);
+          if (name === "split") return void import("./table-split.js").then((d) => d.openSplitDialog({ root, el: o.el, act, returnTo: null, fail })).catch(fail);
+          if (name === "alt") return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, send, docFocus, "alt", ch())).catch(fail);
+          wordDialog(name);
+        },
+        comment: () => void commentCommand("new"),
+        fallback: () => docFocus.focus(),
+        refused: (l) => refused({ l }),
+        signal,
+      });
+    }).catch((e) => fail(e));
   /** One of Word's small dialogs (`word:<kind>`, word-dialogs.js). */
   const wordDialog = (dlg) => import("./word-dialogs.js").then((d) => d.openWordDialog(dlg.slice(5), root, (id) => act("cmd", id), docFocus, ch(), o.el)).catch(fail);
   const menuEl = $(".fm");
@@ -1556,6 +1579,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (o.hosted && name === "Home") mountHostButtons($(".rbn-in"), o.el, edit, svg("chevDown"));
     previewStyles($(".rbn-in"), byKey);
     renderRibbon();
+    ribbonFit && ribbonFit.reveal($("[role=tab][data-t][aria-selected=true]"));
     rove();
     sync();
   }

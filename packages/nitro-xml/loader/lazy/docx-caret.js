@@ -648,6 +648,32 @@ export function attach(el) {
     return syncModel(hit);
   };
 
+  /**
+   * A right-click at a viewport point, as Word takes it: on the selection it keeps it, elsewhere the caret goes there.
+   * A picture is picked. Resolves once the engine has it; false where there is nothing to act on (the desk beside the page).
+   */
+  el._nxCaretAt = async (x, y, e) => {
+    if (e.composedPath().some((n) => n.classList?.contains("nxpic"))) return true;
+    const pick = pictures && pictures.press(e);
+    if (pick) return pick.then(() => !!el._nxPicked);
+    // While a header or footer is open the text behind it takes no press.
+    if (scope() && !e.composedPath().includes(scope())) return false;
+    for (const n of hl.children) {
+      const r = n.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+    }
+    const d = dom.getBoundingClientRect();
+    if (x - d.left > dom.clientWidth || y - d.top > dom.clientHeight) return false;
+    const line = lineAt(x, y);
+    if (!line) return false;
+    goalX = null;
+    reveal = false;
+    anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+    drawHighlights();
+    await commit(hitLine(line, x));
+    return true;
+  };
+
   /** Select the word around the given hit position. */
   const selectWord = async (hit) => {
     const { list, total } = shownIndex(hit.bid);
@@ -1329,7 +1355,7 @@ export function attach(el) {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
     el._detachSpell && el._detachSpell();
     st.remove(); bar.remove(); hl.remove(); el.shellAction = originalAction; el._nxc = 0;
-    el._nxSelectRange = null; el._nxAfterPaste = null; el._nxInTurn = null; el._nxWordCopy = null;
+    el._nxSelectRange = null; el._nxAfterPaste = null; el._nxInTurn = null; el._nxWordCopy = null; el._nxCaretAt = null;
     el._nxSel = null;
   };
 }

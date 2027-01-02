@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CSS as EMBEDDED } from "../lazy/embedded/style.js";
+import { DIALOG_CSS } from "../lazy/ribbon/dialog-frame.js";
 import { CSS as RIBBON } from "../lazy/ribbon/style.js";
 
 const src = (f) => readFileSync(fileURLToPath(new URL(`../lazy/${f}`, import.meta.url)), "utf8");
@@ -13,6 +14,7 @@ const template = (f, name) => new RegExp("const " + name + " = `([^`]*)`").exec(
 
 const SHEETS = {
   "ribbon/style.js": RIBBON,
+  "ribbon/dialog-frame.js": DIALOG_CSS,
   "embedded/style.js": EMBEDDED,
   "ctxmenu.js": template("ctxmenu.js", "STYLE"),
   "find-replace.js": template("find-replace.js", "STYLE"),

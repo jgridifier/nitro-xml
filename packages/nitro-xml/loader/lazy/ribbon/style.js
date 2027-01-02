@@ -5,13 +5,13 @@
 // Intentional constants: dirty/clean/error status colours (semantic, not brand), and `.th[data-live]` (a painted
 // slide thumbnail: document surface, so it stays white under any theme).
 export const CSS = `
-.ox{container:ox/inline-size;position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:var(--nx-hover,color-mix(in srgb,var(--fg) 8%,var(--bg)));--press:var(--nx-pressed,color-mix(in srgb,var(--hov) 70%,var(--acc)));--acc-h:var(--nx-accent-hover,color-mix(in srgb,var(--acc) 88%,#000));--acc-p:var(--nx-accent-pressed,color-mix(in srgb,var(--acc) 80%,#000));--dis:var(--nx-ink-disabled,color-mix(in srgb,var(--fg) 42%,var(--bg)));--bds:var(--nx-border-strong,var(--bd));--focus:var(--nx-focus,var(--acc));--fi:var(--nx-focus-inner,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--xve-header-bg:var(--tabs);--xve-header-fg:var(--mut);--xve-header-line:var(--bd);--xve-header-active-bg:var(--sel);--xve-header-full-bg:color-mix(in srgb,var(--acc) 22%,var(--tabs));--xve-selection-border:var(--acc);--xve-selection:color-mix(in srgb,var(--acc) 14%,transparent);--dng:var(--nx-danger,#d13438);--shd:color-mix(in srgb,var(--fg) 18%,transparent);scrollbar-color:color-mix(in srgb,var(--fg) 35%,var(--bg)) transparent;--st:var(--tabs);--ico:var(--fg);--ok:var(--nx-ok,#9be4b4);--warn:var(--nx-warn,#ffd166);--err:var(--nx-danger,#d13438);--r:var(--nx-radius,4px);--rs:var(--nx-radius-sm,2px);--r2:var(--nx-radius-lg,calc(var(--r) + 2px));--rf:var(--nx-radius-full,999px);--sp:var(--nx-space,8px);--sh:var(--nx-shadow,var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22)));--sh1:var(--nx-elev-1,0 1px 2px color-mix(in srgb,var(--fg) 16%,transparent));--sh4:var(--nx-elev-4,0 8px 24px rgba(0,0,0,.28));--scrim:var(--nx-scrim,rgba(0,0,0,.25));--d1:var(--nx-dur-1,80ms);--d2:var(--nx-dur-2,150ms);--d3:var(--nx-dur-3,200ms);--d4:var(--nx-dur-4,300ms);--ez:var(--nx-ease,cubic-bezier(.33,0,.67,1));--ez-out:var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));--ez-in:var(--nx-ease-in,cubic-bezier(.9,.1,1,.2));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--mono:var(--nx-font-mono,ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace);--t-xs:var(--nx-text-xs,11px);--t-sm:var(--nx-text-sm,12px);--t-md:var(--nx-text-md,13px);--t-lg:var(--nx-text-lg,18px);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);--ox-mono:var(--mono);--ox-t-xs:var(--t-xs);--ox-t-sm:var(--t-sm);--ox-t-md:var(--t-md);--ox-sp:var(--sp);--ox-radius:var(--r);
+.ox{container:ox/inline-size;color-scheme:var(--nx-scheme,light);position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:var(--nx-hover,color-mix(in srgb,var(--fg) 8%,var(--bg)));--press:var(--nx-pressed,color-mix(in srgb,var(--hov) 70%,var(--acc)));--acc-h:var(--nx-accent-hover,color-mix(in srgb,var(--acc) 88%,#000));--acc-p:var(--nx-accent-pressed,color-mix(in srgb,var(--acc) 80%,#000));--dis:var(--nx-ink-disabled,color-mix(in srgb,var(--fg) 42%,var(--bg)));--bds:var(--nx-border-strong,var(--bd));--focus:var(--nx-focus,var(--acc));--fi:var(--nx-focus-inner,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--xve-header-bg:var(--tabs);--xve-header-fg:var(--mut);--xve-header-line:var(--bd);--xve-header-active-bg:var(--sel);--xve-header-full-bg:color-mix(in srgb,var(--acc) 22%,var(--tabs));--xve-selection-border:var(--acc);--xve-selection:color-mix(in srgb,var(--acc) 14%,transparent);--dng:var(--nx-danger,#d13438);--shd:color-mix(in srgb,var(--fg) 18%,transparent);scrollbar-color:color-mix(in srgb,var(--fg) 35%,var(--bg)) transparent;--st:var(--tabs);--ico:var(--nx-icon,var(--fg));--ica:var(--nx-icon-accent,var(--acc));--icw:var(--nx-icon-stroke,1.25);--ok:var(--nx-ok,#9be4b4);--warn:var(--nx-warn,#ffd166);--err:var(--nx-danger,#d13438);--r:var(--nx-radius,4px);--rs:var(--nx-radius-sm,2px);--r2:var(--nx-radius-lg,calc(var(--r) + 2px));--rf:var(--nx-radius-full,999px);--sp:var(--nx-space,8px);--sh:var(--nx-shadow,var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22)));--sh1:var(--nx-elev-1,0 1px 2px color-mix(in srgb,var(--fg) 16%,transparent));--sh4:var(--nx-elev-4,0 8px 24px rgba(0,0,0,.28));--scrim:var(--nx-scrim,rgba(0,0,0,.25));--d1:var(--nx-dur-1,80ms);--d2:var(--nx-dur-2,150ms);--d3:var(--nx-dur-3,200ms);--d4:var(--nx-dur-4,300ms);--ez:var(--nx-ease,cubic-bezier(.33,0,.67,1));--ez-out:var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));--ez-in:var(--nx-ease-in,cubic-bezier(.9,.1,1,.2));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--mono:var(--nx-font-mono,ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace);--t-xs:var(--nx-text-xs,11px);--t-sm:var(--nx-text-sm,12px);--t-md:var(--nx-text-md,13px);--t-lg:var(--nx-text-lg,18px);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);--ox-mono:var(--mono);--ox-t-xs:var(--t-xs);--ox-t-sm:var(--t-sm);--ox-t-md:var(--t-md);--ox-sp:var(--sp);--ox-radius:var(--r);
 display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:var(--bg);color:var(--fg);font:var(--t-sm)/1.35 var(--fnt)}
 .ox[data-app=pptx]{--acc:var(--nx-accent,#c43e1c)}.ox[data-app=xlsx]{--acc:var(--nx-accent,#107c41)}
 .ox button{font:inherit;color:inherit}
-.ox svg{width:20px;height:20px;fill:none;stroke:var(--ico);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.ox svg{width:20px;height:20px;fill:none;stroke:var(--ico);stroke-width:var(--icw);stroke-linecap:round;stroke-linejoin:round;flex:none}
 .ox svg *{vector-effect:non-scaling-stroke}
-.ox svg .a{stroke:var(--acc)}
+.ox svg .a{stroke:var(--ica)}
 /* pictures the engine draws (shapes, rule icons, SmartArt, table styles) are not line icons: their strokes are their own */
 .ox :is(.sgi,.cfp,.sa-prev,.tgi) svg{stroke:none;stroke-width:1}
 .ox :is(.sgi,.cfp,.sa-prev,.tgi) svg *{vector-effect:none}
@@ -33,8 +33,8 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm.uhm .uhf{padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);border-top:1px solid var(--bd);font-size:var(--t-sm);color:var(--mut,inherit)}
 .ox[data-dirty] .qat .ib:first-child::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--tb)}
 .tb .sep{width:1px;height:18px;background:color-mix(in srgb,var(--tbf) 35%,transparent);margin:0 calc(var(--sp) * 0.5)}
-.tb .doc{display:flex;align-items:baseline;gap:var(--sp);min-width:0;font-size:var(--t-md)}
-.tb .doc h1{margin:0;font:inherit;font-size:var(--t-md);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:26vw}
+.tb .doc{display:flex;align-items:baseline;gap:var(--sp);min-width:0;flex:0 1 auto;font-size:var(--t-md)}
+.tb .doc h1{margin:0;min-width:0;font:inherit;font-size:var(--t-md);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:26vw}
 .tb .doc i{font-style:normal;font-size:var(--t-sm);white-space:nowrap;opacity:.92}
 .tb .doc i[data-s=dirty]::before,.tb .doc i[data-s=clean]::before{content:"";display:inline-block;width:7px;height:7px;margin-right:calc(var(--sp) * 0.75);border-radius:50%;background:var(--ok);vertical-align:1px}
 .tb .doc i[data-s=dirty]::before{background:var(--warn);box-shadow:0 0 0 2px color-mix(in srgb,var(--warn) 35%,transparent)}
@@ -54,13 +54,19 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .demo a{white-space:nowrap;color:var(--mut);text-decoration:underline;padding:2px var(--sp);min-height:24px;box-sizing:border-box;display:inline-flex;align-items:center;border-radius:var(--r)}
 .demo a:hover{background:var(--hov);color:var(--fg)}
 /* tabs */
-.tabs{display:flex;align-items:stretch;height:36px;padding:0 var(--sp);background:var(--tabs);border-bottom:1px solid var(--bd)}
-.tabs [role=tab],.tabs .file{all:unset;box-sizing:border-box;position:relative;display:flex;align-items:center;padding:0 calc(var(--sp) * 1.75);font-size:var(--t-md);cursor:pointer;color:var(--mut)}
+.tabs{display:flex;align-items:stretch;height:36px;padding:0 calc(var(--sp) * 2 + 30px) 0 var(--sp);background:var(--tabs);border-bottom:1px solid var(--bd)}
+.tabs [role=tab],.tabs .file{all:unset;box-sizing:border-box;position:relative;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;white-space:nowrap;padding:0 calc(var(--sp) * 1.75);font-size:var(--t-md);cursor:pointer;color:var(--mut)}
+/* The selected tab is bold: its bold width is kept in every tab, so picking one does not push the others aside. */
+.tabs [role=tab]::before{content:attr(data-t);content:attr(data-t) / "";height:0;overflow:hidden;visibility:hidden;font-weight:600}
+/* A strip wider than the window scrolls sideways and fades where more tabs follow (data-more, fit.js); it ends before the collapse button. */
+.tabs [role=tablist]{min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+.tabs [role=tablist]::-webkit-scrollbar{display:none}
+.tabs [role=tablist][data-more]{mask-image:linear-gradient(to right,black calc(100% - 28px),transparent)}
 .tabs [role=tab]:hover{background:var(--hov);color:var(--fg)}
 .tabs .file:hover{background:var(--acc-h)}
 .tabs [role=tab][aria-selected=true]{color:var(--acc);font-weight:600}
 .tabs [role=tab][aria-selected=true]::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2.5px;border-radius:var(--rs) var(--rs) 0 0;background:var(--acc)}
-.tabs .file{font-weight:600;color:var(--acf);background:var(--acc);margin-right:var(--sp);padding:0 calc(var(--sp) * 2);border-radius:0;align-self:stretch}
+.tabs .file{flex-direction:row;font-weight:600;color:var(--acf);background:var(--acc);margin-right:var(--sp);padding:0 calc(var(--sp) * 2);border-radius:0;align-self:stretch}
 .tabs .file[aria-expanded=true]{background:var(--acc-p)}
 .tabs .grow{flex:1}
 /* The collapse button follows the panel in DOM (Tab goes tabs -> panel -> collapse) but is painted over the tab row. */
@@ -72,7 +78,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rib>.col svg{width:16px;height:16px}
 /* Points down while the ribbon is away: a press brings it back. */
 .rib>.col[data-away] svg{transform:rotate(180deg)}
-.fm{position:absolute;z-index:30;min-width:260px;padding:calc(var(--sp) * 0.5) 0;background:var(--nx-surface-2,var(--bg));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
+.fm{position:absolute;z-index:30;box-sizing:border-box;width:min(320px,calc(100vw - 16px));padding:calc(var(--sp) * 0.5) 0;background:var(--nx-surface-2,var(--bg));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .fm[hidden]{display:none}
 .cfd{position:absolute;z-index:40;inset:0;display:grid;place-items:start center;padding-top:72px;background:var(--scrim)}
 .cfd-b{display:grid;gap:10px;width:min(420px,92vw);padding:16px;background:var(--nx-surface-3,var(--bg));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh4);color:var(--fg,inherit);font-size:var(--t-md)}
@@ -119,10 +125,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .lvs b::after{content:"";flex:1;min-width:10px;border-top:1px solid var(--mut);opacity:.6}
 .lvs b:only-child{justify-content:center;font-size:13px}.lvs b:only-child::after{content:none}
 .dm button.sg{display:flex;align-items:center;gap:var(--sp)}
-.dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
-.dm button.sg svg .a{stroke:var(--acc)}
+.dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--icw);stroke-linecap:round;stroke-linejoin:round}
+.dm button.sg svg .a{stroke:var(--ica)}
 .dm button:disabled{opacity:.42;cursor:default}
-.dm button.hasm::after{content:"\\25B8" / "";margin-left:auto;padding-left:calc(var(--sp) * 2)}
+.dm button.hasm{padding-right:calc(var(--sp) * 1.25)}
+.dm button.hasm::after{content:"";box-sizing:border-box;flex:none;width:6px;height:6px;margin-left:auto;border:solid var(--mut);border-width:1px 1px 0 0;transform:rotate(45deg)}
 /* The tick stands in the row's own margin, so a ticked entry stays in line with the others. */
 .dm button[aria-checked=true]{position:relative}
 .dm button[aria-checked=true]::before{content:"\\2713";content:"\\2713" / "";position:absolute;left:calc(var(--sp) * 0.4)}
@@ -142,8 +149,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rg .gl{text-align:center;color:var(--mut);font-size:var(--t-xs);line-height:15px;padding:calc(var(--sp) * 0.375) calc(var(--sp) * 0.5) calc(var(--sp) * 0.5);white-space:nowrap}
 .rg .col2{display:flex;flex-direction:column;align-self:stretch}
 .rb{all:unset;box-sizing:border-box;display:flex;align-items:center;border:1px solid transparent;border-radius:var(--r);cursor:pointer;color:var(--fg)}
-.rb.lg{flex-direction:column;justify-content:flex-start;gap:calc(var(--sp) * 0.5);min-width:54px;height:66px;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) calc(var(--sp) * 0.25);text-align:center}
+.rb.lg{flex-direction:column;justify-content:flex-start;gap:calc(var(--sp) * 0.375);min-width:50px;height:66px;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75) 0;text-align:center}
 .rb.lg svg{width:24px;height:24px}
+/* The name of a large button: two lines, a menu's arrow at the end of the second (big-label.js). */
+.ll{display:flex;flex-direction:column;align-items:center;line-height:15px}
+.ll>span:not(.lt){display:flex;align-items:center;justify-content:center;gap:3px;min-height:15px}
 .rb.sm{justify-content:center;gap:calc(var(--sp) * 0.5);min-width:26px;height:26px;padding:0 calc(var(--sp) * 0.5)}
 .rb.sm svg{width:16px;height:16px}
 .rb.sm.wide{justify-content:space-between;width:100%;min-width:118px;padding:0 calc(var(--sp) * 0.75) 0 var(--sp);border-color:var(--bd);background:var(--bg)}
@@ -152,19 +162,21 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.gal{min-width:64px;padding:0 var(--sp);border-color:var(--bd);background:var(--bg);justify-content:flex-start}
 .rb.gal span{overflow:hidden;text-overflow:ellipsis}
 /* Word's Styles gallery: two rows show, the rest scrolls (the caret's style is kept in view), and the arrow lists them all. */
-.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2{display:block;height:56px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;scroll-snap-type:y mandatory}
+/* One framed box of tiles, as Word draws it: the frame is on the gallery, and only the current style has an outline. */
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2{display:block;padding:0;height:56px;box-shadow:0 0 0 1px var(--bd);border-radius:var(--r) 0 0 var(--r);background:var(--bg);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;scroll-snap-type:y mandatory}
 .ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1{height:28px;scroll-snap-align:start}
-.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{height:26px;padding:0 calc(var(--sp) * 0.625);line-height:1.2}
+.ox .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .col2>.r1>.rb.sm{height:26px;padding:0 calc(var(--sp) * 0.625);line-height:1.2;background:transparent}
+.ox .rb.sm.gal:not(:hover):not([aria-pressed=true]){border-color:transparent}
 .rg .rr:has(>.rb[data-testid="ribbon-command-styles-more"]) .r1>.rb{flex:1 0 76px;max-width:104px}
-.rb.lg[data-testid="ribbon-command-styles-more"]{order:1;min-width:16px;width:16px;height:56px;padding:0;justify-content:center;border-color:var(--bd)}
-.rb.g-title span{font-size:15px;font-weight:300}
+.rb.lg[data-testid="ribbon-command-styles-more"]{order:1;min-width:18px;width:18px;height:56px;padding:0;justify-content:center;border:0;border-radius:0 var(--r) var(--r) 0;box-shadow:0 0 0 1px var(--bd)}
+.rb.g-title span{font-size:14px;font-weight:300}
 .rb.g-h1 span{font-size:14px;font-weight:700}
 .rb.g-h2 span{font-size:var(--t-md);font-weight:700}
 .rb.g-h3 span{font-size:var(--t-sm);font-weight:700;font-style:italic}
-.rb.dd svg:last-child{width:12px;height:12px;stroke-width:2}
+/* A menu arrow is a quiet mark beside the name, never heavier than the icon it belongs to. */
+.rb.dd svg:last-child,.rgc svg:last-child{width:12px;height:12px;stroke:var(--mut)}
 .rb.dd[data-testid="ribbon-command-borders-menu"]>svg:first-child,.rb.dd[data-testid="ribbon-command-merge-menu"]>svg:first-child{display:none}
 .rb.sm.dd{padding:0 calc(var(--sp) * 0.5) 0 calc(var(--sp) * 0.625);gap:calc(var(--sp) * 0.25);min-width:auto}
-.rb.sm.dd>span{font-size:var(--t-xs)}
 .rb.sm.dd.arr{min-width:14px;width:14px;padding:0;justify-content:center;gap:0}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
 /* Three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds and the group's name shows. */
@@ -174,11 +186,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .ox .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
 .ox .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
 .ox .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
-.spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
+.spl{display:flex;flex-direction:column;align-items:stretch;min-width:50px;height:66px}
 .spl>.rb.lg{height:auto;min-width:0;width:100%}
-.spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}
+.spl>.split-main{padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75) 0;height:31px}
 .spl>.split-main>span{display:none}
-.spl>.split-arrow{flex-direction:row;justify-content:center;align-items:center;gap:calc(var(--sp) * 0.25);height:28px;padding:0 calc(var(--sp) * 0.5)}
+.spl>.split-arrow{flex-direction:row;justify-content:center;align-items:flex-start;gap:calc(var(--sp) * 0.25);height:35px;padding:0 calc(var(--sp) * 0.5)}
 .spl>.split-arrow>svg:first-child{display:none}
 .fb{display:inline-flex;align-items:center;box-sizing:border-box;height:26px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg)}
 .fb:focus-within{border-color:var(--acc)}
@@ -602,7 +614,8 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
 [data-sel-stats],[data-calc]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
-@media(max-width:820px){.tb .srch,.tb .doc i{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
+/* The search box and the state text give way first; the name then takes what is left and ends in an ellipsis. */
+@container ox (max-width:820px){.tb .srch,.tb .doc i{display:none}.tb .doc{flex:1 1 0}.tb .doc h1{max-width:none}.sb input[type=range]{width:70px}.pane{width:132px}}
 /* Narrow frames, where not even every group's chip fits on one row: all groups are chips and the chips wrap. Anything wider
    folds one group at a time (fit.js), as Office does. */
 @container ox (max-width:720px){
@@ -610,7 +623,8 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .rbn[hidden]{display:none}
 .rg{position:relative;padding:0;border:0}
 .rgc{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:calc(var(--sp) * 0.5);height:32px;padding:0 var(--sp) 0 calc(var(--sp) * 1.25);border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);font-size:var(--t-sm);white-space:nowrap;cursor:pointer;color:var(--fg)}
-.rgc svg{width:12px;height:12px}
+.rgc>svg{display:none}
+.rgc .ll,.rgc .ll>span{flex-direction:row;gap:calc(var(--sp) * 0.5)}
 .rgc:hover,.rg[data-open] .rgc{background:var(--hov)}
 .rg[data-open] .rgc{border-color:var(--acc);background:var(--sel)}
 .rgc:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
@@ -620,7 +634,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .rn{display:none}
 }
 @media(max-height:500px){.rbn{flex-wrap:nowrap;overflow-x:auto}}
-@container ox (max-width:560px){.pane{display:none}.tb .seg button{padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75)}.tb .tile,.tb .sep{display:none}.tb .doc h1{max-width:30vw}.tb{gap:2px;padding:0 calc(var(--sp) * 0.5)}}
+@container ox (max-width:560px){.pane{display:none}.tb .seg button{padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75)}.tb .tile,.tb .sep{display:none}.tabs [role=tab],.tabs .file{padding:0 calc(var(--sp) * 1.25)}.tb{gap:2px;padding:0 calc(var(--sp) * 0.5)}}
 /* Base motion (docs/theme.md "Motion"): fast colour transitions on controls, a medium decelerate entrance on popups.
    Entrances never set pointer-events or visibility, so an item clicked mid-animation still runs. */
 @keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
@@ -677,7 +691,10 @@ export const SHADOW_CSS = `
 .chrome .d{max-height:7rem;font:var(--ox-t-xs,11px)/1.4 var(--ox-mono,ui-monospace,Consolas,monospace);background:var(--ox-st,#f3f2f1);color:var(--ox-fg,#242424);border-bottom:1px solid var(--ox-bd,#e1dfdd)}
 .chrome{background:var(--ox-st,#f3f2f1)}
 :host([data-painter]),:host([data-painter]) *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='%23fff' stroke='%23000' stroke-width='1.4' stroke-linejoin='round'%3E%3Crect x='6' y='2' width='12' height='5' rx='1'/%3E%3Cpath d='M18 4.5h2.5v5H12v3'/%3E%3Crect x='10' y='12.5' width='4' height='9' rx='1'/%3E%3C/svg%3E") 12 21,copy!important}
-:host{background:var(--ox-bg,#fff)}
+:host{background:var(--ox-bg,#fff);color-scheme:light}
+/* the two arrows of the formula bar, drawn as the ribbon's are instead of as a glyph; the second turns over while the bar is open */
+.chrome :is(.xfb-nl,.xfb-expand)>span{display:block;box-sizing:border-box;width:7px;height:7px;margin:-4px auto 0;font-size:0;border:solid var(--nx-icon,var(--ox-fg,#242424));border-width:0 1px 1px 0;rotate:45deg}
+.chrome .xfb-expand[aria-expanded=true]>span{margin-top:4px;rotate:225deg}
 .v{background:var(--ox-bg,#fff)}
 `;
 /** Page-style formats sit on a gray canvas like Word's; slides and grids keep the document background. */

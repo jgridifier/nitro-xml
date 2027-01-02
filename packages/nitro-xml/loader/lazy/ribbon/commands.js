@@ -1363,7 +1363,7 @@ const PPTX_ANIMATIONS = [
   {
     g: "Animation",
     big: [
-      it("animations.effect=none", "trash", "None", "Remove the selected shapes' animations"),
+      it("animations.effect=none", "animationNone", "None", "Remove the selected shapes' animations"),
       ...ANIMATION_CLASSES.map(([cls, l]) => ({ ...menu("animation", l, animationMenu(cls, l, "animations.effect"), `${l} effects for the selected shapes`), tid: `animations.${cls}` })),
       { ...menu("effectOptions", "Effect Options", ANIMATION_DIRECTIONS.map(([v, l]) => it(`animations.options=${v}`, "effectOptions", l, `Direction: ${l}`, { chk: "pandir", v }))), tid: "animations.effect-options" },
     ],
@@ -2044,9 +2044,19 @@ export function tabsFor(format, unit, edit) {
         : format === "docx" && edit
           ? docxTabs(DOC_SYMBOLS)
           : viewOnly;
-  // Design (#1429): Customize > Slide Size and Format Background. PowerPoint puts it after Insert.
+  // Design (#1429), after Insert, its groups in PowerPoint's order: Themes, Variants, Customize.
   if (format === "pptx" && edit)
     tabs.Design = [
+      // Themes (#1429): a colour set and a font set together, for every slide at once.
+      { g: "Themes", big: [{ ...menu("themes", "Themes", THEMES_MENU, "Themes: change the colours and fonts of every slide together"), tid: "design.theme" }] },
+      // Variants (#1429): the theme's colours and fonts, for every slide at once.
+      {
+        g: "Variants",
+        big: [
+          { ...menu("palette", "Colors", THEME_COLORS_MENU, "Colors: change the theme colours of every slide"), tid: "design.colors" },
+          { ...menu("font", "Fonts", THEME_FONTS_MENU, "Fonts: change the theme's heading and body fonts"), tid: "design.fonts" },
+        ],
+      },
       {
         g: "Customize",
         big: [
@@ -2056,16 +2066,6 @@ export function tabsFor(format, unit, edit) {
             it("design.slide-size", "fitPage", "Custom Slide Size…", "Set a custom width and height", { dlg: "slidesize" }),
           ], "Slide Size: change the size of every slide, scaling the content to fit"),
           { c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" },
-        ],
-      },
-      // Themes (#1429): a colour set and a font set together, for every slide at once.
-      { g: "Themes", big: [{ ...menu("fontColor", "Themes", THEMES_MENU, "Themes: change the colours and fonts of every slide together"), tid: "design.theme" }] },
-      // Variants (#1429): the theme's colours and fonts, for every slide at once.
-      {
-        g: "Variants",
-        big: [
-          { ...menu("fontColor", "Colors", THEME_COLORS_MENU, "Colors: change the theme colours of every slide"), tid: "design.colors" },
-          { ...menu("font", "Fonts", THEME_FONTS_MENU, "Fonts: change the theme's heading and body fonts"), tid: "design.fonts" },
         ],
       },
     ];

@@ -14,7 +14,8 @@ export type NitroThemeToken =
   | "w-semibold" | "surface-1" | "surface-2" | "surface-3" | "ink-disabled" | "border-strong" | "hover"
   | "pressed" | "checked" | "accent-hover" | "accent-pressed" | "focus" | "focus-inner" | "elev-1"
   | "elev-2" | "elev-3" | "elev-4" | "scrim" | "dur-1" | "dur-2" | "dur-3" | "dur-4" | "ease"
-  | "ease-out" | "ease-in";
+  | "ease-out" | "ease-in" | "icon" | "icon-accent" | "icon-stroke"
+  | "scheme";
 type Camel<S extends string> = S extends `${infer H}-${infer T}` ? `${H}${Capitalize<Camel<T>>}` : S;
 /** Token keys an object theme may use: `accent`, `--nx-accent` or camelCase `fontSans` (numbered tokens such as `sp-2` have no camelCase form). Other keys are still accepted. */
 export type NitroThemeTokens = { [K in NitroThemeToken | `--nx-${NitroThemeToken}` | Camel<Exclude<NitroThemeToken, `${string}-${number}`>>]?: string };

@@ -173,12 +173,12 @@ export async function openCommandMenu(el, c) {
   });
 }
 
-/** docx has no right-click menu of its own: show one only when a host item applies, so the browser menu stays otherwise. */
+/** Without the full ribbon docx has no right-click menu of its own (ribbon/word-menu.js): show one only when a host item applies, so the browser menu stays otherwise. */
 export function menus(el) {
   if (el.localName !== "nitro-docx" || el._xcm) return;
   el._xcm = 1;
   el.addEventListener("contextmenu", (e) => {
-    if (e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || !el.document || !el._v || !e.composedPath().includes(el._v)) return;
+    if (e.defaultPrevented || el._nxWordMenu || el.getAttribute("contextmenu") === "browser" || !el.document || !el._v || !e.composedPath().includes(el._v)) return;
     const items = ctxItems(el, "text");
     if (!items.length) return;
     e.preventDefault();

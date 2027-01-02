@@ -12,6 +12,7 @@ export const NEW_TOKENS = [
   "hover", "pressed", "checked", "accent-hover", "accent-pressed", "focus", "focus-inner",
   "elev-1", "elev-2", "elev-3", "elev-4", "scrim",
   "dur-1", "dur-2", "dur-3", "dur-4", "ease", "ease-out", "ease-in",
+  "icon", "icon-accent", "icon-stroke", "scheme",
 ];
 
 /** Documented token names (without the `--nx-` prefix). See docs/theme.md. */
@@ -55,6 +56,10 @@ const SHARED = {
   // Motion: fast for hover and press, medium for menus and panels. Fluent decelerate in, accelerate out.
   "dur-1": "80ms", "dur-2": "150ms", "dur-3": "200ms", "dur-4": "300ms",
   ease: "cubic-bezier(.33,0,.67,1)", "ease-out": "cubic-bezier(.1,.9,.2,1)", "ease-in": "cubic-bezier(.9,.1,1,.2)",
+  // Ribbon, toolbar and menu icons: line colour, second colour, and line width in px at any icon size.
+  icon: "var(--nx-ink)", "icon-accent": ACC, "icon-stroke": "1.25",
+  // What the browser draws itself (checkboxes, select arrows, scrollbars): light or dark.
+  scheme: "light",
 };
 
 /** Built-in themes. `office` leaves accent unset so each app keeps its familiar Office colour. */
@@ -87,7 +92,7 @@ export const THEMES = {
     radius: "2px", space: "8px", titlebar: "#161618", "titlebar-ink": "#f2f2f5", canvas: "#0b0b0c",
     ok: "#6fcf97", warn: "#f2c94c", danger: "#ff6b6b", caret: "#000000",
     "canvas-select": "#2f7fe0", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#e5322d", "canvas-text-sel": "rgba(47,127,224,.38)",
-    ...SHARED, "radius-lg": "4px", "surface-1": "#161618", "surface-2": "#161618", "surface-3": "#161618",
+    ...SHARED, scheme: "dark", "radius-lg": "4px", "surface-1": "#161618", "surface-2": "#161618", "surface-3": "#161618",
     "ink-disabled": "#6b6b6b", "border-strong": "#8a8a8a", checked: "var(--nx-sel)", "focus-inner": "#161618",
   },
 };

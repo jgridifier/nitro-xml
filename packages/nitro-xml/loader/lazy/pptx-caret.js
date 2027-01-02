@@ -38,7 +38,7 @@ const STYLE =
   // Focus ring (2 px, inset from the stage edge) while the text-input proxy holds keyboard focus. It is the selection colour,
   // not --nx-focus: that follows the app accent, which is PowerPoint's red-orange, and a red frame round the whole slide reads as
   // an error (#1214). The selection colour is at least 3:1 on the slide and the desk in every theme.
-  ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-canvas-select,#0f6cbd);border-radius:3px}";
+  "/* a selected shape shows the focus with its own outline and handles, so the frame is for a slide with nothing selected */.v[data-nxkb]:not(:has(.pptx-sel))::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-canvas-select,#0f6cbd);border-radius:3px}";
 
 import { keyQueue } from "./pptx-keys.js";
 import { blankLineNear, blankLines, cellAcross, cellEl, cellParas, emptyCellCaret, eolOf, idOfCell, messenger, onBlankLine, refusal, splitCell } from "./pptx-cell.js";

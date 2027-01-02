@@ -26,6 +26,12 @@
 - Word: with the formatting marks showing, the first letter typed in a new header keeps the cursor in the header; it went to the text and Tab did nothing.
 - Word: the formatting marks show the arrow of a tab; it was cut off to nothing.
 - Word: a click made while the page finishes loading keeps the cursor where it was made; it could jump to the title.
+- The ribbon is closer to Office in all three apps: large buttons name themselves on two lines with a small arrow, icons are drawn with a thinner line, a group that does not fit becomes one large button with its picture and name, Word's styles sit in one framed gallery, and picking a tab no longer pushes the others aside. In a narrow window the tabs scroll sideways instead of going under the collapse button, and the file name gives way to the buttons beside it.
+- Word: a right-click on the page (or Shift+F10) opens a menu: Cut, Copy, Paste, Paragraph, Link and New Comment, the row and column commands in a table, and Change Picture, Crop, Alt Text and Delete on a picture. Outside a misspelled word the browser's own menu came up. Rows you register with `registerContextItem` join it.
+- Right-click menus show the ribbon's icons, with every label in one column.
+- Dialogs move by their title and have a close mark. Their boxes, lists and check boxes follow the theme; a dark theme showed white ones.
+- PowerPoint: a selected shape no longer puts a second frame around the whole slide; the frame shows when the slide itself has the keyboard.
+- Theming: new tokens `icon`, `icon-accent` and `icon-stroke` for the icons of the ribbon, toolbar and menus, and `scheme` (`light` or `dark`) for what the browser draws itself, such as check boxes and scrollbars.
 - Spelling: the built-in dictionary takes 520 KB in place of 1,158 KB in the package, and half the download. A word list of your own (`spellDictionaryUrl`) stays one word per line.
 
 ## 0.7.0 — 2026-12-30

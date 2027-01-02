@@ -10,9 +10,9 @@ export const CSS = `
 .nx-row{display:flex;align-items:center;gap:1px}
 .nx-cap{display:none}
 .nx-b{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:calc(var(--sp) * 0.75);min-width:32px;height:32px;padding:0 calc(var(--sp) * 0.75);border:1px solid transparent;border-radius:var(--r);cursor:pointer;color:inherit;font:inherit}
-.nx-b svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.nx-b svg{width:20px;height:20px;fill:none;stroke:var(--nx-icon,currentColor);stroke-width:var(--nx-icon-stroke,1.25);stroke-linecap:round;stroke-linejoin:round;flex:none}
 .nx-b svg *{vector-effect:non-scaling-stroke}
-.nx-b svg .a{stroke:var(--a)}
+.nx-b svg .a{stroke:var(--nx-icon-accent,var(--a))}
 .nx-l{display:none}
 .nx-b[data-hcmd]{white-space:nowrap}
 .nx-b[data-hcmd] .nx-l{display:inline}

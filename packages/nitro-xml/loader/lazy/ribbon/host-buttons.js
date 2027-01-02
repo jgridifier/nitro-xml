@@ -3,6 +3,9 @@
 // button joins the group its command names, or a new group at the end of the tab ("Actions" when it names none). The
 // element runs it: a press sends `cmd` with its id, like the embedded toolbar's.
 
+import { bigLabel } from "./big-label.js";
+import { ICONS } from "./icons.js";
+
 /** The icon of a command: a node the extension API checked, or SVG path data from `ribbon.add` (never parsed as HTML). */
 function icon(cmd) {
   if (cmd.iconNode) return cmd.iconNode.cloneNode(true);
@@ -28,9 +31,8 @@ function button(cmd, edit) {
   b.title = String(cmd.tooltip || cmd.label) + (cmd.shortcut ? ` (${cmd.shortcut})` : "");
   if (cmd.menu) b.setAttribute("aria-haspopup", "menu");
   b.disabled = !edit && cmd.editing !== false;
-  const label = document.createElement("span");
-  label.textContent = String(cmd.label);
-  b.append(icon(cmd), label);
+  b.innerHTML = bigLabel(cmd.label);
+  b.prepend(icon(cmd));
   return b;
 }
 
@@ -39,9 +41,8 @@ function group(name, chevron) {
   g.className = "rg";
   g.setAttribute("role", "group");
   g.setAttribute("aria-label", name);
-  g.innerHTML = `<button type="button" class="rgc" aria-haspopup="true" aria-expanded="false"><span></span>${chevron}</button><div class="rr"></div><div class="gl" aria-hidden="true"></div>`;
+  g.innerHTML = `<button type="button" class="rgc" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.more}</svg>${bigLabel(name, chevron)}</button><div class="rr"></div><div class="gl" aria-hidden="true"></div>`;
   g.querySelector(".rgc").setAttribute("aria-label", name);
-  g.querySelector(".rgc span").textContent = name;
   g.querySelector(".gl").textContent = name;
   return g;
 }

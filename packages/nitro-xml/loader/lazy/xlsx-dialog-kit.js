@@ -11,7 +11,7 @@ const STYLE = `
 .xg-rd::backdrop{background:rgba(0,0,0,.25)}
 .xg-rd h2{margin:0 0 10px;font-size:15px}
 .xg-rd label{display:grid;gap:4px}
-.xg-rd input:not([type=checkbox]):not([type=radio]),.xg-rd select,.xg-rd textarea{font:inherit;box-sizing:border-box;min-width:0;padding:3px 6px;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,var(--nx-radius,4px))}
+.xg-rd input:not([type=checkbox]):not([type=radio]),.xg-rd select,.xg-rd textarea{font:inherit;box-sizing:border-box;min-width:0;padding:3px 6px;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bds,var(--nx-border-strong,#8a8886));border-radius:var(--r,var(--nx-radius,4px))}
 .xg-rd select,.xg-rd input:not([type=checkbox]):not([type=radio]){height:28px}
 .xg-rd .bar{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
 .xg-rd .foot{display:flex;justify-content:flex-end;gap:6px;margin-top:12px}

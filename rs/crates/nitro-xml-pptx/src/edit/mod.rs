@@ -7,6 +7,7 @@ pub mod cell_format;
 pub mod chart;
 pub mod color;
 pub mod comments;
+pub mod connect;
 pub mod effects;
 pub mod equation;
 pub mod find;

@@ -1448,6 +1448,17 @@ fn arg_flag(args: &Value, key: &str) -> Result<Option<bool>, EditError> {
     }
 }
 
+/// `attach`: which ends of a line (`start`, `end` or `both`) go to the nearest connection point of a shape and stay on it.
+fn arg_attach(args: &Value) -> Result<Option<&str>, EditError> {
+    match args.get("attach") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if matches!(s.as_str(), "start" | "end" | "both") => Ok(Some(s)),
+        Some(_) => Err(EditError::Other {
+            message: "`attach` must be \"start\", \"end\" or \"both\"".into(),
+        }),
+    }
+}
+
 /// `headEnd` and `tailEnd`: the arrowheads at the start and end of a line (`{ type, w, len }`, each optional).
 fn arg_line_ends(args: &Value) -> Result<(Option<LineEnd>, Option<LineEnd>), EditError> {
     let end = |key: &str| match args.get(key) {
@@ -1537,6 +1548,15 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 },
             )
             .map_err(map_err)?;
+            if let Some(which) = arg_attach(args)? {
+                h.attach_line(
+                    slide,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                    which,
+                )
+                .map_err(map_err)?;
+            }
             Ok(change(
                 h,
                 slide,
@@ -1630,6 +1650,9 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 },
             )
             .map_err(map_err)?;
+            if let Some(which) = arg_attach(args)? {
+                h.attach_line(slide, None, None, which).map_err(map_err)?;
+            }
             Ok(change(h, slide, ChangeKind::Structure, "addShape"))
         }),
     );

@@ -3045,7 +3045,7 @@ impl PptxCommandSurface {
                 });
                 // A line drawn right to left or bottom to top: the frame plus which corner it starts at. An Arrow
                 // or Double Arrow carries its arrowheads.
-                for key in ["flipH", "flipV", "headEnd", "tailEnd"] {
+                for key in ["flipH", "flipV", "headEnd", "tailEnd", "attach"] {
                     if let (Some(flag), Some(map)) = (args.get(key), op_args.as_object_mut()) {
                         map.insert(key.to_owned(), flag.clone());
                     }

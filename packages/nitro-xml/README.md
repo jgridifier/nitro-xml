@@ -770,6 +770,11 @@ Review > AutoCorrect Options; a host turns it all off with `autocorrect="off"` o
   themselves; in the editor Ctrl+click on linked text does. Only links that leave the deck raise `nitro-hyperlink`.
 - **Alt+Shift+Up / Down** moves the paragraphs at the caret or in the selection past the one above or below
   (`home.move-paragraph-up`, `home.move-paragraph-down`); **Alt+Shift+Left / Right** promotes or demotes them.
+- **Lines stay attached to shapes.** Draw a line or an arrow, or drag one of its ends, near a shape: its connection points
+  show, the end jumps to the nearest one (Alt draws free) and is saved as PowerPoint's own `a:stCxn` / `a:endCxn`. It
+  follows when the shape is moved, resized, turned or aligned, in the same undo step, and so do the connectors a file came
+  with. Dragging the line away lets go. From code, `attach: "start" | "end" | "both"` on `addShape`, `patchShapeGeometry`
+  or `insert.shape` attaches ends within 10 px of a connection point.
 
 ### Excel comments and notes
 

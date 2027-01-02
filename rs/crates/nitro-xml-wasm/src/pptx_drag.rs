@@ -9,6 +9,8 @@
 //! normal edit path (undoable, saved with the deck). A press on empty slide or desk starts a
 //! marquee instead: selection state lives here, so the rubber band and the final selection do too.
 
+use nitro_xml_pptx::edit::connect::{aim, preview, targets, Frame};
+use nitro_xml_pptx::edit::host::EditableElement;
 use nitro_xml_pptx::editor::{
     align::aabb,
     guides::{resize_guides, snap_move, snap_resize, Edge},
@@ -30,6 +32,8 @@ const HANDLE_HIT_PX: f64 = 8.0;
 const MIN_SIZE: f64 = 8.0;
 /// Screen pixels within which a dragged shape snaps to a smart guide.
 const SNAP_PX: f64 = 5.0;
+/// Screen pixels within which a dragged line end jumps to a shape's connection point.
+const SITE_PX: f64 = 10.0;
 /// Arrow nudge in slide pixels; Ctrl nudges by one.
 /// Shift+Arrow resizes by the same step.
 const NUDGE: f64 = 8.0;
@@ -91,6 +95,8 @@ pub(crate) struct Drag {
     release_toggle: Option<String>,
     /// A move drag whose Ctrl (Option on a Mac) is down: the shapes at `live` are copies, the originals stay put.
     copying: bool,
+    /// The dragged line end is on a connection point: the release attaches it there.
+    on_site: bool,
     /// Marquee: selection kept under the band (non-empty only with Shift / Ctrl).
     base: Vec<String>,
     /// Marquee: latest pointer position in screen pixels.
@@ -111,6 +117,7 @@ impl Drag {
             collapse_to: None,
             release_toggle: None,
             copying: false,
+            on_site: false,
             base: Vec::new(),
             cur: start,
         }
@@ -179,6 +186,76 @@ impl PptxState {
         };
         let snap = snap_move(moving, &others, slide_size, threshold);
         (snap.dx, snap.dy, snap.guides)
+    }
+
+    /// The connection point the line end at `at` (slide pixels) jumps to, with the points of the shape it is over drawn.
+    fn aim_line_end(&mut self, at: (f64, f64), reach: f64) -> Option<(f64, f64)> {
+        let active = self.active;
+        let shapes = targets(self.pres.slide(active).ok()?.own_elements());
+        let (points, hit) = aim(&shapes, at, reach);
+        self.guides = points
+            .iter()
+            .map(|&(x, y)| Guide {
+                gap: false,
+                x1: x,
+                y1: y,
+                x2: x,
+                y2: y,
+            })
+            .collect();
+        hit
+    }
+
+    /// Where the lines attached to the shapes being dragged are, for the preview: they go along.
+    fn attached_lines(&mut self) -> Vec<SelectionBox> {
+        let slide = self.active;
+        let any = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slides.get(slide))
+            .is_some_and(|s| {
+                let attached = |e: &EditableElement| e.glue.iter().any(Option::is_some);
+                s.elements.iter().any(attached)
+            });
+        if !any {
+            return Vec::new();
+        }
+        let boxes = self.live.clone();
+        let moved: Vec<(String, Frame)> = boxes
+            .iter()
+            .map(|b| {
+                let frame = Frame {
+                    x: b.x,
+                    y: b.y,
+                    width: b.width,
+                    height: b.height,
+                    rotation: b.rotation,
+                    flip_h: b.flip_horizontal,
+                    flip_v: b.flip_vertical,
+                };
+                (self.host_shape_id(slide, &b.id), frame)
+            })
+            .collect();
+        let lines = self
+            .edit
+            .as_ref()
+            .map(|e| preview(&e.session.host.slides[slide], &moved))
+            .unwrap_or_default();
+        lines
+            .into_iter()
+            .map(|(id, f)| SelectionBox {
+                id: self.painted_shape_id(slide, &id),
+                x: f.x,
+                y: f.y,
+                width: f.width,
+                height: f.height,
+                rotation: f.rotation,
+                flip_horizontal: f.flip_h,
+                flip_vertical: f.flip_v,
+                // Repainted at this box: a stretched preview can't turn a line.
+                end_point_handles: true,
+            })
+            .collect()
     }
 
     /// How far the pointer at `at` (slide pixels) moves so that the edges handle `name` drags land on another shape's
@@ -472,8 +549,21 @@ impl PptxState {
                 }
                 resized_all(&d.orig, &d.locked, d.grab, name, (qx, qy), centre, shift)
             }
-            Kind::LineEnd(name) => vec![dragged_line_end(&d.orig[0], name, (px, py), shift)],
+            Kind::LineEnd(name) => {
+                let site = if snapping_off(mods) {
+                    None
+                } else {
+                    self.aim_line_end((px, py), SITE_PX / scale)
+                };
+                d.on_site = site.is_some();
+                let to = site.unwrap_or((px, py));
+                vec![dragged_line_end(&d.orig[0], name, to, shift && !d.on_site)]
+            }
         };
+        if matches!(d.kind, Kind::Move | Kind::Resize(_) | Kind::Rotate) && !d.copying {
+            let lines = self.attached_lines();
+            self.live.extend(lines);
+        }
         self.drag = Some(d);
         true
     }
@@ -515,8 +605,12 @@ impl PptxState {
                 .push(duplicate_spec(self.active, &d.orig, &live));
             return true;
         }
+        // `live` ends with the lines attached to these shapes, which the edit takes along itself.
         for (o, l) in d.orig.iter().zip(live.iter()) {
-            if let Some(spec) = geometry_spec(self.active, o, l, d.kind) {
+            if let Some(mut spec) = geometry_spec(self.active, o, l, d.kind) {
+                if let (Kind::LineEnd(name), true) = (d.kind, d.on_site) {
+                    spec.insert_str(1, &format!("\"attach\":\"{name}\","));
+                }
                 self.pending_edits.push(spec);
             }
         }

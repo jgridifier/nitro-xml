@@ -209,6 +209,9 @@ pub struct DumpElement {
     /// The shape's own `a:spPr/a:effectLst`, for Format Painter.
     #[serde(skip)]
     pub sp_effects: crate::edit::shapes::EffectsSnap,
+    /// The shapes a connector's start and end are attached to (`a:stCxn` / `a:endCxn`: `@id`, `@idx`), for the edit host.
+    #[serde(skip)]
+    pub glue: [crate::edit::connect::GlueRef; 2],
     /// The list marker (`none` / `bullet` / `numbered`) a paragraph without its own gets at each level 0..=8, from the
     /// list style chain. For the edit host's Bullets / Numbering buttons (not in the dump).
     #[serde(skip)]
@@ -1398,6 +1401,12 @@ fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElem
     )?;
     el.shape_adjustments = shape_adjustments;
     el.sp_effects = crate::edit::shapes::EffectsSnap::of_shape(cxn, Some(sp_pr));
+    let ends = child_path(cxn, &[("nvCxnSpPr", ns::P), ("cNvCxnSpPr", ns::P)]);
+    el.glue = ["stCxn", "endCxn"].map(|tag| {
+        let end = child_local(ends?, tag, ns::A)?;
+        let site = attr(end, "idx").and_then(|i| i.trim().parse().ok());
+        Some((attr(end, "id")?.trim().to_owned(), site.unwrap_or(0)))
+    });
     Some(el)
 }
 
@@ -2164,6 +2173,7 @@ fn build_dump(
         text_warp_adj2: extras.text_warp_adj2,
         editor_text: None,
         sp_effects: Default::default(),
+        glue: [None, None],
         chart_r_id: extras.chart_r_id,
         chart_xml: None,
         chart_part_path: None,

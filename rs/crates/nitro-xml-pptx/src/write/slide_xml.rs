@@ -236,6 +236,7 @@ fn rewrite_document(
         .collect();
     dedupe_nested_ids(sp_tree, &mut units, &mut renames, &aliased);
     remap_copied_connectors(&mut units, &renames, &copy_info);
+    write_glue(&mut units, &slide.elements);
     // Animations name shapes by their final cNvPr id, so map each element to the id it is written with.
     let targets: HashMap<String, super::animation_xml::Target> = if slide.animations_dirty {
         slide
@@ -4674,6 +4675,86 @@ fn remap_copied_connectors(
                     .and_then(|(j, _)| finals.get(j).copied().flatten())
             });
         }
+    }
+}
+
+/// Write what each line is attached to where an edit changed it: `a:stCxn` / `a:endCxn` with the id the shape is saved
+/// with. The members of a group are written too, when they line up with the model's.
+fn write_glue(units: &mut [Element], elements: &[EditableElement]) {
+    fn changed(el: &EditableElement) -> bool {
+        (0..2).any(|k| wanted(el, k) != file_ref(el, k)) || el.children.iter().any(changed)
+    }
+    fn wanted(el: &EditableElement, k: usize) -> Option<(&str, u32)> {
+        el.glue[k].as_ref().map(|g| (g.to.as_str(), g.site))
+    }
+    fn file_ref(el: &EditableElement, k: usize) -> Option<(&str, u32)> {
+        el.file_glue[k].as_ref().map(|(to, i)| (to.as_str(), *i))
+    }
+    /// How many shapes of its own the group `node` has.
+    fn members(node: &Element) -> usize {
+        let shape =
+            |c: &&Node| matches!(c, Node::Element(e) if SHAPE_LOCALS.contains(&e.local.as_str()));
+        node.children.iter().filter(shape).count()
+    }
+    fn ids<'a>(unit: &Element, el: &'a EditableElement, out: &mut HashMap<&'a str, String>) {
+        if let Some(id) = cnv_pr_ref(unit).and_then(|c| attr(c, "id")) {
+            out.insert(&el.id, id.to_owned());
+        }
+        if unit.local == "grpSp" && members(unit) == el.children.len() {
+            let shapes = unit.children.iter().filter_map(|c| match c {
+                Node::Element(e) if SHAPE_LOCALS.contains(&e.local.as_str()) => Some(e),
+                _ => None,
+            });
+            for (node, child) in shapes.zip(&el.children) {
+                ids(node, child, out);
+            }
+        }
+    }
+    fn write(unit: &mut Element, el: &EditableElement, ids: &HashMap<&str, String>) {
+        if unit.local == "grpSp" {
+            if members(unit) == el.children.len() {
+                let shapes = unit.children.iter_mut().filter_map(|c| match c {
+                    Node::Element(e) if SHAPE_LOCALS.contains(&e.local.as_str()) => Some(e),
+                    _ => None,
+                });
+                for (node, child) in shapes.zip(&el.children) {
+                    write(node, child, ids);
+                }
+            }
+            return;
+        }
+        let Some(nv) =
+            child_mut(unit, "nvCxnSpPr", ns::P).and_then(|nv| child_mut(nv, "cNvCxnSpPr", ns::P))
+        else {
+            return;
+        };
+        for (k, tag) in ["stCxn", "endCxn"].into_iter().enumerate() {
+            let want = wanted(el, k);
+            if want == file_ref(el, k) {
+                continue;
+            }
+            remove_children(nv, ns::A, &[tag]);
+            let Some((id, site)) = want.and_then(|(to, site)| Some((ids.get(to)?, site))) else {
+                continue;
+            };
+            let mut end = elem(ns::A, tag);
+            set_attr(&mut end, "id", id);
+            set_attr(&mut end, "idx", &site.to_string());
+            // After the locks, the start before the end.
+            let before = |c: &Node| matches!(c, Node::Element(e) if e.local == "cxnSpLocks" || (k == 1 && e.local == "stCxn"));
+            let at = nv.children.iter().rposition(before).map_or(0, |i| i + 1);
+            nv.children.insert(at, Node::Element(end));
+        }
+    }
+    if !elements.iter().any(changed) {
+        return;
+    }
+    let mut final_ids = HashMap::new();
+    for (unit, el) in units.iter().zip(elements) {
+        ids(unit, el, &mut final_ids);
+    }
+    for (unit, el) in units.iter_mut().zip(elements) {
+        write(unit, el, &final_ids);
     }
 }
 

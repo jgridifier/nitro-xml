@@ -260,7 +260,8 @@ impl SelectionBox {
     }
 }
 
-/// A smart guide drawn while a shape is dragged (slide pixels).
+/// A smart guide drawn while a shape is dragged (slide pixels). One of no length is a connection point, drawn as a dot
+/// while a line end is dragged near its shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Guide {
     /// An equal-gap marker (line with end ticks) rather than an alignment line.
@@ -540,6 +541,23 @@ pub fn paint_guides<I: StringIntern>(ctx: &mut PaintContext<'_, I>, layer: u32, 
         let (w, h) = ((g.x2 - g.x1).abs(), (g.y2 - g.y1).abs());
         let vertical = w < h;
         let id = create_child(ctx, layer, "div");
+        if w == 0.0 && h == 0.0 {
+            let size = HANDLE_PX / scale;
+            position_box(ctx, id, x, y, 0.0, 0.0);
+            set_attr(ctx, id, "class", "pptx-site");
+            for (prop, val) in [
+                ("width", format!("{size:.3}px")),
+                ("height", format!("{size:.3}px")),
+                ("margin", format!("{:.3}px", -size / 2.0)),
+                ("border-radius", "50%".to_owned()),
+                ("background", SELECT_COLOR.to_owned()),
+                ("pointer-events", "none".to_owned()),
+                ("z-index", "21".to_owned()),
+            ] {
+                set_style(ctx, id, prop, &val);
+            }
+            continue;
+        }
         let (bx, by, bw, bh) = if vertical {
             (x - line / 2.0, y, line, h)
         } else {

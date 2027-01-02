@@ -312,9 +312,11 @@ export type DocxEditCommand =
 /** Shape target on a slide: `elementIndex` or `elementId` (id wins when both are given). */
 export interface PptxShapeTarget { slideIndex: number; elementIndex?: number; elementId?: string }
 export interface PptxSetShapeTextEdit extends PptxShapeTarget { command: "setShapeText"; text: string }
-export interface PptxPatchGeometryEdit extends PptxShapeTarget { command: "patchShapeGeometry"; x?: number; y?: number; width?: number; height?: number; rotation?: number }
+export interface PptxPatchGeometryEdit extends PptxShapeTarget { command: "patchShapeGeometry"; x?: number; y?: number; width?: number; height?: number; rotation?: number; attach?: PptxLineAttach }
 export interface PptxShapeTextStyleEdit extends PptxShapeTarget { command: "setShapeTextStyle"; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
-export interface PptxAddShapeEdit { command: "addShape"; slideIndex: number; shapeType: string; x: number; y: number; width: number; height: number; id?: string }
+/** Which ends of a line go to the nearest connection point of a shape (within 10 px) and stay attached to it. */
+export type PptxLineAttach = "start" | "end" | "both";
+export interface PptxAddShapeEdit { command: "addShape"; slideIndex: number; shapeType: string; x: number; y: number; width: number; height: number; id?: string; attach?: PptxLineAttach }
 /** An equation in Office's linear format (`x=(-b±√(b^2-4ac))/2a`), or a gallery equation by `builtin` name; saved as Office Math. Centred at `x`, `y` px. */
 export interface PptxAddEquationEdit { command: "addEquation"; slideIndex: number; linear?: string; builtin?: string; x?: number; y?: number; id?: string }
 export interface PptxSetEquationEdit extends PptxShapeTarget { command: "setEquation"; linear?: string; builtin?: string }

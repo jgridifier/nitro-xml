@@ -5008,6 +5008,28 @@ impl PptxState {
         self.editor_ids(slide, &host, false)
     }
 
+    /// The shapes of the shown slide a line can attach to, back to front, in slide pixels: `{ schema: 1, shapes:
+    /// [[left, top, right, bottom, x0, y0, x1, y1, ...]] }`, the box the shape fills and then its connection points.
+    pub fn sites_json(&mut self) -> Value {
+        let active = self.active;
+        let shapes: Vec<Vec<f64>> = self
+            .pres
+            .slide(active)
+            .map(|s| nitro_xml_pptx::edit::connect::targets(s.own_elements()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| {
+                let f = t.frame;
+                let (x0, y0, x1, y1) =
+                    nitro_xml_pptx::editor::align::aabb(f.x, f.y, f.width, f.height, f.rotation);
+                let mut row = vec![x0, y0, x1, y1];
+                row.extend(t.points.into_iter().flat_map(|(x, y)| [x, y]));
+                row
+            })
+            .collect();
+        serde_json::json!({ "schema": 1, "shapes": shapes })
+    }
+
     /// Each slide's title, for the Link dialog's list of slides: `{ schema: 1, titles: ["Agenda", ""] }`.
     pub fn slide_titles_json(&self) -> Value {
         let titles: Vec<String> = self

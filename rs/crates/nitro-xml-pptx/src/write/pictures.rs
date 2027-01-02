@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use indexmap::IndexMap;
 
-use nitro_xml_opc::opc::rel_types::{IMAGE, SLIDE_LAYOUT};
+use nitro_xml_opc::opc::rel_types::{HYPERLINK, IMAGE, SLIDE, SLIDE_LAYOUT};
 use nitro_xml_opc::opc::{relationships_part_for, RelMode, Relationship};
 use nitro_xml_opc::write::{PackageWriter, PartWrite};
 
@@ -44,41 +44,64 @@ pub fn media_rel_keys(element_id: &str) -> (String, String) {
 /// The `pic_rels` key of the slide's picture background (Format Background, #1429).
 pub const BACKGROUND_REL_KEY: &str = "#background";
 
-/// Insert > Link (#558): an external hyperlink rel for every linked run on the slide that the rels don't name yet.
-/// The id comes from the address (`link_rel_id`), so the run's `a:hlinkClick` names it without a rels lookup.
-/// Returns whether a rel was added.
-pub fn add_link_rels(slide: &EditableSlide, rels: &mut IndexMap<String, Relationship>) -> bool {
-    fn walk(
-        els: &[crate::edit::host::EditableElement],
-        rels: &mut IndexMap<String, Relationship>,
-        added: &mut bool,
-    ) {
-        for el in els {
-            let runs = el.text_segments.iter().map(|seg| seg.link.as_deref());
-            for url in std::iter::once(el.shape_link.as_deref()).chain(runs) {
-                let Some(url) = url.filter(|u| !u.is_empty()) else {
-                    continue;
-                };
-                let id = super::slide_xml::link_rel_id(url);
-                if !rels.contains_key(&id) {
-                    rels.insert(
-                        id.clone(),
-                        Relationship {
-                            id,
-                            type_: nitro_xml_opc::opc::rel_types::HYPERLINK.to_owned(),
-                            target: url.to_owned(),
-                            mode: RelMode::External,
-                        },
-                    );
-                    *added = true;
-                }
-            }
-            walk(&el.children, rels, added);
+/// Insert > Link (#558): a relationship for every link put on the slide `part` this session that its rels don't name
+/// yet: an external one to a web or mail address, one to the slide part for a link to a slide (`part_of` is a slide's
+/// part by its id). The id comes from the address (`link_rel_id`), so the run's `a:hlinkClick` names it without a rels
+/// lookup. Returns whether a rel was added.
+pub fn add_link_rels(
+    slide: &EditableSlide,
+    part: &str,
+    rels: &mut IndexMap<String, Relationship>,
+    part_of: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let before = rels.len();
+    for url in crate::edit::slide_link::new_links(slide) {
+        let id = super::slide_xml::link_rel_id(url);
+        if rels.contains_key(&id) {
+            continue;
+        }
+        let (type_, target, mode) = if let Some(to) = crate::edit::slide_link::slide_id(url) {
+            // The slide was deleted since: the link stays valid by leading to its own slide.
+            let to = part_of(to).unwrap_or_else(|| part.to_owned());
+            (SLIDE, file_name(&to).to_owned(), RelMode::Internal)
+        } else if url.starts_with('#') {
+            continue;
+        } else {
+            (HYPERLINK, url.to_owned(), RelMode::External)
+        };
+        rels.insert(
+            id.clone(),
+            Relationship {
+                id,
+                type_: type_.to_owned(),
+                target,
+                mode,
+            },
+        );
+    }
+    rels.len() != before
+}
+
+/// Links of slide `part` to slides that are no longer in the deck (`kept` are the parts that are) lead to `part`
+/// itself: PowerPoint repairs a file whose relationship names a missing part. Returns whether one did.
+pub fn keep_slide_targets(
+    part: &str,
+    rels: &mut IndexMap<String, Relationship>,
+    kept: &BTreeSet<&str>,
+) -> bool {
+    let mut changed = false;
+    for rel in rels.values_mut().filter(|r| r.type_ == SLIDE) {
+        let to = nitro_xml_opc::opc::resolve_part_path(part, &rel.target);
+        if !kept.contains(to.trim_start_matches('/')) {
+            rel.target = file_name(part).to_owned();
+            changed = true;
         }
     }
-    let mut added = false;
-    walk(&slide.elements, rels, &mut added);
-    added
+    changed
+}
+
+fn file_name(part: &str) -> &str {
+    part.rsplit('/').next().unwrap_or(part)
 }
 
 /// Assign a fresh `rId` and `ppt/media/imageN.<ext>` for each element that carries image bytes.

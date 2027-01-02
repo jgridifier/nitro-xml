@@ -2097,6 +2097,11 @@ impl PptxState {
         let Some(plan) = incr.plan(host, self.pres.slide_paths(), original)? else {
             return Ok(false);
         };
+        for (i, _) in &plan.parts {
+            let links =
+                nitro_xml_pptx::edit::slide_link::session_links(&host.slides[*i], &host.slides);
+            self.pres.add_session_links(links);
+        }
         let slides = crate::pptx_incr::parse_plan(&mut self.pres, &plan)?;
         // The view is rebuilt: nothing below fails.
         let texts_before = self.autofit_before_refresh();
@@ -4137,6 +4142,7 @@ impl PptxState {
             &ids,
             self.touched_text_range(),
         )
+        .and_then(|link| nitro_xml_pptx::edit::slide_link::shown(&link, &edit.session.host.slides))
         .unwrap_or_default());
         // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
         let hidden_list = hidden
@@ -5000,6 +5006,32 @@ impl PptxState {
             }
         };
         self.editor_ids(slide, &host, false)
+    }
+
+    /// Each slide's title, for the Link dialog's list of slides: `{ schema: 1, titles: ["Agenda", ""] }`.
+    pub fn slide_titles_json(&self) -> Value {
+        let titles: Vec<String> = self
+            .edit
+            .iter()
+            .flat_map(|e| &e.session.host.slides)
+            .map(|s| {
+                let title = s.elements.iter().find(|e| {
+                    let type_ = match (&e.placeholder, &e.loaded_ph) {
+                        (Some(ph), _) => Some(ph.type_.as_str()),
+                        (None, Some(ph)) => ph.type_.as_deref(),
+                        _ => None,
+                    };
+                    matches!(type_, Some("title" | "ctrTitle"))
+                });
+                title
+                    .map(shape_plain)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        serde_json::json!({ "schema": 1, "titles": titles })
     }
 
     /// The current slide's shapes for the Selection Pane, front to back (the top of the pane is the front of the

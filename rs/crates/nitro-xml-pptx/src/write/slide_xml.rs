@@ -1352,14 +1352,27 @@ fn apply_shape_link(shape: &mut Element, el: &EditableElement) {
     };
     remove_children(c_nv, ns::A, &["hlinkClick"]);
     if !url.is_empty() {
-        let mut link = elem(ns::A, "hlinkClick");
-        link.attrs.push(Attr {
-            ns: Some(ns::R.into()),
-            local: "id".to_owned(),
-            value: link_rel_id(url),
-        });
-        c_nv.children.insert(0, Node::Element(link));
+        c_nv.children.insert(0, Node::Element(link_click(url)));
     }
+}
+
+/// The `a:hlinkClick` of a link to `url`. One to the next, previous, first or last slide has an action and no target.
+fn link_click(url: &str) -> Element {
+    use crate::edit::slide_link::{action_of, SLIDE_JUMP};
+    let action = action_of(url);
+    let mut link = elem(ns::A, "hlinkClick");
+    link.attrs.push(Attr {
+        ns: Some(ns::R.into()),
+        local: "id".to_owned(),
+        value: match action.as_deref() {
+            None | Some(SLIDE_JUMP) => link_rel_id(url),
+            Some(_) => String::new(),
+        },
+    });
+    if let Some(action) = action {
+        set_attr(&mut link, "action", &action);
+    }
+    link
 }
 
 /// Change Picture (#1424): a picture loaded from the file whose image was replaced points its `a:blip` at the new
@@ -3803,15 +3816,7 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
     if style.link != base.link {
         match style.link.as_deref() {
             Some("") => remove_children(rpr, ns::A, &["hlinkClick"]),
-            Some(url) => {
-                let mut link = elem(ns::A, "hlinkClick");
-                link.attrs.push(Attr {
-                    ns: Some(ns::R.into()),
-                    local: "id".to_owned(),
-                    value: link_rel_id(url),
-                });
-                set_rpr_child(rpr, &["hlinkClick"], link);
-            }
+            Some(url) => set_rpr_child(rpr, &["hlinkClick"], link_click(url)),
             None => {}
         }
     }

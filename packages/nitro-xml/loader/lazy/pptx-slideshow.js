@@ -13,7 +13,7 @@
  */
 import { createBuilds } from "./pptx-show-builds.js";
 import { plan, play } from "./pptx-show-transition.js";
-import { emit as emitLink } from "./hyperlink.js";
+import { emit as emitLink, slideOf } from "./hyperlink.js";
 import { appendWhole, frameOf } from "./frame-scope.js";
 
 const STYLE =
@@ -241,8 +241,16 @@ export async function start(el, opts = {}) {
   ov.addEventListener("click", (e) => {
     e.stopPropagation();
     if (e.button !== 0) return;
-    // A link on the slide (a text run or a whole shape) is followed, as in PowerPoint; the host navigates.
-    const link = linkAt(el, e.clientX, e.clientY);
+    // A link on the slide (a text run or a whole shape) is followed, as in PowerPoint: to another slide here, anywhere
+    // else by the host.
+    const link = !show.endScreen && linkAt(el, e.clientX, e.clientY);
+    if (link && link.href[0] === "#") {
+      if (link.href === "#end") return void end(el).catch((x) => closeFailed(el, x));
+      const to = slideOf(link.href, show.at, show.count, (at, dir) => (dir > 0 ? following(show, at) : nextShown(show, at, dir)));
+      if (to != null) go(el, show, to);
+      else if (link.href === "#next") showEndScreen(show); // past the last slide
+      return;
+    }
     if (link) return emitLink(el, link);
     // A kiosk moves on only by its timings and links.
     if (show.setup.kind !== "kiosk") advance(el, show, true);

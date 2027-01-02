@@ -225,7 +225,10 @@ fn save_slides(
                 clones::load_part(&mut source_pkg, part)
             })?;
             rels_changed |= added;
-            rels_changed |= add_link_rels(slide, &mut current);
+            rels_changed |= add_link_rels(slide, &slide.path, &mut current, &|id| {
+                let to = host.slides.iter().find(|s| s.id == id)?;
+                Some(to.path.clone())
+            });
             let (mut map, mut planned) =
                 plan_pictures(slide, &current, &mut used_parts, &host.media_store);
             replaced.extend(charts_xml::plan(

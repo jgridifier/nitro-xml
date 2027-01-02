@@ -552,6 +552,8 @@ pub struct Presentation<'a> {
     template_raw: HashMap<String, String>,
     /// XML of the slides [`Presentation::install_slide`] replaced, by index.
     installed_xml: HashMap<usize, String>,
+    /// See [`Presentation::add_session_links`].
+    session_links: HashMap<String, String>,
 }
 
 /// The cell at `(row, col)` of the table whose frame has this `p:cNvPr` id and name.
@@ -628,6 +630,7 @@ impl<'a> Presentation<'a> {
             media_urls: HashMap::new(),
             template_raw: HashMap::new(),
             installed_xml: HashMap::new(),
+            session_links: HashMap::new(),
         };
 
         pres.presentation_level_styles = Self::load_presentation_default_text_style(&pres_doc.root);
@@ -1736,45 +1739,47 @@ impl<'a> Presentation<'a> {
         self.attach_hyperlink_targets(owner, elements);
     }
 
+    /// Links put on a shape or a run this session: the view shows them before the package has their relationships.
+    pub fn add_session_links(&mut self, links: Vec<(String, String)>) {
+        self.session_links.extend(links);
+    }
+
+    /// The address behind what a link was parsed as (a relationship id, or already a jump).
+    fn link_target(&mut self, owner: &str, link: String) -> Option<String> {
+        if link.starts_with('#') {
+            return Some(link);
+        }
+        let rel = self.package.rels(owner).ok()?.get(&link).cloned();
+        let Some(rel) = rel else {
+            return self.session_links.get(&link).cloned();
+        };
+        if rel.type_ == rel_types::SLIDE {
+            let part = self.package.target(owner, &rel)?;
+            let at = self.slide_paths.iter().position(|p| *p == part)?;
+            return Some(crate::edit::slide_link::numbered(at));
+        }
+        nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target))
+            .store
+            .then_some(rel.target)
+    }
+
     fn attach_hyperlink_targets(&mut self, owner: &str, elements: &mut [DumpElement]) {
         for el in elements {
-            if let Some(id) = el.shape_link.take() {
-                el.shape_link = self
-                    .package
-                    .rels(owner)
-                    .ok()
-                    .and_then(|rels| rels.get(&id))
-                    .filter(|rel| nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store)
-                    .map(|rel| rel.target.clone());
+            if let Some(link) = el.shape_link.take() {
+                el.shape_link = self.link_target(owner, link);
             }
             // The editor's own copy of the runs, so Insert > Link starts from the link the caret is in.
             if let Some(editor) = &mut el.editor_text {
                 for seg in &mut editor.segments {
-                    if let Some(id) = seg.file_link.take() {
-                        seg.file_link = self
-                            .package
-                            .rels(owner)
-                            .ok()
-                            .and_then(|rels| rels.get(&id))
-                            .filter(|rel| {
-                                nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store
-                            })
-                            .map(|rel| rel.target.clone());
+                    if let Some(link) = seg.file_link.take() {
+                        seg.file_link = self.link_target(owner, link);
                     }
                 }
             }
             if let Some(paragraphs) = &mut el.text_paint_paragraphs {
                 for run in paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
-                    if let Some(id) = run.hyperlink_target.take() {
-                        run.hyperlink_target = self
-                            .package
-                            .rels(owner)
-                            .ok()
-                            .and_then(|rels| rels.get(&id))
-                            .filter(|rel| {
-                                nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store
-                            })
-                            .map(|rel| rel.target.clone());
+                    if let Some(link) = run.hyperlink_target.take() {
+                        run.hyperlink_target = self.link_target(owner, link);
                     }
                 }
             }

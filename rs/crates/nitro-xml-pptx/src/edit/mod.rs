@@ -23,6 +23,7 @@ pub mod sections;
 pub mod shape_gallery;
 pub mod shapes;
 pub mod show_setup;
+pub mod slide_link;
 pub mod slide_size;
 pub mod slides;
 pub mod smartart;

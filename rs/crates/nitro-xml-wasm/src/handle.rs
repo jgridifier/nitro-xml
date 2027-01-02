@@ -934,6 +934,13 @@ impl Handle {
                 );
             return Ok(shapes.to_string());
         }
+        // The slides a link can go to (Insert > Link).
+        if op == "pptx-slide-titles" {
+            let titles = self.pptx.as_ref().map(|p| p.slide_titles_json());
+            return Ok(titles
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "titles": [] }))
+                .to_string());
+        }
         // The selected shapes' size, position and look, for the Format Shape pane and getShapeFormat().
         if op == "pptx-format" {
             let format =

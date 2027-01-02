@@ -71,7 +71,8 @@ pub struct DumpElement {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
     /// `p:cNvPr/a:hlinkClick`: the whole shape links (Insert > Link with the shape selected). The relationship id
-    /// while parsing, the address (web or mail only) before paint; a click in the slide show follows it.
+    /// while parsing, the address (web, mail or a slide, see `edit::slide_link`) before paint; a click in the slide show
+    /// follows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape_link: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2085,8 +2086,7 @@ fn build_dump(
     let hidden = c_nv_pr.is_some_and(|n| matches!(attr(n, "hidden"), Some("1" | "true")));
     let shape_link = c_nv_pr
         .and_then(|n| child_local(n, "hlinkClick", ns::A))
-        .and_then(relationship_id_attr)
-        .filter(|id| !id.is_empty());
+        .and_then(crate::edit::slide_link::link_ref);
     Some(DumpElement {
         type_: type_.to_owned(),
         id,

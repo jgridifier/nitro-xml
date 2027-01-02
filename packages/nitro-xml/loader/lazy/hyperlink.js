@@ -7,14 +7,37 @@ export function emit(el, link) {
   }));
 }
 
+/**
+ * The zero-based slide a link inside the deck leads to (`#next`, `#previous`, `#first`, `#last`, `#slide=3`) from slide
+ * `at` of `count`; null for any other link, and for `#end`, which only ends a show. `step(at, dir)` is the next slide
+ * that is shown (-1 for none).
+ */
+export function slideOf(href, at, count, step = (i, dir) => i + dir) {
+  const n = /^#slide=(\d+)$/.exec(href);
+  const to = n ? n[1] - 1 : href === "#first" ? 0 : href === "#last" ? count - 1 : href === "#next" ? step(at, 1) : href === "#previous" ? step(at, -1) : -1;
+  return to >= 0 && to < count ? to : null;
+}
+
+/** Follow a link to another slide of the deck. */
+async function goToSlide(el, href) {
+  const { ui } = await el.document.shellAction('ui');
+  const at = ui.tabs.findIndex(t => t.active);
+  const to = slideOf(href, at, ui.tabs.length);
+  if (to == null || to === at) return;
+  await el.shellAction('sheet', String(ui.tabs[to].index));
+  el._tick();
+}
+
 export function attachHyperlinks(el) {
   if (el._hyperlinksAttached) return;
   el._hyperlinksAttached = true;
+  // A linked shape is followed in the viewer; in the editor a click selects it.
   const selector = '[data-nitro-href], a[href], .xg-link, [data-run]';
+  const linkAt = t => t.closest?.(selector) || (el._readonly !== false ? t.closest?.('[data-nitro-shape-href]') : null);
   let pressed = null;
-  el.shadowRoot.addEventListener('pointerdown', e => { pressed = e.target.closest?.(selector); }, true);
+  el.shadowRoot.addEventListener('pointerdown', e => { pressed = linkAt(e.target); }, true);
   el.shadowRoot.addEventListener('click', async e => {
-    const node = e.target.closest?.(selector) || pressed;
+    const node = linkAt(e.target) || pressed;
     pressed = null;
     if (!node || !node.closest('.dom')) return;
     e.preventDefault();
@@ -22,7 +45,12 @@ export function attachHyperlinks(el) {
     const text = node.dataset.run !== undefined && block
       ? [...block.querySelectorAll(`[data-run="${node.dataset.run}"]`)].map(n => n.textContent).join('')
       : node.textContent || '';
-    const href = node.dataset.nitroHref || node.getAttribute('href');
+    const href = node.dataset.nitroHref || node.getAttribute('href') || node.dataset.nitroShapeHref;
+    if (href && href[0] === '#' && el.localName === 'nitro-pptx') {
+      // While editing, a plain click places the caret: Ctrl+click follows, as in PowerPoint.
+      if (el._readonly !== false || e.ctrlKey || e.metaKey) goToSlide(el, href).catch(err => el._emitError(err));
+      return;
+    }
     if (href) return emit(el, { href, text });
     let result;
     if (node.matches('.xg-link')) {

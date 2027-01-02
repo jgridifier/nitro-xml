@@ -839,6 +839,7 @@ impl PptxHost {
             (read.into_iter().map(|(s, _)| s).collect::<Vec<_>>(), of)
         };
         let mut slides = Vec::with_capacity(count);
+        let slide_ids = pres.slide_paths().to_vec();
         let mut chart_parts: BTreeMap<String, std::sync::Arc<str>> = BTreeMap::new();
         for i in 0..count {
             let comments = pres.slide_comments(i);
@@ -858,6 +859,7 @@ impl PptxHost {
                     }
                     let mut editable = editable_from_dump(el);
                     editable.source_sp_index = Some(i);
+                    super::slide_link::name_linked_slides(&mut editable, &slide_ids);
                     if let Some(spid) = el.shape_id.as_deref() {
                         by_spid.entry(spid).or_insert_with(|| editable.id.clone());
                     }

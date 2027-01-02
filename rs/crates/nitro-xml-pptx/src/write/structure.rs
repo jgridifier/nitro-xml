@@ -17,8 +17,8 @@ use crate::edit::host::{EditableSlide, PptxHost};
 use super::clones::CloneSources;
 use super::notes::NotesWriter;
 use super::pictures::{
-    add_link_rels, attach_pictures, plan_pictures, rels_xml as relationships_xml,
-    retarget_slide_layout,
+    add_link_rels, attach_pictures, keep_slide_targets, plan_pictures,
+    rels_xml as relationships_xml, retarget_slide_layout,
 };
 use super::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
@@ -91,6 +91,8 @@ pub fn save_with_structure(
     let mut next_id = max_id + 1;
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     let kept: BTreeSet<&str> = assigned.iter().map(String::as_str).collect();
+    // A slide was deleted: another may link to it.
+    let lost = part_xml.keys().any(|part| !kept.contains(part.as_str()));
     let mut used_parts: BTreeSet<String> = pkg.part_names().map(str::to_owned).collect();
     let mut notes = NotesWriter::new(pres.clone(), rels.clone(), used_parts.clone());
 
@@ -106,7 +108,7 @@ pub fn save_with_structure(
             host.notes_dirty.contains(&slide.path)
         };
         if !dirty {
-            if slide.layout_target.is_none() && !notes_edit {
+            if slide.layout_target.is_none() && !notes_edit && !lost {
                 continue;
             }
             let rels_src = part_rels
@@ -125,6 +127,7 @@ pub fn save_with_structure(
             if notes_edit {
                 changed |= notes.apply(&mut pkg, path, &mut rels, notes_text)?;
             }
+            changed |= lost && keep_slide_targets(path, &mut rels, &kept);
             if changed {
                 writer.add_text(slide_rels_name(path), relationships_xml(&rels), None);
             }
@@ -164,7 +167,11 @@ pub fn save_with_structure(
             super::clones::load_part(&mut source_pkg, part)
         })?;
         layout_changed |= added;
-        layout_changed |= add_link_rels(slide, &mut rels);
+        layout_changed |= add_link_rels(slide, path, &mut rels, &|id| {
+            let at = host.slides.iter().position(|s| s.id == id)?;
+            Some(assigned[at].clone())
+        });
+        layout_changed |= lost && keep_slide_targets(path, &mut rels, &kept);
         let (mut pic_rels, mut planned) =
             plan_pictures(slide, &rels, &mut used_parts, &host.media_store);
         for (part, bytes) in super::charts_xml::plan(

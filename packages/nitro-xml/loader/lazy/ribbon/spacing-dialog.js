@@ -8,9 +8,22 @@ const KINDS = {
   alt: { title: "Alt Text", field: '<label>Describe this object for someone who cannot see it<textarea rows="3" data-testid="alt-text-value"></textarea></label>', id: "format.alt-text=", blank: true, start: (c) => c?.querySelector("[data-wpalt]")?.dataset.wpalt || "" },
   // Sections (#1433): Add Section asks for the new section's name, as PowerPoint does; Rename starts from the current name.
   "section-add": { title: "Add Section", field: '<label>Section name<input type="text" maxlength="255" value="Untitled Section" data-testid="section-name" autocomplete="off"></label>', id: "home.section-add=", blank: false },
-  // Insert > Link (#558): a web or mail address for the selected text (a bare `www.` address gets https://). It starts
-  // from the link the caret or the selected shape already has (`data-plink`), so Edit Link reads what is there.
-  link: { title: "Insert Hyperlink", field: '<label>Address<input type="text" spellcheck="false" autocomplete="off" placeholder="https://" data-testid="link-address"></label>', id: "insert.link=", blank: false, start: linkAddress },
+  // Insert > Link (#558): a web or mail address for the selected text (a bare `www.` address gets https://), or a slide
+  // of this deck (`#next`, `#slide=3`). It starts from the link the caret or the selected shape already has (`data-plink`),
+  // so Edit Link reads what is there.
+  link: {
+    title: "Insert Hyperlink",
+    field:
+      '<label>Link to<select data-testid="link-to"><option value="">Web page or email</option><option value="#first">First slide</option>' +
+      '<option value="#last">Last slide</option><option value="#next">Next slide</option><option value="#previous">Previous slide</option></select></label>' +
+      '<label>Address<input type="text" spellcheck="false" autocomplete="off" placeholder="https://" data-testid="link-address"></label>',
+    blank: false,
+    open: openLink,
+    build: (el) => {
+      const to = el.querySelector("select").value || el.querySelector("input").value.trim();
+      return to && `insert.link=${to}`;
+    },
+  },
   // Home > Columns > More Columns…: how many columns and the space between them, in inches (sent in points).
   columns: {
     title: "Columns",
@@ -24,6 +37,27 @@ const KINDS = {
   },
   section: { title: "Rename Section", field: '<label>Section name<input type="text" maxlength="255" data-testid="section-name" autocomplete="off"></label>', id: "home.section-rename=", blank: false, start: sectionName },
 };
+
+/** Fill the link dialog: the current link, and the deck's slides by number and title once the engine has listed them. */
+function openLink(el, chrome) {
+  const [to, address] = [el.querySelector("select"), el.querySelector("input")];
+  const now = linkAddress(chrome);
+  const show = () => (address.parentElement.hidden = !!to.value);
+  const pick = (v) => {
+    to.value = v;
+    show();
+  };
+  to.addEventListener("change", show);
+  if (now.startsWith("#")) pick(now);
+  else address.value = now;
+  const d = chrome && chrome.getRootNode().host?._d;
+  if (!d) return;
+  const was = to.value;
+  d._request("sa", () => d._worker.postMessage({ type: "sa", op: "pptx-slide-titles", arg: "" })).then((msg) => {
+    JSON.parse(msg.result).titles.forEach((title, i) => to.append(new Option(`${i + 1}. ${title || "Slide " + (i + 1)}`, `#slide=${i + 1}`)));
+    if (now.startsWith("#") && to.value === was) pick(now); // the slide is in the list now
+  }, () => {}); // without the list the other choices still work
+}
 
 /** The link the caret or the selected shape already has, from the chrome's `data-plink` (blank when none). */
 export function linkAddress(chrome) {
@@ -61,7 +95,8 @@ export function openSpacingDialog(root, apply, opener, kind = "spacing", chrome 
   <div class="cfd-a"><button type="button" data-a="ok" data-testid="spacing-ok">OK</button><button type="button" data-a="cancel" data-testid="spacing-cancel">Cancel</button></div></div>`;
   root.appendChild(el);
   const input = el.querySelector("input,textarea");
-  if (k.start) input.value = k.start(chrome);
+  if (k.open) k.open(el, chrome);
+  else if (k.start) input.value = k.start(chrome);
   const err = el.querySelector("[data-e]");
   const close = () => {
     el.remove();
@@ -95,6 +130,6 @@ export function openSpacingDialog(root, apply, opener, kind = "spacing", chrome 
       ok();
     }
   });
-  input.focus();
+  (input.parentElement.hidden ? el.querySelector("select") : input).focus();
   input.select();
 }

@@ -764,6 +764,10 @@ Review > AutoCorrect Options; a host turns it all off with `autocorrect="off"` o
 - **F4**, or **Ctrl+Y** with nothing to redo, does the last action again on what is selected now: a fill, a font, a
   paragraph format, a size, a move, New Slide. From code it is `edit.repeat`. Toggles can also be set one way instead of
   flipped: `home.bold=on`, `home.bullets=off`.
+- **Ctrl+K** links the selected text, or the selected shapes as a whole, to a web page, an email address or a slide of the
+  deck (first, last, next, previous, or a picked one). From code: `insert.link=https://example.com`, `insert.link=#next`,
+  `insert.link=#slide=3` or `insert.link={"slide":3}`. The slide show and the read-only viewer follow a link to a slide
+  themselves; in the editor Ctrl+click on linked text does. Only links that leave the deck raise `nitro-hyperlink`.
 - **Alt+Shift+Up / Down** moves the paragraphs at the caret or in the selection past the one above or below
   (`home.move-paragraph-up`, `home.move-paragraph-down`); **Alt+Shift+Left / Right** promotes or demotes them.
 

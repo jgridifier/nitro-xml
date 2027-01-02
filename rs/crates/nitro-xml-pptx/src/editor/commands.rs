@@ -840,6 +840,10 @@ fn link_arg(id: &str, args: &Value) -> Result<String, EditError> {
             format!("{id}: an address has no spaces or control characters"),
         ));
     }
+    // A slide of the deck, as `slide_link::resolve_args` left it.
+    if crate::edit::slide_link::action_of(raw).is_some() {
+        return Ok(raw.to_owned());
+    }
     let lower = raw.to_ascii_lowercase();
     let url = if lower.starts_with("www.") {
         format!("https://{raw}")
@@ -854,7 +858,7 @@ fn link_arg(id: &str, args: &Value) -> Result<String, EditError> {
     if !ok {
         return Err(EditError::refused(
             "link_scheme",
-            format!("{id}: links go to web (http, https) or mail (mailto) addresses, not {raw}"),
+            format!("{id}: links go to web (http, https) or mail (mailto) addresses or to a slide, not {raw}"),
         ));
     }
     Ok(url)
@@ -1637,8 +1641,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.char-spacing", "Character Spacing", None, true),
     pptx_cmd!("home.change-case", "Change Case", None, true),
     pptx_cmd!("home.clear-format", "Clear All Formatting", None, true),
-    // Insert > Link (#558): the selected text, or with shapes selected each shape, links to a web or mail address;
-    // `remove` unlinks.
+    // Insert > Link (#558): the selected text, or with shapes selected each shape, links to a web or mail address,
+    // or to a slide of the deck (`slide`: next, previous, first, last, end, or a slide number); `remove` unlinks.
     pptx_cmd!("insert.link", "Link", Some("Ctrl+K"), true),
     pptx_cmd!("home.shape-fill", "Shape Fill", None, true),
     pptx_cmd!("home.shape-outline", "Shape Outline", None, true),
@@ -2141,6 +2145,14 @@ impl PptxCommandSurface {
         {
             self.pending_run_format = None;
         }
+
+        // A link to a slide names it by number; the session keeps it by id.
+        let to_slide = if id == "insert.link" {
+            crate::edit::slide_link::resolve_args(id, args, &session.host.slides)?
+        } else {
+            None
+        };
+        let args = to_slide.as_ref().unwrap_or(args);
 
         // Insert > Link (#558) needs text to link: a range or the selected shape, not a caret or a table cell.
         if id == "insert.link" {

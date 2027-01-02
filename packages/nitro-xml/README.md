@@ -753,8 +753,9 @@ size, position, fill, line, shadow, text box and picture settings of the selecte
 commands: `el.shellAction("cmd", 'format.position={"x":1.5,"y":"3 cm"}')`, `format.width=2.5`,
 `format.shadow={"blur":6,"distance":4,"angle":45,"transparency":60,"color":"C00000"}`, `format.line-transparency=40`.
 
-Typing in PowerPoint is corrected as in PowerPoint: capitals, curly quotes, common slips, and `* ` or `1. ` at the start of
-a paragraph starts a list. Ctrl+Z right after a correction takes it back. Users choose what is corrected in
+Typing in PowerPoint and Word is corrected as Office does it: capitals, curly quotes, common slips, and `* ` or `1. ` at the
+start of a paragraph starts a list. In Word a web or email address becomes a link, `1st` gets raised letters, and `---` and
+Enter draws a line. Ctrl+Z right after a correction takes it back. Users choose what is corrected in
 Review > AutoCorrect Options; a host turns it all off with `autocorrect="off"` on the element (it applies at once).
 
 ### PowerPoint: editing keys

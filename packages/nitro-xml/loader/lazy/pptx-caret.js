@@ -1426,6 +1426,13 @@ export function attach(el) {
     // Alt+Left / Alt+Right rotate the selected shape (browser Back otherwise): the default is cancelled here, at once,
     // because the shortcut lookup that decides what the key does is asynchronous and the page would be gone by then.
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) e.preventDefault();
+    // F4 does the last action again on what is selected now (the engine knows what that was).
+    if (e.key === "F4" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      el.shellAction("cmd", "edit.repeat").then(() => el._tick(), (err) => el._fail && el._fail(err));
+      return;
+    }
     // New Slide joins the queue of typed keys at once: behind the asynchronous shortcut lookup, the characters typed next
     // went to the old slide.
     if ((mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && /^m$/i.test(e.key)) {
@@ -1740,7 +1747,7 @@ export function attach(el) {
   /** Every format command: the selection the user made is still theirs afterwards. */
   // Commands that add an object, which is then what is selected.
   const INSERTS_OBJECT = /^insert\.(chart|smartart|wordart|equation|shape|picture|media)\b/;
-  const KEEPS_SELECTION = /^insert\.link=|^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
+  const KEEPS_SELECTION = /^insert\.link=|^edit\.repeat|^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
   /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
   const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets(=[\w-]+|=\{.*\})?|numbering(=\w+|=\{.*\})?|line-spacing(=[\d.]+)?|paragraph(=[\w.:;-]+)?)$/;
   // The ribbon asks, as a Line Spacing menu opens, what the selection's paragraphs show: say where the selection is
@@ -1766,6 +1773,11 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Ctrl+Y and F4 with an undone step are a redo, which moves the caret like any other.
+    if (op === "cmd" && arg === "edit.repeat") {
+      const redo = el._ch && el._ch.querySelector('[data-a="cmd"][data-g="edit.redo"]');
+      if (redo && !redo.disabled && redo.getAttribute("aria-disabled") !== "true") arg = "edit.redo";
+    }
     // Ctrl+K (#558) names no address: open Insert Hyperlink over the ribbon, which sends `insert.link=<address>`.
     const ribbon = op === "cmd" && arg === "insert.link" && editable() && frameOf(el);
     if (ribbon) {
@@ -1779,7 +1791,7 @@ export function attach(el) {
     const paragraphCmd = op === "cmd" && PARAGRAPH_FORMATS.test(arg);
     const characterCmd = op === "cmd" && CHARACTER_FORMATS.test(arg);
     // Format Painter copies from, and paints onto, the text range too (a word, a selection, a whole paragraph).
-    const painterCmd = op === "cmd" && /^home\.(format-painter|format-copy|format-paste)$/.test(arg);
+    const painterCmd = op === "cmd" && /^home\.(format-painter|format-copy|format-paste)$|^edit\.repeat$/.test(arg); // a repeated format too
     if (editing && caret && (paragraphCmd || characterCmd || painterCmd)) {
       const [lo, hi] = selRange();
       arg = `${arg}@at:${lo}:${hi}`;

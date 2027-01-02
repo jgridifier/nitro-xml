@@ -686,6 +686,16 @@ impl PptxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        if nitro_xml_pptx::editor::undo_names::bare_id(id) == "edit.repeat" {
+            return self.repeat_last(id);
+        }
+        let before = self.history_position();
+        let effect = self.run_chrome(id)?;
+        self.note_command(id, before)?;
+        Ok(effect)
+    }
+
+    fn run_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
         // The viewer appends `@text` to a clipboard command while text is being edited: it then
         // acts on the shape's text, otherwise on the selected shapes themselves.
@@ -716,6 +726,8 @@ impl PptxState {
                 ("home.font-size", serde_json::json!({ "size": size }))
             })
         };
+        // A toggle set one way: `home.bold=on`, `home.bullets=off`.
+        let font_args = font_args.or_else(|| crate::pptx_repeat::toggle_args(id));
         // The colour pickers do the same: `home.font-color=C00000`, `home.shape-fill=scheme:accent1:75000:25000`,
         // `home.shape-fill=none`, `home.shape-outline=weight:1.5`, `home.shape-dash=sysDash`.
         let font_args = font_args.or_else(|| colour_args(id));
@@ -940,7 +952,11 @@ impl PptxState {
 
     /// `home.space-before` and `home.space-after` as the `home.paragraph` command they stand for: 12 pt of space, or none
     /// when every paragraph they act on has 12 pt already. `None` for any other command.
-    fn space_command(&mut self, id: &str, at: Option<&str>) -> Result<Option<String>, String> {
+    pub(crate) fn space_command(
+        &mut self,
+        id: &str,
+        at: Option<&str>,
+    ) -> Result<Option<String>, String> {
         let before = match id {
             "home.space-before" => true,
             "home.space-after" => false,
@@ -1191,45 +1207,9 @@ impl PptxState {
         at: &str,
         in_cell: Option<(u32, u32)>,
     ) -> Result<Value, String> {
-        let characters = matches!(
-            id,
-            "home.bold"
-                | "home.italic"
-                | "home.underline"
-                | "home.strikethrough"
-                | "home.double-strike"
-                | "home.small-caps"
-                | "home.caps"
-                | "home.subscript"
-                | "home.superscript"
-                | "home.font-name"
-                | "home.font-size"
-                | "home.font-color"
-                | "home.grow-font"
-                | "home.shrink-font"
-                | "home.highlight"
-                | "home.char-spacing"
-                | "home.change-case"
-                | "home.clear-format"
-                | "insert.link"
-        );
-        if !characters
-            && !matches!(
-                id,
-                "home.indent"
-                    | "home.outdent"
-                    | "home.align-left"
-                    | "home.align-center"
-                    | "home.align-right"
-                    | "home.align-justify"
-                    | "home.bullets"
-                    | "home.numbering"
-                    | "home.line-spacing"
-                    | "home.paragraph"
-            )
-        {
+        let Some(characters) = crate::pptx_repeat::range_kind(id) else {
             return Err(format!("{id} does not take a text range"));
-        }
+        };
         let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
         let (from, to) = at.split_once(':').ok_or_else(bad)?;
         let from: usize = from.parse().map_err(|_| bad())?;
@@ -1836,6 +1816,7 @@ impl PptxState {
             return Err("apply_geometry_batch: no edits".to_string());
         }
         self.sync_editor_selection();
+        let (from, before) = (self.place_of(&parsed[0].1), self.history_position());
         let edit = self
             .edit
             .as_mut()
@@ -1843,6 +1824,7 @@ impl PptxState {
         self.fit_edited = true;
         edit.dispatch_batch("patchShapeGeometry", &parsed)
             .map_err(|e| e.to_string())?;
+        self.note_geometry(&parsed[0].1, from, before);
         self.notes_run = None;
         self.pull_editor_selection();
         Ok(OfficeEffect::Applied)
@@ -1884,12 +1866,14 @@ impl PptxState {
             ));
         }
         self.sync_editor_selection();
+        let before = self.history_position();
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         edit.duplicate_shapes_at(&placements)
             .map_err(|e| e.to_string())?;
+        self.note_command("home.duplicate", before)?;
         self.notes_run = None;
         self.pull_editor_selection();
         Ok(OfficeEffect::Applied)
@@ -1922,12 +1906,16 @@ impl PptxState {
         self.text_edited |= command == "setShapeText";
         self.fit_edited = true;
         let before = self.done_len();
+        let (from, position) = (self.place_of(&args), self.history_position());
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         edit.dispatch_command(&command, &args)
             .map_err(|e| e.to_string())?;
+        if command == "patchShapeGeometry" {
+            self.note_geometry(&args, from, position);
+        }
         if command == "setNotesText" {
             let continues =
                 merge_notes && notes_slide.is_some() && self.notes_run == notes_slide.zip(before);
@@ -2240,6 +2228,10 @@ impl PptxState {
     /// reverts both; otherwise (another edit ran first) it is its own step, never dropped, so a
     /// save never carries a stale `a:ext/@cy`. Returns the applied edit specs.
     pub(crate) fn commit_resolved_refits(&mut self) -> Result<Vec<String>, String> {
+        self.keep_repeat(Self::commit_refits)
+    }
+
+    fn commit_refits(&mut self) -> Result<Vec<String>, String> {
         let mut specs = Vec::new();
         for (slide, id, change) in self.sp_autofit.take_resolved() {
             let mark = self.refit_marks.remove(&(slide, id.clone()));

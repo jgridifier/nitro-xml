@@ -1871,6 +1871,35 @@ pub struct PptxCommandSurface {
     slide_clip: Vec<crate::edit::host::EditableSlide>,
     /// The copies Ctrl+D goes on from with the same spacing.
     duplicate_run: Option<DuplicateRun>,
+    /// Which way the last command's toggle went (Bold on or off), for Repeat.
+    turned_on: std::cell::Cell<Option<bool>>,
+}
+
+/// Whether the registry op with `args` turned a toggle on or off; `None` when it holds none.
+fn turned_on(args: &Value) -> Option<bool> {
+    const FLAGS: [&str; 7] = [
+        "bold",
+        "italic",
+        "underline",
+        "strike",
+        "doubleStrike",
+        "smallCaps",
+        "allCaps",
+    ];
+    FLAGS
+        .iter()
+        .filter_map(|k| args.get(*k)?.as_bool())
+        .reduce(|a, b| a | b)
+        .or_else(|| Some(args.get("baseline")?.as_i64()? != 0))
+        .or_else(|| {
+            let kind = args.get("kind").or_else(|| args.get("listKind"))?;
+            Some(kind.as_str()? != "none")
+        })
+}
+
+/// `"on": true | false` of a toggle command sets it that way whatever the text has now; without it the command flips.
+fn on_arg(args: &Value) -> Option<bool> {
+    args.get("on").and_then(Value::as_bool)
 }
 
 /// The copies the last Duplicate made. Until something other than a move of them happens, the next Duplicate puts its
@@ -1884,6 +1913,11 @@ struct DuplicateRun {
 }
 
 impl PptxCommandSurface {
+    /// Which way the toggle of the last command went (`Some(true)`: Bold came on); `None` when it was no toggle.
+    pub fn turned_on(&self) -> Option<bool> {
+        self.turned_on.get()
+    }
+
     /// Where the next Duplicate of `ids` puts each copy, when they are the copies of a run still going on.
     fn duplicate_places(
         &self,
@@ -1998,6 +2032,7 @@ impl PptxCommandSurface {
             pending_run_format: None,
             slide_clip: Vec::new(),
             duplicate_run: None,
+            turned_on: std::cell::Cell::new(None),
         };
         if read_only {
             surface.set_read_only(true);
@@ -2043,6 +2078,7 @@ impl PptxCommandSurface {
             return Err(self.registry.unsupported_error(id));
         }
         self.last_command = Some(id.to_string());
+        self.turned_on.set(None);
 
         // A shape command with nothing selected is refused: it never falls back to some other shape.
         if SELECTION_COMMANDS.contains(&id) && selection.element_ids.is_empty() {
@@ -2179,6 +2215,12 @@ impl PptxCommandSurface {
             };
             if let Some((from, to)) = named.or(whole) {
                 return self.dispatch_range_style(id, args, from, to, selection, session);
+            }
+            // An empty box set one way: its style takes it (the arms below only flip).
+            if on_arg(args).is_some() {
+                let targets = command_targets(session, selection, id, Needs::Text)?;
+                let ops = Self::plan_each(id, args, &targets, selection.slide_index, session)?;
+                return self.run_ops(id, &ops, session);
             }
         }
 
@@ -2406,7 +2448,13 @@ impl PptxCommandSurface {
                 }
                 // The buttons are toggles: when every touched paragraph already shows the kind (own or inherited)
                 // the list goes off for them, otherwise it goes on for all of them.
-                let kind = {
+                let kind = if let Some(on) = on_arg(args) {
+                    if on {
+                        pressed
+                    } else {
+                        "none"
+                    }
+                } else {
                     let el = session
                         .host
                         .slide(selection.slide_index)
@@ -4434,6 +4482,7 @@ impl PptxCommandSurface {
         if let Some((op, _)) = ops.iter().find(|(op, _)| !self.registry.is_enabled(op)) {
             return Err(self.registry.unsupported_error(op));
         }
+        self.turned_on.set(turned_on(&ops[0].1));
         let registry = &self.registry;
         session
             .run(
@@ -4649,6 +4698,7 @@ impl PptxCommandSurface {
         if !self.registry.is_enabled(id) {
             return Err(self.registry.unsupported_error(id));
         }
+        self.turned_on.set(turned_on(args));
         let kind = kind_for_op(id);
         let scopes = vec![EditScope::Workbook];
         let registry = &self.registry;
@@ -4853,10 +4903,15 @@ impl PptxCommandSurface {
                     } else {
                         crate::edit::cell_format::ListKind::Numbered
                     };
-                    let kind = {
-                        let cell = Self::cell_of_selected_table(session, selection, id, row, col)?;
-                        crate::edit::cell_format::toggled_kind(cell, pressed, from, to)
-                            .map_err(|message| EditError::Other { message })?
+                    let kind = match on_arg(args) {
+                        Some(true) => pressed,
+                        Some(false) => crate::edit::cell_format::ListKind::None,
+                        None => {
+                            let cell =
+                                Self::cell_of_selected_table(session, selection, id, row, col)?;
+                            crate::edit::cell_format::toggled_kind(cell, pressed, from, to)
+                                .map_err(|message| EditError::Other { message })?
+                        }
                     };
                     patch["listKind"] = json!(match kind {
                         crate::edit::cell_format::ListKind::Bullet => "bullet",
@@ -5024,6 +5079,7 @@ impl PptxCommandSurface {
                         let kinds = cf::touched_kinds(cell_at(at), 0, last(at)).map_err(other)?;
                         on &= kinds.iter().all(|k| *k == pressed);
                     }
+                    on = on_arg(args).map_or(on, |want| !want);
                     let kind = match (on, pressed) {
                         (true, _) => "none",
                         (false, ListKind::Numbered) => "numbered",
@@ -5089,9 +5145,11 @@ impl PptxCommandSurface {
                 ops.push((op, patch));
             }
         }
-        let Some(&(op, _)) = ops.first() else {
+        let Some((op, first)) = ops.first() else {
             return Ok(());
         };
+        self.turned_on.set(turned_on(first));
+        let op = *op;
         let registry = &self.registry;
         session
             .run(op, kind_for_op(op), vec![EditScope::Workbook], |host| {
@@ -5115,33 +5173,37 @@ fn character_format_patch(
     all: AllRunsHave<'_>,
     patch: &mut Value,
 ) -> Result<(), EditError> {
+    let flips = |has: &dyn Fn(&TextSegmentSnap) -> bool| match on_arg(args) {
+        Some(on) => Ok(on),
+        None => all(has).map(|a| !a),
+    };
     match id {
-        "home.bold" => patch["bold"] = json!(!all(&|s| s.bold)?),
-        "home.italic" => patch["italic"] = json!(!all(&|s| s.italic)?),
-        "home.underline" => patch["underline"] = json!(!all(&|s| s.underline)?),
+        "home.bold" => patch["bold"] = json!(flips(&|s| s.bold)?),
+        "home.italic" => patch["italic"] = json!(flips(&|s| s.italic)?),
+        "home.underline" => patch["underline"] = json!(flips(&|s| s.underline)?),
         "home.strikethrough" => {
-            let on = !all(&|s| s.strike)?;
+            let on = flips(&|s| s.strike)?;
             patch["strike"] = json!(on);
             if on {
                 patch["doubleStrike"] = json!(false);
             }
         }
         "home.double-strike" => {
-            let on = !all(&|s| s.double_strike)?;
+            let on = flips(&|s| s.double_strike)?;
             patch["doubleStrike"] = json!(on);
             if on {
                 patch["strike"] = json!(false);
             }
         }
         "home.small-caps" => {
-            let on = !all(&|s| s.small_caps)?;
+            let on = flips(&|s| s.small_caps)?;
             patch["smallCaps"] = json!(on);
             if on {
                 patch["allCaps"] = json!(false);
             }
         }
         "home.caps" => {
-            let on = !all(&|s| s.all_caps)?;
+            let on = flips(&|s| s.all_caps)?;
             patch["allCaps"] = json!(on);
             if on {
                 patch["smallCaps"] = json!(false);
@@ -5153,8 +5215,8 @@ fn character_format_patch(
             } else {
                 crate::edit::text::BASELINE_SUBSCRIPT
             };
-            let on = all(&|s| s.baseline == Some(want))?;
-            patch["baseline"] = json!(if on { 0 } else { want });
+            let on = flips(&|s| s.baseline == Some(want))?;
+            patch["baseline"] = json!(if on { want } else { 0 });
         }
         "home.font-name" => {
             patch["typeface"] = match typeface_arg(args)? {

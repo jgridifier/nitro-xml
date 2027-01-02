@@ -314,7 +314,7 @@ export function toggle(el) {
   }, true);
   // A press anywhere else ends it, and does what it does.
   on(document, "pointerdown", (e) => !e.composedPath().includes(layer) && !e.composedPath().some((n) => n.dataset?.testid === "ribbon-command-picture.crop") && end(false), true);
-  on(el, "nitro-command", (e) => !/^(picture\.crop(=|$)|edit\.(undo|redo)$)/.test(e.detail.id) && end(false));
+  on(el, "nitro-command", (e) => !/^(picture\.crop(=|$)|edit\.(undo|redo|repeat)$)/.test(e.detail.id) && end(false));
 
   copy();
   draw();

@@ -50,6 +50,7 @@ mod pptx_drag;
 mod pptx_edit;
 mod pptx_incr;
 mod pptx_live_runs;
+mod pptx_repeat;
 mod protection_op;
 mod save;
 mod shell;

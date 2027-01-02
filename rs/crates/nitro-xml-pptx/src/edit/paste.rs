@@ -149,6 +149,8 @@ fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
         }
         return paras;
     }
+    let count = 1 + el.text_segments.iter().filter(|s| is_separator(s)).count();
+    let mapped = el.para_src.len() == count;
     for seg in &el.text_segments {
         if is_separator(seg) {
             cur.sep = Some(seg.clone());
@@ -164,7 +166,13 @@ fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
             cur.marker = Some(seg.clone());
         } else {
             let mut seg = seg.clone();
-            seg.src.get_or_insert((paras.len(), cur.segs.len()));
+            // A paragraph that moved still counts as the one of the file it was.
+            let origin = if mapped {
+                el.para_src[paras.len()]
+            } else {
+                paras.len()
+            };
+            seg.src.get_or_insert((origin, cur.segs.len()));
             cur.segs.push(seg);
         }
     }
@@ -406,6 +414,26 @@ impl PptxHost {
         self.touch(slide).map_err(bad_target)?;
         Ok(pasted)
     }
+
+    /// Alt+Shift+Up / Down: paragraphs `from..=to` of a shape change places with the one above or below.
+    pub fn move_paragraphs(
+        &mut self,
+        slide: u32,
+        element_id: &str,
+        from: usize,
+        to: usize,
+        up: bool,
+    ) -> Result<(), EditError> {
+        let el = find_mut(
+            &mut self.slide_mut(slide).map_err(bad_target)?.elements,
+            element_id,
+        )
+        .ok_or_else(|| bad_target(format!("element {element_id} is not on slide {slide}")))?;
+        if move_paragraphs(el, from, to, up)? {
+            self.touch(slide).map_err(bad_target)?;
+        }
+        Ok(())
+    }
 }
 
 fn find_mut<'a>(els: &'a mut [EditableElement], id: &str) -> Option<&'a mut EditableElement> {
@@ -448,6 +476,12 @@ fn paste_into_body(
     let (p1, p2, added) = splice(&mut paras, from, to, &pasted.lines, &fallback)?;
     let inherited = para_src[p1];
     para_src.splice(p1..=p2, std::iter::repeat_n(inherited, added));
+    put_paragraphs(el, paras, para_src);
+    Ok(())
+}
+
+/// Give the body these paragraphs, each keeping the `a:pPr` of the opened paragraph `para_src` names.
+fn put_paragraphs(el: &mut EditableElement, paras: Vec<Para>, para_src: Vec<usize>) {
     el.text_segments = paras
         .into_iter()
         .flat_map(|p| p.marker.into_iter().chain(p.segs).chain(p.sep))
@@ -466,7 +500,51 @@ fn paste_into_body(
     }) {
         super::text::renumber_list_markers(el);
     }
-    Ok(())
+}
+
+/// Move paragraphs `from..=to` of a text body past the one above (`up`) or below, with all their formatting. `false`
+/// when there is none on that side.
+fn move_paragraphs(
+    el: &mut EditableElement,
+    from: usize,
+    to: usize,
+    up: bool,
+) -> Result<bool, EditError> {
+    if !el.text_body {
+        return Err(EditError::refused(
+            TEXT_BODY_MISSING,
+            format!("shape {} cannot hold text", el.id),
+        ));
+    }
+    let mut paras = paragraphs_of(el);
+    if from > to || to >= paras.len() {
+        return Err(bad_range(format!(
+            "paragraphs {from}..={to} are outside the shape's {}",
+            paras.len()
+        )));
+    }
+    if (up && from == 0) || (!up && to + 1 == paras.len()) {
+        return Ok(false);
+    }
+    let mut para_src: Vec<usize> = if el.para_src.len() == paras.len() {
+        el.para_src.clone()
+    } else {
+        (0..paras.len()).collect()
+    };
+    // The breaks between paragraphs stay where they are: the last paragraph has none.
+    let breaks: Vec<_> = paras.iter_mut().map(|p| p.sep.take()).collect();
+    if up {
+        paras[from - 1..=to].rotate_left(1);
+        para_src[from - 1..=to].rotate_left(1);
+    } else {
+        paras[from..=to + 1].rotate_right(1);
+        para_src[from..=to + 1].rotate_right(1);
+    }
+    for (p, sep) in paras.iter_mut().zip(breaks) {
+        p.sep = sep;
+    }
+    put_paragraphs(el, paras, para_src);
+    Ok(true)
 }
 
 fn paste_into_cell(

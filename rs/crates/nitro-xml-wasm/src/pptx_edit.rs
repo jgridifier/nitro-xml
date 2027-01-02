@@ -909,6 +909,7 @@ impl PptxState {
         if matches!(id, "home.cut" | "home.copy" | "home.paste") {
             return self.clipboard_command(id, text_mode);
         }
+        let caret_shift = self.paragraph_move_shift(id, &font_args);
         let history_move = matches!(id, "edit.undo" | "edit.redo");
         if !history_move {
             self.cell_redo.clear();
@@ -930,6 +931,10 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
+        // The caret goes with the paragraph it is in.
+        if let Some(caret) = self.text_caret.as_mut() {
+            caret.offset = caret.offset.saturating_add_signed(caret_shift);
+        }
         // An edit ends a cell range, which names cells as they were; the alignments, Shading, Borders, Cell Size,
         // Cell Margins and the text formats leave the cells selected.
         if !id.starts_with("tablelayout.anchor-") && !cell_design && text_cells.is_none() {
@@ -948,6 +953,39 @@ impl PptxState {
                 .map(|s| s.id.clone());
         }
         Ok(OfficeEffect::Applied)
+    }
+
+    /// How far the text of the paragraphs a Move Paragraph command names moves, in code points: the length of the
+    /// paragraph it passes, with its break. 0 at the top or bottom, and for every other command.
+    fn paragraph_move_shift(&self, id: &str, args: &Value) -> isize {
+        let up = match id {
+            "home.move-paragraph-up" => true,
+            "home.move-paragraph-down" => false,
+            _ => return 0,
+        };
+        let n = |k: &str| args.get(k).and_then(Value::as_u64).map(|n| n as usize);
+        let passed = if up {
+            n("fromParagraph").and_then(|p| p.checked_sub(1))
+        } else {
+            n("toParagraph").map(|p| p + 1)
+        };
+        let Some((passed, edit)) = passed.zip(self.edit.as_ref()) else {
+            return 0;
+        };
+        let text = edit
+            .selection
+            .primary_id()
+            .and_then(|shape| self.shape_text_on_slide(edit.selection.slide_index, shape))
+            .unwrap_or_default();
+        let len = text
+            .split('\n')
+            .nth(passed)
+            .map_or(0, |line| line.chars().count() as isize + 1);
+        if up {
+            -len
+        } else {
+            len
+        }
     }
 
     /// `home.space-before` and `home.space-after` as the `home.paragraph` command they stand for: 12 pt of space, or none
@@ -1252,6 +1290,12 @@ impl PptxState {
         if characters {
             return Ok(serde_json::json!({ "rangeFrom": from, "rangeTo": to }));
         }
+        // A paragraph selected with its break (a triple-click) moves alone: the selection only touches the next one.
+        let to = if id.starts_with("home.move-paragraph-") && to > from && flat[to - 1] == '\n' {
+            to - 1
+        } else {
+            to
+        };
         let para = |offset: usize| flat[..offset].iter().filter(|c| **c == '\n').count();
         Ok(serde_json::json!({ "fromParagraph": para(from), "toParagraph": para(to) }))
     }

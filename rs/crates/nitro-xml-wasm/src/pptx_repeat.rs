@@ -95,9 +95,18 @@ pub(crate) fn range_kind(base: &str) -> Option<bool> {
         | "home.superscript" | "home.font-name" | "home.font-size" | "home.font-color"
         | "home.grow-font" | "home.shrink-font" | "home.highlight" | "home.char-spacing"
         | "home.change-case" | "home.clear-format" | "insert.link" => Some(true),
-        "home.indent" | "home.outdent" | "home.align-left" | "home.align-center"
-        | "home.align-right" | "home.align-justify" | "home.bullets" | "home.numbering"
-        | "home.line-spacing" | "home.paragraph" => Some(false),
+        "home.indent"
+        | "home.outdent"
+        | "home.align-left"
+        | "home.align-center"
+        | "home.align-right"
+        | "home.align-justify"
+        | "home.bullets"
+        | "home.numbering"
+        | "home.line-spacing"
+        | "home.paragraph"
+        | "home.move-paragraph-up"
+        | "home.move-paragraph-down" => Some(false),
         _ => None,
     }
 }
@@ -443,6 +452,37 @@ mod tests {
         let before = steps(&state);
         state.dispatch_chrome("edit.repeat@at:10:10").expect("none");
         assert_eq!(steps(&state), before, "typing is the last action");
+    }
+
+    #[test]
+    fn catches_the_caret_staying_behind_when_its_paragraph_moves() {
+        // Catches: Alt+Shift+Down leaving the caret in the paragraph that took the place, a triple-clicked paragraph
+        // taking the next one along, or F4 not moving it on.
+        let (mut state, ids) = deck();
+        state.set_text_caret(&ids[0], 9);
+        state
+            .paste_text(Some((&ids[0], 0, Some(9))), "one\ntwo\nthree")
+            .expect("paste");
+        let text = |state: &PptxState| state.shape_text_on_slide(0, &ids[0]).expect("title");
+        assert_eq!(text(&state), "one\ntwo\nthree");
+        state.set_text_caret(&ids[0], 2);
+        // `one` and its break are selected.
+        state
+            .dispatch_chrome("home.move-paragraph-down@at:0:4")
+            .expect("down");
+        assert_eq!(text(&state), "two\none\nthree");
+        let caret = |state: &PptxState| state.text_caret.as_ref().map(|c| c.offset);
+        assert_eq!(caret(&state), Some(6));
+        state.dispatch_chrome("edit.repeat@at:6:6").expect("again");
+        assert_eq!(text(&state), "two\nthree\none");
+        assert_eq!(caret(&state), Some(12));
+        state
+            .dispatch_chrome("home.move-paragraph-down@at:12:12")
+            .expect("nothing below");
+        assert_eq!(
+            (text(&state), caret(&state)),
+            ("two\nthree\none".into(), Some(12))
+        );
     }
 
     #[test]

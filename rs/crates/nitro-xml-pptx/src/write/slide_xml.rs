@@ -1094,8 +1094,11 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
     // `text` is the loader's summary, where a paragraph break and an `a:br` both read `\n`; the typed text tells them apart.
+    // Paragraphs moved past each other (Alt+Shift+Up / Down) are written anew even when they read the same.
+    let moved = el.para_src.windows(2).any(|w| w[0] > w[1]);
     let text_changed = el.text.is_some()
-        && (el.text != el.orig_text
+        && (moved
+            || el.text != el.orig_text
             || el.orig_stored_text.as_ref().is_some_and(|orig| {
                 *orig != crate::edit::shapes::stored_text_of(&el.text_segments)
             }));
@@ -1158,6 +1161,10 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
                 wanted
             ));
         }
+        apply_run_styles(shape, el, &rebuilt);
+    } else if moved {
+        // Each run is where the text writer put it, not where it was in the file.
+        let rebuilt = node_segments(shape);
         apply_run_styles(shape, el, &rebuilt);
     } else {
         apply_run_styles(shape, el, &segments_before);

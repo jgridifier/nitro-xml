@@ -1621,6 +1621,14 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.font-color", "Font Color", None, true),
     pptx_cmd!("home.indent", "Increase Indent", None, true),
     pptx_cmd!("home.outdent", "Decrease Indent", None, true),
+    // Alt+Shift+Up / Down: the paragraphs the caret or the selection touches go past the one above or below.
+    pptx_cmd!("home.move-paragraph-up", "Move Paragraph Up", None, true),
+    pptx_cmd!(
+        "home.move-paragraph-down",
+        "Move Paragraph Down",
+        None,
+        true
+    ),
     pptx_cmd!("home.line-spacing", "Line Spacing", None, true),
     pptx_cmd!("home.subscript", "Subscript", None, true),
     pptx_cmd!("home.superscript", "Superscript", None, true),
@@ -2476,6 +2484,34 @@ impl PptxCommandSurface {
                     patch["endParagraph"] = json!(to);
                 }
                 self.run_shape_op("setShapeBullets", &patch, session)
+            }
+            "home.move-paragraph-up" | "home.move-paragraph-down" => {
+                let (Some(from), Some(to)) = paragraph_range_args(id, args)? else {
+                    return Err(EditError::refused(
+                        "paragraph_needed",
+                        format!("{id}: name the paragraphs (fromParagraph, toParagraph)"),
+                    ));
+                };
+                let element_id = selection.primary_id().ok_or_else(|| {
+                    EditError::refused("no_selection", format!("{id} needs a selected shape"))
+                })?;
+                let slide = selection.slide_index;
+                let up = id == "home.move-paragraph-up";
+                // At the top or the bottom there is nothing to pass, and no step to undo.
+                let last = session
+                    .host
+                    .slide(slide)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                    .map(|el| crate::edit::text::paragraph_count(el) as u32);
+                if (up && from == 0) || (!up && last == Some(to + 1)) {
+                    return Ok(());
+                }
+                session
+                    .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                        host.move_paragraphs(slide, element_id, from as usize, to as usize, up)
+                    })
+                    .map(|_| ())
             }
             "home.grow-font" | "home.shrink-font" => {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {

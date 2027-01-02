@@ -1632,6 +1632,55 @@ mod tests {
         )
     }
 
+    #[test]
+    fn moved_paragraphs_take_their_own_properties_along_and_undo_in_one_step() {
+        // Catches: Alt+Shift+Up / Down moving only the words, so the bullet, level, colour or the properties the model
+        // does not know stay behind with the paragraph's old place, or two paragraphs that read the same not trading
+        // their formatting at all.
+        const ONE: &str = r#"<a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="1800"/><a:t>One</a:t></a:r></a:p>"#;
+        const TWO: &str = r#"<a:p><a:pPr marL="342900" indent="-342900" lvl="1" fontAlgn="base"><a:buChar char="-"/></a:pPr><a:r><a:rPr lang="fr-FR" b="1" kern="1200"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:rPr><a:t>Same</a:t></a:r><a:r><a:rPr lang="en-US" i="1"/><a:t> text</a:t></a:r></a:p>"#;
+        const THREE: &str = r#"<a:p><a:r><a:rPr lang="de-DE" sz="900"/><a:t>Same</a:t></a:r><a:r><a:rPr lang="de-DE" sz="900"/><a:t> text</a:t></a:r></a:p>"#;
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{ONE}{TWO}{THREE}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        );
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        editor.select_elements([id]);
+        let run = |editor: &mut crate::editor::PptxEditor, dir: &str, from: u32, to: u32| {
+            editor
+                .dispatch_command(
+                    &format!("home.move-paragraph-{dir}"),
+                    &serde_json::json!({ "fromParagraph": from, "toParagraph": to }),
+                )
+                .expect("move");
+        };
+        let body = |editor: &crate::editor::PptxEditor| {
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            let xml = part_text(&saved, "ppt/slides/slide1.xml");
+            let from = xml.find("<a:p>").expect("paragraph");
+            let to = xml.find("</p:txBody>").expect("body end");
+            xml[from..to].to_owned()
+        };
+        // The second and third read the same: only their properties show that they moved.
+        run(&mut editor, "down", 1, 1);
+        assert_eq!(body(&editor), format!("{ONE}{THREE}{TWO}"));
+        // Two at once, past the first.
+        run(&mut editor, "up", 1, 2);
+        assert_eq!(body(&editor), format!("{THREE}{TWO}{ONE}"));
+        // At the top there is nothing to pass.
+        run(&mut editor, "up", 0, 1);
+        assert_eq!(editor.session.history.done().len(), 2, "and no step");
+        assert_eq!(body(&editor), format!("{THREE}{TWO}{ONE}"));
+        for _ in 0..2 {
+            editor
+                .dispatch_command("edit.undo", &serde_json::Value::Null)
+                .expect("undo");
+        }
+        assert_eq!(body(&editor), format!("{ONE}{TWO}{THREE}"));
+    }
+
     /// Slide with two shapes (2, 3), a connector (4) glued to both, and a group (5) of two shapes (6, 7).
     fn connector_group_package() -> Vec<u8> {
         let cxn = r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="4" name="Link"/><p:cNvCxnSpPr><a:stCxn id="2" idx="3"/><a:endCxn id="3" idx="1"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="600000" y="300000"/><a:ext cx="1000000" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom></p:spPr></p:cxnSp>"#;

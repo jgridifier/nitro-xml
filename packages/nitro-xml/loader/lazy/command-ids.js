@@ -272,6 +272,8 @@ export const COMMANDS = {
 "home.merge-across":["Merge Across",1,"dpx"],
 "home.merge-cells":["Merge Cells",1,"dpx"],
 "home.merge-center":["Merge & Center",1,"dpx"],
+"home.move-paragraph-down":["Move Paragraph Down",1,"p"],
+"home.move-paragraph-up":["Move Paragraph Up",1,"p"],
 "home.number-format":["Number Format",1,"dpx"],
 "home.number-settings":["Number Format Settings",1,"dpx"],
 "home.numbering":["Numbering",1,"p"],

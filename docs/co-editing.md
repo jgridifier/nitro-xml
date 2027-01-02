@@ -11,6 +11,7 @@ three edits. Tracking issue: [#698](https://github.com/jgridifier/nitro-xml/issu
 |---|---|
 | Signs in and calls Microsoft Graph (or any storage API) | Remembers the version tag (ETag) of the copy on screen |
 | Sends the save with `If-Match`, reads the answer | Raises `nitro-conflict` when storage refuses a stale save |
+| Tries again when the file is busy | Raises `nitro-locked` when storage refuses a save because the file is open in Office |
 | Fetches the newer copy after a conflict | Merges the newer copy with the unsaved edits and lists what clashed |
 | Retries, backs off, gives up | Keeps the merged edits unsaved until the next save |
 | **Locks and checkouts**, if you want them | Nothing: nitro xml never locks or checks out a file |
@@ -57,6 +58,7 @@ async function save() {
     try {
       return await el.saveVersion(put);
     } catch (e) {
+      if (e.code === "save_locked") return saveLater(e.retryAfter);  // open in Office: see below
       if (e.code !== "save_conflict") throw e;
       // 3. Someone saved first: fetch their copy and merge it with ours.
       const newer = await graph(`/me/drive/items/${id}`);
@@ -72,7 +74,30 @@ async function save() {
 
 `saveVersion(put)` accepts a fetch `Response` or a plain object
 `{ ok?, status?, versionTag?, conflict? }` from `put`, so it works with the Graph SDK or any other
-client. A 409 or 412, or `conflict: true`, is a conflict.
+client. A 409 or 412, or `conflict: true`, is a conflict. A 423, or `locked: true`, means the file is
+busy. A client that throws instead (the Graph SDK throws an error with `statusCode`) is read the same way.
+
+### When a colleague has the file open in Office
+
+While someone has the file open in Word, Excel or PowerPoint, OneDrive and SharePoint can answer a
+whole-file save with **423 Locked**, and Graph has no documented way to ask beforehand. Their copy is not newer, so
+there is nothing to merge: the save has to wait. `saveVersion` fires `nitro-locked`, rejects with
+`save_locked` and leaves every edit unsaved, so people keep working. Show that the save is waiting and
+try again:
+
+```js
+let timer;
+function saveLater(seconds) {
+  clearTimeout(timer);
+  timer = setTimeout(save, 1000 * (seconds ?? 30));   // seconds: storage's Retry-After, when it sent one
+}
+el.addEventListener("nitro-locked", () => showStatus("Waiting to save: the file is open in Office"));
+el.addEventListener("nitro-save", () => showStatus("Saved"));
+```
+
+When the colleague saves and closes, the next try usually finds a newer copy, so it goes through the
+conflict branch above: merge, then save. Reading the file while it is open may return an older version,
+because Office writes its changes back on its own schedule.
 
 ## What the merge does
 
@@ -214,6 +239,7 @@ line up your copy with a colleague's.
 | Event | When | Detail |
 |---|---|---|
 | `nitro-conflict` | `saveVersion` was refused with 409 or 412 | `{ versionTag, name, status, mine }` |
+| `nitro-locked` | `saveVersion` was refused with 423: the file is open somewhere else | `{ versionTag, name, status, retryAfter, mine }` |
 | `nitro-merge` | `mergeRemote` finished | the merge report |
 | `nitro-save` | `saveVersion` succeeded | the saved bytes |
 | `nitro-change` | `dirty` flipped; it stays true after a merge until the next save | `{ dirty }` |

@@ -11,13 +11,30 @@ const fail = (message, code, extra) => Object.assign(new Error(message), { name:
 const copy = (b) => new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b));
 const emit = (el, type, detail) => el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
 
-/** The storage's answer to a save: a fetch `Response`, or `{ ok, status, versionTag, conflict }`. */
+const CONFLICT = [409, 412];
+const LOCKED = 423;
+
+/** The storage's answer to a save: a fetch `Response`, or `{ ok, status, versionTag, conflict, locked }`. */
 function outcome(res) {
   const status = typeof res?.status === "number" ? res.status : 0;
-  const conflict = res?.conflict === true || status === 412 || status === 409;
-  const ok = !conflict && res?.ok !== false && !(status >= 400);
-  const header = typeof res?.headers?.get === "function" ? res.headers.get("ETag") : null;
-  return { ok, conflict, status, versionTag: res?.versionTag ?? header ?? null };
+  const locked = res?.locked === true || status === LOCKED;
+  const conflict = !locked && (res?.conflict === true || CONFLICT.includes(status));
+  const ok = !conflict && !locked && res?.ok !== false && !(status >= 400);
+  const header = (name) => (typeof res?.headers?.get === "function" ? res.headers.get(name) : null);
+  // Seconds only: the date form of Retry-After is left to the host.
+  const after = Number(header("Retry-After") || NaN);
+  return { ok, conflict, locked, status, versionTag: res?.versionTag ?? header("ETag") ?? null, retryAfter: after >= 0 ? after : null };
+}
+
+/** A storage client that throws (the Graph SDK does, with `statusCode`) answers a stale or locked save too. */
+async function ask(put, bytes, info) {
+  try {
+    return await put(bytes, info);
+  } catch (e) {
+    const status = e?.statusCode ?? e?.status;
+    if (status === LOCKED || CONFLICT.includes(status)) return { status, headers: e.headers };
+    throw e;
+  }
 }
 
 function live(el) {
@@ -29,7 +46,10 @@ function live(el) {
 /**
  * Save through `put(bytes, { versionTag, name })`, which writes to storage with the version tag
  * (for example as `If-Match`). A precondition failure fires `nitro-conflict` and rejects with
- * `save_conflict`; success remembers the new version tag and the saved bytes as the merge base.
+ * `save_conflict`. A locked file (423: OneDrive and SharePoint answer this while a colleague has it
+ * open in Office) fires `nitro-locked` and rejects with `save_locked`: nothing is wrong with the
+ * copy, so the edits stay unsaved and the host saves again later. Success remembers the new version
+ * tag and the saved bytes as the merge base.
  */
 export async function saveVersion(el, put) {
   if (typeof put !== "function") throw fail("saveVersion needs a put(bytes, info) function", "bad_argument");
@@ -38,7 +58,11 @@ export async function saveVersion(el, put) {
   const versionTag = el._versionTag ?? null;
   const name = d._name || "";
   const bytes = await d.save();
-  const r = outcome(await put(bytes, { versionTag, name }));
+  const r = outcome(await ask(put, bytes, { versionTag, name }));
+  if (r.locked) {
+    emit(el, "nitro-locked", { versionTag, name, status: r.status || LOCKED, retryAfter: r.retryAfter, mine: bytes });
+    throw fail("The file is open somewhere else, so storage does not take a save now", "save_locked", { versionTag, retryAfter: r.retryAfter, mine: bytes });
+  }
   if (r.conflict) {
     emit(el, "nitro-conflict", { versionTag, name, status: r.status || 412, mine: bytes });
     throw fail("The file changed in storage since it was opened", "save_conflict", { versionTag, mine: bytes });

@@ -389,7 +389,7 @@ For a file in OneDrive, SharePoint or any store with version tags. Open with
 `el.saveVersion(put)`, where `put(bytes, { versionTag })` is your own storage call with `If-Match`.
 A file that is open in Office (423 Locked) fires `nitro-locked` and rejects with `save_locked`: the edits stay unsaved, save again later.
 A refused save fires `nitro-conflict` and rejects with `save_conflict`; fetch the newer copy and call
-`el.mergeRemote(theirs, { versionTag })` (Excel only), then save again. The copy in storage wins a
+`el.mergeRemote(theirs, { versionTag })`, then save again. The copy in storage wins a
 cell both sides changed unless `el.conflictPrefer = "mine"`. Sign-in, retries and locks stay in your
 app. Word paragraphs carry a stable `paraId` in `getContent()` that survives saves and other
 people's edits; `applyEdit` takes it in place of `blockIndex`, and `el.getEditList()` lists what

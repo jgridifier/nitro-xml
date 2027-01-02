@@ -129,6 +129,8 @@ try {
 	await page.keyboard.press('Home');
 	await until(caret, (c) => c && c[1] === 0);
 	const typed = "café, Привет don't!? ";
+	// This test is about where typed characters land: AutoCorrect (docx-autocorrect.mjs) would change them.
+	await page.evaluate(() => document.querySelector('nitro-docx').setAttribute('autocorrect', 'off'));
 	// One character at a time, each waited for, so the typing queue cannot reorder them.
 	const firstLine = () => page.evaluate(() => (document.querySelector('nitro-docx').shadowRoot.querySelector('.dve-print-line')?.textContent || '').replace(/\u00a0/g, ' '));
 	let done = '';

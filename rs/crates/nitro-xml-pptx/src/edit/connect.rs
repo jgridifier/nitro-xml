@@ -234,9 +234,12 @@ pub fn targets<'a>(elements: impl Iterator<Item = &'a DumpElement>) -> Vec<Targe
         .collect()
 }
 
+/// Slide px.
+type Point = (f64, f64);
+
 /// The front-most shape the pointer is on or near, whose points show while a line end is dragged, and the one of its
 /// points within `reach` of the pointer, which the end jumps to.
-pub fn aim(targets: &[Target], at: (f64, f64), reach: f64) -> (&[(f64, f64)], Option<(f64, f64)>) {
+pub fn aim(targets: &[Target], at: Point, reach: f64) -> (&[Point], Option<Point>) {
     let Some(over) = targets.iter().rev().find(|t| t.frame.near(at, reach)) else {
         return (&[], None);
     };

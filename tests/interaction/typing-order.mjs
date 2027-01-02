@@ -52,6 +52,8 @@ const APPS = {
 			if (select) await page.mouse.dblclick(r.x + 100, midY(r));
 			else await page.mouse.click(r.x + 100, midY(r));
 			await waitProxy(page, 'docx');
+			// The order of the keys, not what AutoCorrect (docx-autocorrect.mjs) makes of the apostrophe.
+			await page.evaluate(() => document.querySelector('nitro-docx').setAttribute('autocorrect', 'off'));
 		},
 		// Whole saved body text; the click lands inside a paragraph, so the typed string is a contiguous substring.
 		read: async (page) => runsOf((await savedZip(page, 'docx'))['word/document.xml']().toString('utf8'), 'w:t').join(''),

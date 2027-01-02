@@ -406,11 +406,12 @@ impl DocxState {
 mod tests {
     use super::*;
 
+    const BYTES: &[u8] = include_bytes!("../../../../fixtures/generated/docx/pages_10.docx");
+
     /// A document that starts with an empty paragraph, AutoCorrect on, the caret in it.
     fn blank() -> DocxState {
-        let bytes = include_bytes!("../../../../fixtures/upstream/docx/bdfae0732058_empty.docx");
-        let mut s = DocxState::open(bytes).expect("open");
-        s.ensure_edit(bytes).expect("edit");
+        let mut s = DocxState::open(BYTES).expect("open");
+        s.ensure_edit(BYTES).expect("edit");
         s.set_caret(0, 0);
         type_out(&mut s, "\n");
         s.autocorrect = Some(Options::default());
@@ -426,6 +427,8 @@ mod tests {
                 c => c.to_string(),
             };
             s.type_key(&key, false, false, false, false).expect("key");
+            // As on the page, where a rebuilt view must not forget the options.
+            s.refresh_view(BYTES).expect("refresh");
         }
     }
 

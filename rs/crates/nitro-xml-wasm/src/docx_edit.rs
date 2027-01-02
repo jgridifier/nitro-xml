@@ -1165,9 +1165,7 @@ impl DocxState {
             .map(|e| e.session.history.done().len())
             .unwrap_or(0);
         self.delete_range(start, end)?;
-        let outcome = self
-            .type_plain_key(key, false, false, false, false)
-            .ok()?;
+        let outcome = self.type_plain_key(key, false, false, false, false).ok()?;
         if !matches!(outcome, KeyOutcome::Edited) {
             return self.caret_json();
         }
@@ -1393,6 +1391,7 @@ impl DocxState {
         next.picked = self.picked.take();
         next.toc_pending = self.toc_pending;
         next.review_author = author;
+        next.autocorrect = self.autocorrect.take();
         // A header's text is a document of its own that must stay known as one.
         next.id_prefix = std::mem::take(&mut self.id_prefix);
         next.shown_fields = self.shown_fields.take();

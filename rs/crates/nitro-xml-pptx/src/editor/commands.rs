@@ -1868,6 +1868,24 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("slideshow.use-timings", "Use Timings", None, true),
 ];
 
+/// An `Option<bool>` a shared reference can set, and threads can share (the Python binding holds the surface).
+#[derive(Default)]
+struct Flag(std::sync::atomic::AtomicU8);
+
+impl Flag {
+    fn set(&self, on: Option<bool>) {
+        let n = on.map_or(0, |on| 1 + u8::from(on));
+        self.0.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn get(&self) -> Option<bool> {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            n => Some(n == 2),
+        }
+    }
+}
+
 /// Chrome + shape registry for one pptx editor session.
 pub struct PptxCommandSurface {
     pub registry: CommandRegistry,
@@ -1884,7 +1902,7 @@ pub struct PptxCommandSurface {
     /// The copies Ctrl+D goes on from with the same spacing.
     duplicate_run: Option<DuplicateRun>,
     /// Which way the last command's toggle went (Bold on or off), for Repeat.
-    turned_on: std::cell::Cell<Option<bool>>,
+    turned_on: Flag,
 }
 
 /// Whether the registry op with `args` turned a toggle on or off; `None` when it holds none.
@@ -2044,7 +2062,7 @@ impl PptxCommandSurface {
             pending_run_format: None,
             slide_clip: Vec::new(),
             duplicate_run: None,
-            turned_on: std::cell::Cell::new(None),
+            turned_on: Flag::default(),
         };
         if read_only {
             surface.set_read_only(true);

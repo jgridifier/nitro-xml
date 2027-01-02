@@ -1869,9 +1869,72 @@ pub struct PptxCommandSurface {
     pending_run_format: Option<PendingRunFormat>,
     /// Slides kept by Copy Slide / Cut Slide for Paste Slides (#1422), in deck order.
     slide_clip: Vec<crate::edit::host::EditableSlide>,
+    /// The copies Ctrl+D goes on from with the same spacing.
+    duplicate_run: Option<DuplicateRun>,
+}
+
+/// The copies the last Duplicate made. Until something other than a move of them happens, the next Duplicate puts its
+/// copies as far from these as these are from what they were copied from (PowerPoint's "smart duplicate").
+struct DuplicateRun {
+    slide: u32,
+    /// Each copy's id, and where the shape it was copied from had its top-left.
+    copies: Vec<(String, f64, f64)>,
+    /// The history position the run stands at: any other step ends it.
+    at: u64,
 }
 
 impl PptxCommandSurface {
+    /// Where the next Duplicate of `ids` puts each copy, when they are the copies of a run still going on.
+    fn duplicate_places(
+        &self,
+        slide: u32,
+        ids: &[String],
+        session: &EditSession<PptxHost, EditHistory>,
+    ) -> Option<Vec<(f64, f64)>> {
+        let run = self.duplicate_run.as_ref().filter(|r| {
+            r.slide == slide && r.at == session.history.position() && r.copies.len() == ids.len()
+        })?;
+        let now = top_lefts(session, slide, ids)?;
+        let mut moved = false;
+        let places = ids
+            .iter()
+            .zip(&now)
+            .map(|(id, (x, y))| {
+                let (_, fx, fy) = run.copies.iter().find(|c| c.0 == *id)?;
+                moved |= (x - fx).abs() > 0.01 || (y - fy).abs() > 0.01;
+                Some((2.0 * x - fx, 2.0 * y - fy))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // A copy put back exactly on its source has no spacing to repeat.
+        moved.then_some(places)
+    }
+
+    /// `copies` were just made of shapes whose top-lefts were `from`: the next Duplicate goes on from them.
+    pub(crate) fn start_duplicate_run(
+        &mut self,
+        slide: u32,
+        copies: &[String],
+        from: Option<Vec<(f64, f64)>>,
+        session: &EditSession<PptxHost, EditHistory>,
+    ) {
+        self.duplicate_run = from.map(|from| DuplicateRun {
+            slide,
+            copies: copies
+                .iter()
+                .zip(from)
+                .map(|(id, (x, y))| (id.clone(), x, y))
+                .collect(),
+            at: session.history.position(),
+        });
+    }
+
+    /// A step the run survives (a move of the copies, a measured height) took the history from `before` to `now`.
+    pub fn keep_duplicate_run(&mut self, before: u64, now: u64) {
+        if let Some(run) = self.duplicate_run.as_mut().filter(|r| r.at == before) {
+            run.at = now;
+        }
+    }
+
     /// The character format held for text typed at `offset` of shape `shape_id`, if the caret is still there.
     pub fn pending_style_at(
         &self,
@@ -1934,6 +1997,7 @@ impl PptxCommandSurface {
             align_to_slide: false,
             pending_run_format: None,
             slide_clip: Vec::new(),
+            duplicate_run: None,
         };
         if read_only {
             surface.set_read_only(true);
@@ -2740,17 +2804,24 @@ impl PptxCommandSurface {
                 if !self.registry.is_enabled("duplicateShape") {
                     return Err(EditError::unsupported("home.duplicate"));
                 }
-                // Every selected shape is copied in one history step; the copies become the selection.
+                // Every selected shape is copied in one history step; the copies become the selection. Copies just
+                // made and moved into place are copied on with the same spacing.
                 let slide = selection.slide_index;
                 let ids = selection.element_ids.clone();
-                let sources: Vec<(String, Option<(f64, f64)>)> =
-                    ids.into_iter().map(|id| (id, None)).collect();
+                let from = top_lefts(session, slide, &ids);
+                let places = self.duplicate_places(slide, &ids, session);
+                let sources: Vec<(String, Option<(f64, f64)>)> = ids
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, id)| (id, places.as_ref().map(|p| p[i])))
+                    .collect();
                 let (copies, _) = session.run(
                     "home.duplicate",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| duplicate_into(host, slide, &sources),
                 )?;
+                self.start_duplicate_run(slide, &copies, from, session);
                 selection.select(copies);
                 Ok(())
             }
@@ -7514,6 +7585,21 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "deleteSlide" | "duplicateSlide" | "reorderSlide" => ChangeKind::Structure,
         _ => ChangeKind::Other,
     }
+}
+
+/// The top-left of each of `ids`; `None` when one of them is not a top-level shape of the slide.
+pub(crate) fn top_lefts(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[String],
+) -> Option<Vec<(f64, f64)>> {
+    let slide = session.host.slide(slide).ok()?;
+    ids.iter()
+        .map(|id| {
+            let el = slide.elements.iter().find(|e| e.id == *id)?;
+            Some((el.x, el.y))
+        })
+        .collect()
 }
 
 /// Copy each of `sources` (shape id, and where the copy's top-left goes: `None` keeps the duplicate nudge) inside

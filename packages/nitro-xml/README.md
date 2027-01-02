@@ -757,6 +757,11 @@ Typing in PowerPoint is corrected as in PowerPoint: capitals, curly quotes, comm
 a paragraph starts a list. Ctrl+Z right after a correction takes it back. Users choose what is corrected in
 Review > AutoCorrect Options; a host turns it all off with `autocorrect="off"` on the element (it applies at once).
 
+### PowerPoint: editing keys
+
+- **Ctrl+D** duplicates the selected shapes. Move the copy (or Ctrl+drag one), press Ctrl+D again, and the next copy lands
+  the same distance further on. Any other action ends the run.
+
 ### Excel comments and notes
 
 Review > New Comment (Ctrl+Shift+F2) opens the Comments pane beside the grid with a draft for the active cell:

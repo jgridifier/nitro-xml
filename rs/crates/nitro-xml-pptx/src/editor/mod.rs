@@ -181,12 +181,17 @@ impl PptxEditor {
             .iter()
             .map(|(id, x, y)| (id.clone(), Some((*x, *y))))
             .collect();
+        let ids: Vec<String> = placements.iter().map(|(id, ..)| id.clone()).collect();
+        let from = commands::top_lefts(&self.session, slide, &ids);
         let (copies, _) = self.session.run(
             "home.duplicate",
             ChangeKind::Structure,
             vec![EditScope::Workbook],
             |host| commands::duplicate_into(host, slide, &sources),
         )?;
+        // Ctrl+D goes on with the spacing of a Ctrl+drag too.
+        self.commands
+            .start_duplicate_run(slide, &copies, from, &self.session);
         self.selection.select(copies.clone());
         Ok(copies)
     }
@@ -263,7 +268,9 @@ impl PptxEditor {
         // nothing.
         if !undo_names::NO_STEP.contains(&id) && self.session.history.position() != before {
             let name = if id == "patchShapeGeometry" {
-                Some(undo_names::geometry_name([args]).to_owned())
+                let name = undo_names::geometry_name([args]);
+                self.keep_run_over(name, before);
+                Some(name.to_owned())
             } else {
                 undo_names::name_for(id, self.commands.label(undo_names::bare_id(id)))
             };
@@ -285,7 +292,9 @@ impl PptxEditor {
             .dispatch_batch(label, specs, &self.selection, &mut self.session)?;
         if self.session.history.position() != before {
             let name = if label == "patchShapeGeometry" {
-                Some(undo_names::geometry_name(specs.iter().map(|(_, args)| args)).to_owned())
+                let name = undo_names::geometry_name(specs.iter().map(|(_, args)| args));
+                self.keep_run_over(name, before);
+                Some(name.to_owned())
             } else {
                 undo_names::name_for(label, None)
             };
@@ -294,6 +303,14 @@ impl PptxEditor {
             }
         }
         Ok(())
+    }
+
+    /// Moving the copies Duplicate just made sets the spacing the next Duplicate repeats; a resize or a turn ends it.
+    fn keep_run_over(&mut self, step: &str, before: u64) {
+        if step == "Move Object" {
+            let now = self.session.history.position();
+            self.commands.keep_duplicate_run(before, now);
+        }
     }
 
     /// The Undo and Redo lists in PowerPoint's words, each newest first (the next Undo or Redo is the first entry).
@@ -559,6 +576,94 @@ mod tests {
         };
         assert!(editor.handle_shortcut(&dup, false));
         assert_eq!(editor.session.host.slides[0].elements.len(), 2);
+    }
+
+    /// Top-left of every shape of the first slide.
+    fn places(editor: &PptxEditor) -> Vec<(f64, f64)> {
+        editor.session.host.slides[0]
+            .elements
+            .iter()
+            .map(|e| (e.x.round(), e.y.round()))
+            .collect()
+    }
+
+    fn move_to(editor: &mut PptxEditor, x: f64, y: f64) {
+        let id = editor.selection.primary_id().expect("selected").to_owned();
+        editor
+            .dispatch_command(
+                "patchShapeGeometry",
+                &json!({ "slideIndex": 0, "elementId": id, "x": x, "y": y }),
+            )
+            .expect("move");
+    }
+
+    #[test]
+    fn catches_ctrl_d_forgetting_the_spacing_of_the_copy_just_placed() {
+        // Catches: Ctrl+D after placing a copy putting the next one at the default nudge instead of the same distance
+        // further on, or still repeating the spacing after another action.
+        let mut editor = stub_editor();
+        editor.select_elements(vec!["el-a".into()]);
+        let duplicate = |editor: &mut PptxEditor| {
+            editor
+                .dispatch_command("home.duplicate", &Value::Null)
+                .expect("duplicate");
+        };
+        duplicate(&mut editor);
+        move_to(&mut editor, 160.0, 20.0);
+        duplicate(&mut editor);
+        duplicate(&mut editor);
+        assert_eq!(
+            places(&editor),
+            [(10.0, 20.0), (160.0, 20.0), (310.0, 20.0), (460.0, 20.0)]
+        );
+        // One Ctrl+Z takes one copy back.
+        editor
+            .dispatch_command("edit.undo", &Value::Null)
+            .expect("undo");
+        assert_eq!(places(&editor).len(), 3);
+        // Another action ends the run: the next copy is nudged as the first one was.
+        let last = editor.session.host.slides[0].elements[2].id.clone();
+        editor.select_elements(vec![last]);
+        editor
+            .dispatch_command("home.shape-fill", &json!({ "color": "00FF00" }))
+            .expect("fill");
+        duplicate(&mut editor);
+        let at = places(&editor)[3];
+        assert!(at.0 > 310.0 && at.0 < 340.0, "{at:?}");
+    }
+
+    #[test]
+    fn catches_ctrl_d_after_a_ctrl_drag_or_over_several_shapes_losing_the_spacing() {
+        // Catches: the spacing of a Ctrl+drag not being repeated, or several copies placed together losing their
+        // arrangement in the next set.
+        let mut editor = stub_editor();
+        editor.select_elements(vec!["el-a".into()]);
+        editor
+            .duplicate_shapes_at(&[("el-a".into(), 10.0, 120.0)])
+            .expect("ctrl+drag");
+        editor
+            .dispatch_command("home.duplicate", &Value::Null)
+            .expect("duplicate");
+        assert_eq!(places(&editor)[2], (10.0, 220.0));
+        let mut ids: Vec<String> = editor.session.host.slides[0].elements[..2]
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        editor
+            .duplicate_shapes_at(&[
+                (ids[0].clone(), 210.0, 20.0),
+                (ids[1].clone(), 210.0, 120.0),
+            ])
+            .expect("both");
+        // The viewer may list the same shapes in another order.
+        ids = editor.selection.element_ids.iter().rev().cloned().collect();
+        editor.select_elements(ids);
+        editor
+            .dispatch_command("home.duplicate", &Value::Null)
+            .expect("duplicate both");
+        let mut last = places(&editor)[5..].to_vec();
+        last.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
+        assert_eq!(last, [(410.0, 20.0), (410.0, 120.0)]);
     }
 
     #[test]
